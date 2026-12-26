@@ -1,0 +1,439 @@
+-- Flightpath Touhou: deterministic plain-data replays.
+--
+-- A replay stores the stage/difficulty/character/shot selection, the
+-- stage-start RNG seed, an optional restored stage-start snapshot (for runs
+-- resumed from the saved run), and compressed per-tick input masks plus the
+-- simulation ticks at which dialogue was dismissed. The 60 Hz simulation is
+-- deterministic for a fixed seed and input stream, so replaying the same
+-- inputs at the same simulation ticks reproduces the run exactly.
+--
+-- Storage lives under FlightpathTouhouDB.play.replays as plain data only
+-- (version 1, newest last in `records`, capped to a few records). Corrupt,
+-- non-plain, wrong-type, out-of-range or future-version entries are dropped
+-- or reset on boot.
+local T = FlightpathTouhou
+local Replay = {}
+T.Replay = Replay
+local floor = math.floor
+
+Replay.VERSION = 1
+Replay.MAX_RECORDS = 5
+Replay.MAX_TICKS = 2000000
+Replay.MAX_RUNS = 250000
+Replay.MAX_ADVANCES = 20000
+Replay.MAX_SCORE = 1e12
+
+local INPUT_ORDER = { "left", "right", "up", "down", "focus", "shoot", "bomb" }
+local INPUT_BITS = { left = 1, right = 2, up = 4, down = 8, focus = 16, shoot = 32, bomb = 64 }
+Replay.INPUT_BITS = INPUT_BITS
+
+local VALID_REASONS = {
+	clear = true, gameover = true, closed = true, stopped = true, unknown = true,
+}
+Replay.VALID_REASONS = VALID_REASONS
+
+local REASON_LABELS = {
+	clear = "Clear", gameover = "Game Over", closed = "Closed",
+	stopped = "Stopped", unknown = "Unknown",
+}
+
+local DIFF_NAMES = { [0] = "Easy", [1] = "Normal", [2] = "Hard", [3] = "Lunatic", [4] = "Extra" }
+local SHOT_NAMES = { "ReimuA", "ReimuB", "MarisaA", "MarisaB" }
+
+local function isFinite(v)
+	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function isInt(v)
+	return isFinite(v) and v == math.floor(v)
+end
+
+-- SavedVariables are plain data only: reject functions, userdata, threads,
+-- metatables, cycles/shared references and over-deep nesting.
+local function isPlainData(root)
+	local seen = {}
+	local function walk(v, depth)
+		if depth > 16 then return false end
+		local t = type(v)
+		if t == "nil" or t == "boolean" or t == "number" or t == "string" then return true end
+		if t ~= "table" then return false end
+		if getmetatable(v) ~= nil then return false end
+		if seen[v] then return false end
+		seen[v] = true
+		for k, val in pairs(v) do
+			local kt = type(k)
+			if kt ~= "string" and kt ~= "number" then return false end
+			if not walk(val, depth + 1) then return false end
+		end
+		return true
+	end
+	return walk(root, 0)
+end
+Replay.IsPlainData = isPlainData
+
+local function now()
+	if type(time) == "function" then
+		local ok, value = pcall(time)
+		if ok and isFinite(value) then return value end
+	end
+	return 0
+end
+
+function Replay.EncodeInput(input)
+	if type(input) ~= "table" then return 0 end
+	local mask = 0
+	for i = 1, #INPUT_ORDER do
+		local name = INPUT_ORDER[i]
+		if input[name] then mask = mask + INPUT_BITS[name] end
+	end
+	return mask
+end
+
+function Replay.DecodeInput(mask)
+	mask = floor(tonumber(mask) or 0)
+	local out = {}
+	for i = 1, #INPUT_ORDER do
+		local name = INPUT_ORDER[i]
+		local bit = INPUT_BITS[name]
+		out[name] = (mask % (bit * 2)) >= bit
+	end
+	return out
+end
+
+-- In-memory recorder for a live run. RecordInput stores only input changes
+-- (run-length compressed), keyed by the simulation tick before Step.
+function Replay.NewRecorder(meta)
+	meta = meta or {}
+	local restore = meta.restore
+	local recRestore = nil
+	if type(restore) == "table" then
+		recRestore = {
+			score = floor(tonumber(restore.score) or 0),
+			lives = floor(tonumber(restore.lives) or 3),
+			bombs = floor(tonumber(restore.bombs) or 3),
+			power = floor(tonumber(restore.power) or 0),
+		}
+	end
+	return {
+		stage = floor(tonumber(meta.stage) or 1),
+		difficulty = floor(tonumber(meta.difficulty) or 1),
+		character = floor(tonumber(meta.character) or 0),
+		shot = floor(tonumber(meta.shot) or 0),
+		seed = floor(tonumber(meta.seed) or 0) % 65536,
+		practice = meta.practice == true,
+		restore = recRestore,
+		runs = {},
+		advances = {},
+		lastMask = nil,
+	}
+end
+
+function Replay.RecordInput(rec, tick, mask)
+	if type(rec) ~= "table" then return end
+	tick = floor(tonumber(tick) or 0)
+	mask = floor(tonumber(mask) or 0) % 128
+	if tick < 0 then return end
+	if rec.lastMask == mask and #rec.runs > 0 then return end
+	local runs = rec.runs
+	if #runs > 0 and runs[#runs].t == tick then
+		runs[#runs].m = mask
+	elseif #runs == 0 or tick > runs[#runs].t then
+		runs[#runs + 1] = { t = tick, m = mask }
+	else
+		return
+	end
+	rec.lastMask = mask
+end
+
+function Replay.RecordAdvance(rec, tick)
+	if type(rec) ~= "table" then return end
+	tick = floor(tonumber(tick) or 0)
+	if tick < 0 then return end
+	local list = rec.advances
+	if #list > 0 and list[#list] >= tick then return end
+	list[#list + 1] = tick
+end
+
+local function normalizeRestore(raw)
+	if raw == nil then return nil end
+	if type(raw) ~= "table" then return nil end
+	local score = raw.score
+	if not isFinite(score) or score < 0 or score > Replay.MAX_SCORE then return nil end
+	local lives = raw.lives
+	if not isInt(lives) or lives < 1 or lives > 9 then return nil end
+	local bombs = raw.bombs
+	if not isInt(bombs) or bombs < 0 or bombs > 8 then return nil end
+	local power = raw.power
+	if not isInt(power) or power < 0 or power > 128 then return nil end
+	return {
+		score = floor(score),
+		lives = lives,
+		bombs = bombs,
+		power = power,
+	}
+end
+
+-- Validate and normalize a replay record. Returns a fresh plain-data table
+-- (unknown fields dropped) or nil on failure.
+function Replay.Validate(raw, stageExists)
+	if type(raw) ~= "table" then return nil, "not a table" end
+	if not isPlainData(raw) then return nil, "not plain data" end
+	local version = raw.version
+	if version == nil then version = 0 end
+	if not isInt(version) or version < 0 then return nil, "invalid version" end
+	if version > Replay.VERSION then return nil, "unsupported future version" end
+	local stage = raw.stage
+	if not isInt(stage) or stage < 1 then return nil, "invalid stage" end
+	if stageExists and not stageExists(stage) then return nil, "stage not in pack" end
+	local difficulty = raw.difficulty
+	if not isInt(difficulty) or difficulty < 0 or difficulty > 4 then return nil, "invalid difficulty" end
+	if stage >= 7 and difficulty ~= 4 then return nil, "Stage 7 replays must be Extra" end
+	local character = raw.character
+	if character ~= 0 and character ~= 1 then return nil, "invalid character" end
+	local shot = raw.shot
+	if shot ~= 0 and shot ~= 1 then return nil, "invalid shot" end
+	local seed = raw.seed
+	if not isInt(seed) or seed < 0 or seed > 65535 then return nil, "invalid seed" end
+	local practice = raw.practice == true
+	local ticks = raw.ticks
+	if not isInt(ticks) or ticks < 1 or ticks > Replay.MAX_TICKS then return nil, "invalid ticks" end
+
+	local rawRuns = raw.runs
+	if type(rawRuns) ~= "table" then return nil, "missing input runs" end
+	if #rawRuns < 1 or #rawRuns > Replay.MAX_RUNS then return nil, "invalid input run count" end
+	local runs = {}
+	local prevT = -1
+	for i = 1, #rawRuns do
+		local e = rawRuns[i]
+		if type(e) ~= "table" then return nil, "invalid input run entry" end
+		local t, m = e.t, e.m
+		if not isInt(t) or t < 0 or t >= ticks then return nil, "invalid input run tick" end
+		if t <= prevT then return nil, "input runs not strictly increasing" end
+		if not isInt(m) or m < 0 or m > 127 then return nil, "invalid input mask" end
+		prevT = t
+		runs[i] = { t = t, m = m }
+	end
+
+	local rawAdv = raw.advances
+	local advances = {}
+	if rawAdv ~= nil then
+		if type(rawAdv) ~= "table" then return nil, "invalid advances" end
+		if #rawAdv > Replay.MAX_ADVANCES then return nil, "too many advances" end
+		local prevA = -1
+		for i = 1, #rawAdv do
+			local t = rawAdv[i]
+			if not isInt(t) or t < 0 or t > ticks then return nil, "invalid advance tick" end
+			if t <= prevA then return nil, "advances not strictly increasing" end
+			prevA = t
+			advances[i] = t
+		end
+	end
+
+	local restore = nil
+	if raw.restore ~= nil then
+		restore = normalizeRestore(raw.restore)
+		if not restore then return nil, "invalid restore snapshot" end
+	end
+
+	local score = raw.score
+	if score == nil then score = 0 end
+	if not isFinite(score) or score < 0 or score > Replay.MAX_SCORE then return nil, "invalid score" end
+	local savedAt = raw.savedAt
+	if savedAt == nil then savedAt = 0 end
+	if not isFinite(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end
+	local reason = raw.reason
+	if type(reason) ~= "string" or not VALID_REASONS[reason] then reason = "unknown" end
+
+	local out = {
+		version = Replay.VERSION,
+		stage = stage,
+		difficulty = difficulty,
+		character = character,
+		shot = shot,
+		seed = seed,
+		practice = practice,
+		ticks = ticks,
+		runs = runs,
+		advances = advances,
+		score = floor(score),
+		reason = reason,
+		savedAt = savedAt,
+	}
+	if restore then out.restore = restore end
+	return out
+end
+
+-- Build a validated record from an in-memory recorder at run end.
+function Replay.Finish(rec, ticks, meta)
+	if type(rec) ~= "table" then return nil end
+	meta = meta or {}
+	local raw = {
+		version = Replay.VERSION,
+		stage = rec.stage,
+		difficulty = rec.difficulty,
+		character = rec.character,
+		shot = rec.shot,
+		seed = rec.seed,
+		practice = rec.practice == true,
+		ticks = floor(tonumber(ticks) or 0),
+		runs = rec.runs,
+		advances = rec.advances,
+		score = meta.score or 0,
+		reason = meta.reason or "unknown",
+		savedAt = meta.savedAt ~= nil and meta.savedAt or now(),
+		restore = rec.restore,
+	}
+	return Replay.Validate(raw, meta.stageExists)
+end
+
+-- Playback cursor: feed the same tick values that were recorded before Step.
+function Replay.NewPlayer(record)
+	return {
+		record = record,
+		runIndex = 1,
+		currentMask = 0,
+		advanceIndex = 1,
+	}
+end
+
+function Replay.MaskAt(player, tick)
+	if type(player) ~= "table" or type(player.record) ~= "table" then return 0 end
+	tick = floor(tonumber(tick) or 0)
+	local runs = player.record.runs or {}
+	while player.runIndex <= #runs and runs[player.runIndex].t <= tick do
+		player.currentMask = runs[player.runIndex].m
+		player.runIndex = player.runIndex + 1
+	end
+	return player.currentMask
+end
+
+function Replay.InputAt(player, tick)
+	return Replay.DecodeInput(Replay.MaskAt(player, tick))
+end
+
+function Replay.PopAdvance(player, tick)
+	if type(player) ~= "table" or type(player.record) ~= "table" then return false end
+	tick = floor(tonumber(tick) or 0)
+	local advances = player.record.advances or {}
+	local idx = player.advanceIndex
+	if idx <= #advances and advances[idx] == tick then
+		idx = idx + 1
+		while idx <= #advances and advances[idx] == tick do idx = idx + 1 end
+		player.advanceIndex = idx
+		return true
+	end
+	if idx <= #advances and advances[idx] < tick then
+		-- Skip stale entries (should not happen with deterministic ticks).
+		while idx <= #advances and advances[idx] < tick do idx = idx + 1 end
+		player.advanceIndex = idx
+		if idx <= #advances and advances[idx] == tick then
+			idx = idx + 1
+			while idx <= #advances and advances[idx] == tick do idx = idx + 1 end
+			player.advanceIndex = idx
+			return true
+		end
+	end
+	return false
+end
+
+local function dataDB()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if type(db) ~= "table" then
+		db = {}
+		rawset(_G, "FlightpathTouhouDB", db)
+	end
+	if type(db.play) ~= "table" then db.play = {} end
+	return db
+end
+
+-- Validate/rebuild FlightpathTouhouDB.play.replays as plain data.
+function Replay.Ensure(db)
+	db = db or rawget(_G, "FlightpathTouhouDB")
+	if type(db) ~= "table" then db = dataDB() end
+	if type(db.play) ~= "table" then db.play = {} end
+	local raw = db.play.replays
+	local state = { version = Replay.VERSION, records = {} }
+	if type(raw) == "table" then
+		local version = raw.version
+		local usable = true
+		if version ~= nil then
+			if not isInt(version) or version < 0 or version > Replay.VERSION then usable = false end
+		end
+		if usable and type(raw.records) == "table" then
+			for i = 1, #raw.records do
+				local rec = Replay.Validate(raw.records[i])
+				if rec then state.records[#state.records + 1] = rec end
+			end
+			while #state.records > Replay.MAX_RECORDS do table.remove(state.records, 1) end
+		end
+	end
+	db.play.replays = state
+	return state
+end
+
+function Replay.Add(db, record, stageExists)
+	local rec = Replay.Validate(record, stageExists)
+	if not rec then return nil end
+	local state = Replay.Ensure(db)
+	state.records[#state.records + 1] = rec
+	while #state.records > Replay.MAX_RECORDS do table.remove(state.records, 1) end
+	return rec
+end
+
+function Replay.List(db)
+	return Replay.Ensure(db).records
+end
+
+-- index 1 = newest record.
+function Replay.Get(db, index)
+	local records = Replay.Ensure(db).records
+	if #records == 0 then return nil end
+	index = floor(tonumber(index) or 1)
+	if index < 1 or index > #records then return nil end
+	return records[#records - index + 1]
+end
+
+function Replay.GetLatest(db)
+	local records = Replay.Ensure(db).records
+	return records[#records]
+end
+
+function Replay.Clear(db)
+	db = db or rawget(_G, "FlightpathTouhouDB")
+	if type(db) ~= "table" then db = dataDB() end
+	if type(db.play) ~= "table" then db.play = {} end
+	db.play.replays = { version = Replay.VERSION, records = {} }
+	return db.play.replays
+end
+
+function Replay.StageName(rec)
+	local stage = floor(tonumber(rec and rec.stage) or 1)
+	local diff = floor(tonumber(rec and rec.difficulty) or 1)
+	if stage >= 7 then diff = 4 end
+	return DIFF_NAMES[diff] or "Normal"
+end
+
+function Replay.ShotName(rec)
+	local char = floor(tonumber(rec and rec.character) or 0)
+	local shot = floor(tonumber(rec and rec.shot) or 0)
+	local idx = char * 2 + shot
+	if idx < 0 or idx > 3 then idx = 0 end
+	return SHOT_NAMES[idx + 1]
+end
+
+function Replay.FormatScore(n)
+	if T.Scores and T.Scores.FormatScore then return T.Scores.FormatScore(n) end
+	return tostring(math.floor(tonumber(n) or 0))
+end
+
+function Replay.Describe(rec)
+	if type(rec) ~= "table" then return "No replay." end
+	local reason = REASON_LABELS[rec.reason] or "Unknown"
+	return string.format("Stage %d - %s - %s - seed %d - %d ticks - %s - score %s%s",
+		floor(tonumber(rec.stage) or 1), Replay.StageName(rec), Replay.ShotName(rec),
+		floor(tonumber(rec.seed) or 0), floor(tonumber(rec.ticks) or 0),
+		reason, Replay.FormatScore(rec.score or 0),
+		rec.practice and " (Practice)" or "")
+end
+
+return Replay

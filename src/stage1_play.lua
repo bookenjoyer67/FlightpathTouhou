@@ -68,6 +68,13 @@ local preloadStats = { stage = nil, sheets = 0, added = 0 }
 local settingsUI = { buttons = {}, keyRows = {} }
 local saveState = { checkpointTimer = 0, interval = 300, seed = nil }
 local SU = {}
+-- Replay state/UI (kept in one table so the module stays within Lua 5.1's
+-- 200-local limit): mode "record" while a live run records inputs, "play"
+-- during replay playback, nil otherwise.
+local replayUI = {
+	buttons = {}, mode = nil, recorder = nil, player = nil,
+	record = nil, committed = false, lastResult = nil, index = 1,
+}
 
 local data, stageData, sim, combat, visual
 local activeStageId = 1
@@ -123,6 +130,19 @@ function SU.practiceRunActive()
 		return saveState.practice == true
 	end
 	return SU.practiceMenuActive()
+end
+
+function SU.isReplayActive()
+	return saveState.replay == true or replayUI.mode == "play"
+end
+
+function SU.advanceDialogue()
+	if not sim or not sim.msgActive then return end
+	if replayUI.mode == "record" and replayUI.recorder and T.Replay then
+		T.Replay.RecordAdvance(replayUI.recorder, sim.tick or 0)
+	end
+	sim.msgActive = false
+	sim.msgAdvances = (sim.msgAdvances or 0) + 1
 end
 
 function SU.selectableStages()
@@ -278,6 +298,7 @@ end
 
 function SU.hudTag(sid)
 	local base = difficultyName(sid) .. "  -  " .. shotName()
+	if SU.isReplayActive() then return "Replay  -  " .. base end
 	if SU.practiceRunActive() then return "Practice  -  " .. base end
 	return base
 end
@@ -370,6 +391,7 @@ end
 
 function SU.recordRun()
 	if not sim or not T.Scores then return nil end
+	if saveState.replay then return nil end
 	if saveState.recorded then return saveState.lastScoreResult end
 	saveState.recorded = true
 	local sid = (stageData and stageData.id) or activeStageId or 1
@@ -1080,8 +1102,7 @@ local function stepDialogueState(v)
 			d.active = false
 			d.finished = true
 			if sim.msgActive then
-				sim.msgActive = false
-				sim.msgAdvances = (sim.msgAdvances or 0) + 1
+				SU.advanceDialogue()
 			end
 			return
 		elseif op == 1 then -- PORTRAITANMSCRIPT
@@ -1433,6 +1454,86 @@ function SU.buildSettingsWidgets(parent)
 	settingsUI.panel:Hide()
 end
 
+-- Replay panel: browse recent recorded runs and start deterministic playback.
+function SU.refreshReplayPanel()
+	if not replayUI.panel then return end
+	if T.Replay and T.Replay.Ensure then T.Replay.Ensure(rawget(_G, "FlightpathTouhouDB")) end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local list = (T.Replay and T.Replay.List and T.Replay.List(db)) or {}
+	local count = #list
+	if count == 0 then replayUI.index = 0 else
+		replayUI.index = floor(tonumber(replayUI.index) or 1)
+		if replayUI.index < 1 then replayUI.index = 1 end
+		if replayUI.index > count then replayUI.index = count end
+	end
+	local rec = count > 0 and T.Replay.Get(db, replayUI.index) or nil
+	setText(replayUI.title, "REPLAYS")
+	if rec then
+		setText(replayUI.desc, "Replay " .. replayUI.index .. " of " .. count .. "\n" .. T.Replay.Describe(rec) ..
+			"\n\nInput runs: " .. #rec.runs .. "   Dialogue advances: " .. #rec.advances ..
+			"\nSeed " .. tostring(rec.seed) .. "   Saved " .. T.FormatTimestamp(rec.savedAt))
+		setText(replayUI.countLabel, "Replay " .. replayUI.index .. " of " .. count)
+	else
+		setText(replayUI.desc, "No replays recorded yet.\nFinish or close a stage run to record one.")
+		setText(replayUI.countLabel, "0 replays")
+	end
+	if replayUI.buttons.play then replayUI.buttons.play:SetEnabled(count > 0) end
+	if replayUI.buttons.clear then replayUI.buttons.clear:SetEnabled(count > 0) end
+	if replayUI.buttons.prev then replayUI.buttons.prev:SetEnabled(count > 1) end
+	if replayUI.buttons.next then replayUI.buttons.next:SetEnabled(count > 1) end
+end
+
+function SU.buildReplayWidgets(parent)
+	replayUI.panel = CreateFrame("Frame", nil, parent)
+	replayUI.panel:SetAllPoints(parent)
+	replayUI.panel:EnableMouse(true)
+	local bg = replayUI.panel:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(replayUI.panel)
+	bg:SetColorTexture(0.015, 0.018, 0.030, 0.94)
+	replayUI.title = label(replayUI.panel, "GameFontNormalLarge", "CENTER", 0, 190, "REPLAYS", COLORS.gold)
+	replayUI.desc = label(replayUI.panel, "GameFontNormal", "CENTER", 0, 70, "", COLORS.text, 540)
+	replayUI.desc:SetJustifyH("CENTER")
+	replayUI.countLabel = label(replayUI.panel, "GameFontNormal", "CENTER", 0, -90, "0 replays", COLORS.gold)
+
+	local prev = makeButton(replayUI.panel, "<", 40, 24, "secondary", function()
+		local count = T.Replay and #T.Replay.List(rawget(_G, "FlightpathTouhouDB")) or 0
+		if count <= 0 then return end
+		replayUI.index = ((replayUI.index - 2) % count) + 1
+		SU.refreshReplayPanel()
+	end)
+	prev:SetPoint("CENTER", replayUI.panel, "CENTER", -150, -90)
+	local nextBtn = makeButton(replayUI.panel, ">", 40, 24, "secondary", function()
+		local count = T.Replay and #T.Replay.List(rawget(_G, "FlightpathTouhouDB")) or 0
+		if count <= 0 then return end
+		replayUI.index = (replayUI.index % count) + 1
+		SU.refreshReplayPanel()
+	end)
+	nextBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 150, -90)
+
+	local playBtn = makeButton(replayUI.panel, "Play Replay", 170, 30, "primary", function()
+		local db = rawget(_G, "FlightpathTouhouDB")
+		local rec = T.Replay and T.Replay.Get(db, replayUI.index)
+		if not rec then return end
+		if not Play.StartReplay(rec) then
+			T.Print("Could not start replay.")
+		end
+	end)
+	playBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -132)
+	local clearBtn = makeButton(replayUI.panel, "Clear All", 130, 24, "secondary", function()
+		T.Replay.Clear(rawget(_G, "FlightpathTouhouDB"))
+		replayUI.index = 0
+		SU.refreshReplayPanel()
+		SU.refreshFooterSafe()
+	end)
+	clearBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -170)
+	local backBtn = makeButton(replayUI.panel, "Back", 130, 26, "primary", function()
+		Play.CloseReplays()
+	end)
+	backBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -204)
+	replayUI.buttons = { play = playBtn, clear = clearBtn, prev = prev, next = nextBtn, back = backBtn }
+	replayUI.panel:Hide()
+end
+
 local function buildUI()
 	if frame then return true end
 	data = ensureData()
@@ -1589,6 +1690,7 @@ local function buildUI()
 	obg:SetColorTexture(0.015, 0.018, 0.030, 0.86)
 	buildOverlayWidgets(overlay)
 	SU.buildSettingsWidgets(overlay)
+	SU.buildReplayWidgets(overlay)
 
 	-- Footer.
 	statusText = label(frame, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
@@ -1612,6 +1714,10 @@ local function buildUI()
 		if Play.IsSettingsOpen() then Play.CloseSettings() else Play.OpenSettings() end
 	end)
 	settingsUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 286, -540)
+	replayUI.footerBtn = makeButton(frame, "Replays", 78, 28, "secondary", function()
+		if Play.IsReplaysOpen() then Play.CloseReplays() else Play.OpenReplays() end
+	end)
+	replayUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 378, -540)
 
 	-- Texture pools are created lazily per layer/sheet by getPool().
 	pools = {}
@@ -1749,14 +1855,17 @@ local function refreshFooter()
 	end
 	local text
 	if phase == "playing" then
-		if sim and sim.msgActive then
+		if replayUI.mode == "play" then
+			text = "Replay playback  -  " .. tostring(replayUI.record and (replayUI.record.ticks or 0) or 0) ..
+				" ticks  -  Esc pause"
+		elseif sim and sim.msgActive then
 			text = "Dialogue  -  press Z or Enter to continue"
 		else
 			local _, shoot, bomb, focus, pause = SU.keyHelpParts()
 			text = "Playing  -  " .. shoot .. " shoot   " .. bomb .. " bomb   " .. focus .. " focus   Esc pause"
 		end
 	elseif phase == "paused" then
-		text = "Paused  -  keyboard released"
+		text = (replayUI.mode == "play" and "Replay paused" or "Paused") .. "  -  keyboard released"
 	elseif phase == "gameover" then
 		text = "Game over  -  " .. summaryText()
 	elseif phase == "clear" then
@@ -1784,6 +1893,57 @@ local function hideDialogue()
 	if dialogueBox then dialogueBox:Hide(); dialogueText:Hide() end
 end
 
+-- End replay playback and return to the stage menu with a result summary.
+-- Playback never records scores, run saves, replay entries or Extra unlocks.
+local function finishReplay(reason)
+	if replayUI.mode ~= "play" then return false end
+	local rec = replayUI.record
+	local result = { reason = reason or "End of replay", replay = true }
+	if sim then
+		result.stage = (stageData and stageData.id) or activeStageId
+		result.score = sim.score or 0
+		result.lives = sim.player and sim.player.lives or 0
+		result.bombs = sim.player and sim.player.bombs or 0
+		result.power = sim.power or 0
+		result.ticks = sim.tick or 0
+		result.timelineTime = sim.timelineTime or 0
+		result.rngSeed = sim.rngSeed
+		result.playerX = sim.player and sim.player.x
+		result.playerY = sim.player and sim.player.y
+		result.shotsFired = combat and combat.shotsFired or 0
+		result.practice = saveState.practice == true
+	end
+	replayUI.lastResult = result
+	replayUI.mode = nil
+	replayUI.record = nil
+	replayUI.player = nil
+	replayUI.recorder = nil
+	replayUI.committed = true
+	saveState.replay = false
+	Play.StopCapture()
+	accumulator, clearTicks = 0, 0
+	hideDialogue()
+	sim, combat, visual = nil, nil, nil
+	held = {}
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	stopMusicNow()
+	phase = "menu"
+	local sid, shortName = stageInfo()
+	local desc = "Stage " .. sid .. " - " .. shortName .. " replay finished (" .. tostring(reason or "End of replay") .. ").\n"
+	if rec then desc = desc .. T.Replay.Describe(rec) .. "\n" end
+	if result.score then
+		desc = desc .. string.format("\nFinal state: Score %s   Lives %d   Bombs %d   Tick %d",
+			formatScore(result.score), result.lives or 0, result.bombs or 0, result.ticks or 0)
+	end
+	desc = desc .. "\n\n" .. menuDescription(sid, shortName)
+	showCard("REPLAY FINISHED", desc, SU.startLabel(sid), false, true, SU.currentSave() ~= nil)
+	refreshStageLabels()
+	refreshFooter()
+	Play.Render()
+	return true
+end
+
 function Play.Pause(reason, saveReason)
 	if phase ~= "playing" then return end
 	SU.captureProgress(type(saveReason) == "string" and saveReason or "pause")
@@ -1792,13 +1952,17 @@ function Play.Pause(reason, saveReason)
 	accumulator = 0
 	local sid = stageInfo()
 	local practice = saveState.practice == true
-	showCard("PAUSED",
-		"Stage " .. sid .. (practice and " (Practice)" or "") .. "  -  " .. difficultyName(sid) .. "  -  " .. shotName() .. "\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
+	local isReplay = saveState.replay == true
+	showCard(isReplay and "REPLAY PAUSED" or "PAUSED",
+		"Stage " .. sid .. (practice and " (Practice)" or "") .. (isReplay and " (Replay)" or "") ..
+		"  -  " .. difficultyName(sid) .. "  -  " .. shotName() .. "\n\n" .. summaryText() .. "\n\n" ..
+		(isReplay and "Replay playback is paused." or (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused.")),
 		"Resume", true, true)
 	refreshFooter()
 end
 
 local function onGameOver()
+	if saveState.replay then finishReplay("Game over") return end
 	phase = "gameover"
 	local practice = saveState.practice == true
 	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
@@ -1806,6 +1970,7 @@ local function onGameOver()
 	accumulator = 0
 	hideDialogue()
 	local scoreResult = SU.recordRun()
+	SU.commitReplay("gameover")
 	local sid = stageInfo()
 	local desc = string.format("Stage %d%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
 		sid, practice and " (Practice)" or "", difficultyName(sid), shotName(), summaryText())
@@ -1815,6 +1980,7 @@ local function onGameOver()
 end
 
 local function onStageClear()
+	if saveState.replay then finishReplay("Stage clear") return end
 	phase = "clear"
 	local practice = saveState.practice == true
 	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
@@ -1832,6 +1998,7 @@ local function onStageClear()
 		end
 	end
 	local scoreResult = SU.recordRun()
+	SU.commitReplay("clear")
 	local desc = string.format("%s cleared on %s (%s)!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
 		shortName, difficultyName(sid), shotName(), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0)
 	if practice then
@@ -1847,7 +2014,7 @@ end
 
 SU.captureProgress = function(reason)
 	if not sim or not combat then return nil end
-	if saveState.practice then return nil end
+	if saveState.practice or saveState.replay then return nil end
 	if not (T.Save and T.Save.Capture) then return nil end
 	refreshStageData()
 	local snapshot = T.Save.Capture(sim, {
@@ -1872,11 +2039,30 @@ function Play.CaptureProgress(reason)
 	return SU.captureProgress(reason)
 end
 
+-- Finalize the live replay recorder into FlightpathTouhouDB.play.replays.
+SU.commitReplay = function(reason)
+	if not (T.Replay and replayUI.mode == "record" and replayUI.recorder and sim) then return nil end
+	if replayUI.committed then return replayUI.lastResult end
+	if (sim.tick or 0) <= 0 then return nil end
+	local rec = T.Replay.Finish(replayUI.recorder, sim.tick, {
+		score = sim.score or 0,
+		reason = reason or "unknown",
+		stageExists = SU.saveStageExists,
+	})
+	if not rec then return nil end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	T.Replay.Add(db, rec, SU.saveStageExists)
+	replayUI.committed = true
+	replayUI.lastResult = rec
+	return rec
+end
+
 local function newSimulation(opts)
 	opts = opts or {}
 	local now = type(time) == "function" and (time() or 0) or 0
 	refreshStageData()
 	local sid = stageData.id or activeStageId
+	local isReplay = opts.replay == true
 	local isPractice
 	if opts.practice ~= nil then
 		isPractice = opts.practice and true or false
@@ -1884,6 +2070,7 @@ local function newSimulation(opts)
 		isPractice = SU.practiceMenuActive()
 	end
 	saveState.practice = isPractice
+	saveState.replay = isReplay
 	-- Source practice-start power quirk (GameManager::RegisterChain): stage 2
 	-- starts at 64 power, stage 3+ at 128 (stage 1 at 0).
 	local startPower = (sid == 2) and 64 or ((sid >= 3) and 128 or 0)
@@ -1935,6 +2122,44 @@ local function newSimulation(opts)
 	lastRenderStats = {}
 	accumulator, clearTicks = 0, 0
 	saveState.checkpointTimer = 0
+	if T.Replay then
+		if isReplay and opts.replayRecord then
+			local rec = opts.replayRecord
+			replayUI.mode = "play"
+			replayUI.record = rec
+			replayUI.player = T.Replay.NewPlayer(rec)
+			replayUI.recorder = nil
+			replayUI.committed = true
+		else
+			local restoreMeta = nil
+			if restored then
+				restoreMeta = {
+					score = floor(restored.score or 0),
+					lives = floor(restored.lives or 3),
+					bombs = floor(restored.bombs or 3),
+					power = floor(restored.power or 0),
+				}
+			end
+			replayUI.mode = "record"
+			replayUI.record = nil
+			replayUI.player = nil
+			replayUI.committed = false
+			replayUI.recorder = T.Replay.NewRecorder({
+				stage = sid,
+				difficulty = sim.difficulty or selectedDifficultyFor(sid),
+				character = activeCharacter,
+				shot = activeShotType,
+				seed = seed,
+				practice = isPractice,
+				restore = restoreMeta,
+			})
+		end
+	else
+		replayUI.mode = nil
+		replayUI.recorder = nil
+		replayUI.player = nil
+		replayUI.record = nil
+	end
 end
 
 function Play.Restart()
@@ -1944,10 +2169,12 @@ function Play.Restart()
 	preloadStageTextures()
 	prewarmPools()
 	newSimulation()
+	refreshStageLabels()
 	SU.captureProgress("start")
 	phase = "playing"
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -1982,10 +2209,12 @@ function Play.ResumeSavedRun()
 	preloadStageTextures()
 	prewarmPools()
 	newSimulation({ seed = save.seed, restore = save, practice = false })
+	refreshStageLabels()
 	SU.captureProgress("resume")
 	phase = "playing"
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -2008,6 +2237,72 @@ function Play.DescribeSave(save)
 	return SU.saveSummaryLine(save)
 end
 
+-- Start deterministic replay playback from a validated plain-data record.
+-- Playback does not write run saves, high scores, replay entries or Extra
+-- unlocks; it only reproduces the recorded inputs and stage selection.
+function Play.StartReplay(record)
+	if not buildUI() then return false end
+	if not (T.Replay and T.Replay.Validate) then return false end
+	local rec = T.Replay.Validate(record, SU.saveStageExists)
+	if not rec then return false end
+	if not SU.stageAllowed(rec.stage) then return false end
+	activeStageId = rec.stage
+	activeDifficulty = (rec.stage >= 7) and 4 or rec.difficulty
+	activeCharacter = rec.character
+	activeShotType = rec.shot
+	persistSelection("stage", activeStageId)
+	persistSelection("difficulty", rec.difficulty)
+	persistSelection("character", activeCharacter)
+	persistSelection("shot", activeShotType)
+	refreshStageData()
+	if not stageData then return false end
+	refreshStageLabels()
+	preloadStageTextures()
+	prewarmPools()
+	newSimulation({ seed = rec.seed, restore = rec.restore, practice = rec.practice, replay = true, replayRecord = rec })
+	refreshStageLabels()
+	phase = "playing"
+	if frame then frame:Show() end
+	overlay:Hide()
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	hideDialogue()
+	if not Play.StartCapture() then
+		phase = "paused"
+		showCard("REPLAY PAUSED", "Could not capture the keyboard.\n\nClick Resume to start replay playback.", "Resume", true, true)
+		refreshFooter()
+		return true
+	end
+	refreshFooter()
+	Play.Render()
+	return true
+end
+
+function Play.StopReplay()
+	if replayUI.mode == "play" then return finishReplay("Stopped") end
+	return false
+end
+
+function Play.IsReplay()
+	return replayUI.mode == "play"
+end
+
+function Play.IsRecordingReplay()
+	return replayUI.mode == "record"
+end
+
+function Play.GetLastReplay()
+	if not T.Replay then return nil end
+	return T.Replay.GetLatest(rawget(_G, "FlightpathTouhouDB"))
+end
+
+function Play.DescribeReplay(record)
+	if not T.Replay then return "No replay." end
+	record = record or Play.GetLastReplay()
+	if not record then return "No replay." end
+	return T.Replay.Describe(record)
+end
+
 function Play.Resume()
 	if phase == "hidden" or phase == "menu" then
 		Play.Restart()
@@ -2017,9 +2312,11 @@ function Play.Resume()
 		phase = "playing"
 		overlay:Hide()
 		if settingsUI.panel then settingsUI.panel:Hide() end
+		if replayUI.panel then replayUI.panel:Hide() end
 		if not Play.StartCapture() then
 			phase = "paused"
-			showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
+			showCard(replayUI.mode == "play" and "REPLAY PAUSED" or "PAUSED",
+				"Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
 		end
 		refreshFooter()
 	end
@@ -2039,6 +2336,7 @@ function Play.Open()
 		phase = "menu"
 		Play.StopCapture()
 		if settingsUI.panel then settingsUI.panel:Hide() end
+		if replayUI.panel then replayUI.panel:Hide() end
 		hideDialogue()
 		local sid, shortName = stageInfo()
 		local save = SU.currentSave()
@@ -2200,15 +2498,25 @@ function Play.Close(saveReason)
 	if sim and (phase == "playing" or phase == "paused") and saveReason ~= false then
 		SU.captureProgress(type(saveReason) == "string" and saveReason or "close")
 	end
+	if saveReason ~= false and replayUI.mode == "record" and not replayUI.committed and sim then
+		SU.commitReplay("closed")
+	end
 	Play.StopCapture()
 	hideDialogue()
 	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
 	if overlay then overlay:Hide() end
 	if frame then frame:Hide() end
 	phase = "hidden"
 	sim, combat, visual = nil, nil, nil
 	held = {}
 	accumulator, clearTicks = 0, 0
+	replayUI.mode = nil
+	replayUI.recorder = nil
+	replayUI.player = nil
+	replayUI.record = nil
+	replayUI.committed = false
+	saveState.replay = false
 	stopMusicNow()
 end
 
@@ -2233,8 +2541,7 @@ function Play.OnKeyDown(key)
 	end
 	if sim and sim.msgActive then
 		if key == "Z" or key == "ENTER" or key == "SPACE" then
-			sim.msgActive = false
-			sim.msgAdvances = (sim.msgAdvances or 0) + 1
+			if replayUI.mode ~= "play" then SU.advanceDialogue() end
 			held[key] = nil
 		end
 	end
@@ -2280,6 +2587,20 @@ function Play.OnUpdate(elapsed)
 		Play.Pause("interrupted")
 		return
 	end
+	if sim.msgActive and replayUI.mode == "play" then
+		if T.Replay and replayUI.player and T.Replay.PopAdvance(replayUI.player, sim.tick) then
+			sim.msgActive = false
+			sim.msgAdvances = (sim.msgAdvances or 0) + 1
+		else
+			if sim.tick >= ((replayUI.record and replayUI.record.ticks) or 0) then
+				finishReplay("End of replay")
+				return
+			end
+			Play.Render()
+			refreshFooter()
+			return
+		end
+	end
 	if sim.msgActive then
 		Play.Render()
 		refreshFooter()
@@ -2288,7 +2609,16 @@ function Play.OnUpdate(elapsed)
 	accumulator = accumulator + elapsed
 	local steps = 0
 	while accumulator >= STEP and steps < 4 do
-		sim.input = buildInput()
+		local input
+		if replayUI.mode == "play" and T.Replay and replayUI.player then
+			input = T.Replay.InputAt(replayUI.player, sim.tick)
+		else
+			input = buildInput()
+			if replayUI.mode == "record" and T.Replay and replayUI.recorder then
+				T.Replay.RecordInput(replayUI.recorder, sim.tick, T.Replay.EncodeInput(input))
+			end
+		end
+		sim.input = input
 		local ok, err = pcall(sim.Step, sim)
 		if not ok then
 			phase = "paused"
@@ -2301,7 +2631,7 @@ function Play.OnUpdate(elapsed)
 		accumulator = accumulator - STEP
 		steps = steps + 1
 		if sim.player.gameOver then
-			onGameOver()
+			if replayUI.mode == "play" then finishReplay("Game over") else onGameOver() end
 			return
 		end
 		if combat and combat.StageClearReady and combat:StageClearReady() then
@@ -2310,7 +2640,11 @@ function Play.OnUpdate(elapsed)
 			clearTicks = 0
 		end
 		if clearTicks >= 30 then
-			onStageClear()
+			if replayUI.mode == "play" then finishReplay("Stage clear") else onStageClear() end
+			return
+		end
+		if replayUI.mode == "play" and replayUI.record and (sim.tick or 0) >= (replayUI.record.ticks or 0) then
+			finishReplay("End of replay")
 			return
 		end
 		saveState.checkpointTimer = saveState.checkpointTimer + 1
@@ -3408,6 +3742,7 @@ function Play.OpenSettings()
 	end
 	if phase == "playing" then Play.Pause("paused") end
 	if not settingsUI.panel then return false end
+	if replayUI.panel then replayUI.panel:Hide() end
 	SU.refreshSettingsLabels()
 	settingsUI.panel:Show()
 	SU.refreshFooterSafe()
@@ -3423,6 +3758,40 @@ end
 function Play.ToggleSettings()
 	if Play.IsSettingsOpen() then return Play.CloseSettings() end
 	return Play.OpenSettings()
+end
+
+function Play.IsReplaysOpen()
+	return replayUI.panel ~= nil and replayUI.panel:IsShown()
+end
+
+function Play.OpenReplays()
+	if not buildUI() then return false end
+	if phase == "hidden" then
+		if not Play.Open() then return false end
+	end
+	if phase == "playing" then Play.Pause("paused") end
+	if not replayUI.panel then return false end
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	replayUI.index = 1
+	SU.refreshReplayPanel()
+	replayUI.panel:Show()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.CloseReplays()
+	if replayUI.panel then replayUI.panel:Hide() end
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.RefreshReplays()
+	if replayUI.panel and replayUI.panel:IsShown() then SU.refreshReplayPanel() end
+end
+
+function Play.ToggleReplays()
+	if Play.IsReplaysOpen() then return Play.CloseReplays() end
+	return Play.OpenReplays()
 end
 
 ------------------------------------------------------------------------ inspection (tests)
@@ -3444,7 +3813,32 @@ function Play._GetButtons()
 		shotPrev = shotPrevBtn, shotNext = shotNextBtn,
 		diffPrev = diffPrevBtn, diffNext = diffNextBtn,
 		pause = pauseBtn, restartFooter = restartBtn, closeFooter = closeBtn,
-		settingsFooter = settingsUI.footerBtn,
+		settingsFooter = settingsUI.footerBtn, replaysFooter = replayUI.footerBtn,
+	}
+end
+function Play._GetReplayButtons()
+	return {
+		footer = replayUI.footerBtn,
+		panel = replayUI.panel,
+		title = replayUI.title,
+		desc = replayUI.desc,
+		count = replayUI.countLabel,
+		play = replayUI.buttons.play,
+		clear = replayUI.buttons.clear,
+		prev = replayUI.buttons.prev,
+		next = replayUI.buttons.next,
+		back = replayUI.buttons.back,
+	}
+end
+function Play._GetReplayResult()
+	return replayUI.lastResult
+end
+function Play._GetReplayState()
+	return {
+		mode = replayUI.mode,
+		committed = replayUI.committed,
+		record = replayUI.record,
+		hasRecorder = replayUI.recorder ~= nil,
 	}
 end
 function Play._GetSettingsButtons()

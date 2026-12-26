@@ -1,4 +1,4 @@
--- 0.28.0 Phase F2 slice: plain-data high score files (top 10 per shot type x
+-- 0.29.0 Phase F2 slice: plain-data high score files (top 10 per shot type x
 -- difficulty), per-stage practice best table (pscr), menu/HUD/results display,
 -- commands, sanitization and boot persistence.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores = env.M, env.T, env.T.Play, env.T.Scores
 local Settings = T.Settings
-H.eq(T.VERSION, "0.28.0", "addon version")
+H.eq(T.VERSION, "0.29.0", "addon version")
 H.check(Scores ~= nil, "scores module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.check(type(db.play.scores) == "table", "scores table created on boot")

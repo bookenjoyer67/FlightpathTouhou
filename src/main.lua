@@ -112,6 +112,7 @@ local function ensureDB()
 	T.DB = db
 	if T.Settings and T.Settings.Ensure then T.Settings.Ensure() end
 	if T.Scores and T.Scores.Ensure then T.Scores.Ensure() end
+	if T.Replay and T.Replay.Ensure then T.Replay.Ensure() end
 	return db
 end
 
@@ -662,6 +663,72 @@ local function stage1Command(message)
 				T.Print("Invalid player name; use 1-8 visible characters.")
 			end
 		end
+	elseif cmd == "replay" or cmd == "replays" then
+		if not T.Replay then T.Print("Replay module is not loaded.") return end
+		if cmd == "replays" or arg == "panel" then
+			if T.Play and T.Play.OpenReplays and T.Play.OpenReplays() then
+				T.Print("Replay panel opened.")
+			else
+				T.Print("Could not open the replay panel.")
+			end
+			return
+		end
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		rest = rest or ""
+		local db = rawget(_G, "FlightpathTouhouDB")
+		local function replayIndex(default)
+			local n = tonumber(rest:match("^%s*(%S+)"))
+			if n == nil then return default end
+			n = math.floor(n)
+			if n < 1 then return nil end
+			return n
+		end
+		if sub == "" or sub == "list" then
+			local list = T.Replay.List(db)
+			if #list == 0 then
+				T.Print("No replays recorded yet. Finish or close a stage run to record one.")
+			else
+				T.Print("Replays (" .. #list .. ", newest first) - /fpttouhou replay play [N]")
+				for i = #list, 1, -1 do
+					local rec = list[i]
+					T.Print(string.format("%d. %s", #list - i + 1, T.Replay.Describe(rec)))
+				end
+			end
+		elseif sub == "info" then
+			local idx = replayIndex(1)
+			local rec = idx and T.Replay.Get(db, idx)
+			if not rec then
+				T.Print("No replay #" .. tostring(idx or 1) .. ".")
+			else
+				T.Print("Replay " .. idx .. ": " .. T.Replay.Describe(rec))
+				T.Print("Input runs: " .. #rec.runs .. "   Dialogue advances: " .. #rec.advances ..
+					"   Seed: " .. tostring(rec.seed) .. "   Saved: " .. T.FormatTimestamp(rec.savedAt))
+			end
+		elseif sub == "play" then
+			if not T.Play then T.Print("Play window module is not loaded.") return end
+			local idx = replayIndex(1)
+			local rec = idx and T.Replay.Get(db, idx)
+			if not rec then
+				T.Print("No replay #" .. tostring(idx or 1) .. ".")
+			elseif T.Play.StartReplay(rec) then
+				T.Print("Playing replay " .. idx .. ": " .. T.Replay.Describe(rec))
+			else
+				T.Print("Could not start replay " .. idx .. ".")
+			end
+		elseif sub == "stop" then
+			if T.Play and T.Play.StopReplay and T.Play.StopReplay() then
+				T.Print("Replay stopped.")
+			else
+				T.Print("No replay is playing.")
+			end
+		elseif sub == "clear" or sub == "reset" then
+			T.Replay.Clear(db)
+			if T.Play and T.Play.RefreshReplays then T.Play.RefreshReplays() end
+			T.Print("Saved replays cleared.")
+		else
+			T.Print("usage: /fpttouhou replay [list|play [N]|info [N]|stop|clear]  (also /fpttouhou replays for the panel)")
+		end
 	elseif cmd == "autoopen" or cmd == "autoclose" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
 		local key = cmd == "autoopen" and "autoOpen" or "autoClose"
@@ -773,6 +840,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou resume - resume the saved stage-start run")
 		T.Print("/fpttouhou scores [shot] [difficulty|clear] - show high scores + practice bests, or clear them")
 		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
+		T.Print("/fpttouhou replay [list|play [N]|info [N]|stop|clear] - inspect or play recorded deterministic replays (also /fpttouhou replays for the panel)")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")
