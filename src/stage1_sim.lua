@@ -15,6 +15,7 @@ local atan2 = math.atan2 or math.atan
 local cos, sin = math.cos, math.sin
 local f32, s32 = Ecl.f32, Ecl.s32
 local toF32 = Ecl.ToF32
+local ZUN_PI = 3.1415927410125732
 local ZUN_2PI = 6.2831854820251465
 
 Sim.PLAYFIELD_W, Sim.PLAYFIELD_H = 384, 448
@@ -146,6 +147,12 @@ function Sim.New(eclData, opts)
 	self.exInsCalls = {}
 	self.bossLifeCounts = {}
 	self.anmInterrupts = {}
+	-- EnemyEclInstr.cpp file-static state for ExInsShootStarPattern
+	-- (g_StarAngleTable[0..5], g_EnemyPosVector, g_PlayerPosVector). Kept per
+	-- simulation instance so separate runs/tests do not leak state.
+	self.exInsStarAngles = { [0] = 0.0, [1] = 0.0, [2] = 0.0, [3] = 0.0, [4] = 0.0, [5] = 0.0 }
+	self.exInsStarEnemyPos = { x = 0.0, y = 0.0, z = 0.0 }
+	self.exInsStarPlayerPos = { x = 0.0, y = 0.0, z = 0.0 }
 
 	self.spawnCount = 0
 	self.despawnCount = 0
@@ -220,6 +227,18 @@ end
 
 function Sim:randomFloat(range)
 	return (self:randomU32() / 4294967295.0) * range
+end
+
+-- Source-exact Rng::GetRandomF32ZeroToOne / GetRandomF32InRange used by the
+-- EX instructions 0/1/2 (f32 cast of the u32, divide by (f32)0xFFFFFFFF =
+-- 2^32, f32 multiply by range).
+function Sim:randomF32ZeroToOne()
+	local u = self:randomU32()
+	return toF32(toF32(u) / 4294967296.0)
+end
+
+function Sim:randomF32(range)
+	return toF32(self:randomF32ZeroToOne() * range)
 end
 
 function Sim:spawnBullets(enemy, props)
@@ -399,6 +418,23 @@ local PATCHOULI_SHOT_VARS = {
 local function f32v(v) return toF32(v) end
 local function sincosMul(angle, mag)
 	return toF32(cos(angle) * mag), toF32(sin(angle) * mag)
+end
+
+-- utils::AddNormalizeAngle with f32-quantized add/subtract (18-step bound).
+local function addNormalizeAngleF32(a, b)
+	a = toF32(a + b)
+	local i = 0
+	while a > ZUN_PI do
+		a = toF32(a - ZUN_2PI)
+		if i > 16 then break end
+		i = i + 1
+	end
+	while a < -ZUN_PI do
+		a = toF32(a + ZUN_2PI)
+		if i > 16 then break end
+		i = i + 1
+	end
+	return a
 end
 
 local function copyBulletShooter(src)
@@ -594,12 +630,133 @@ function Sim:exInsStage5Func5(enemy, ctx)
 	ctx.int2 = ctx.int2 + 1
 end
 
+-- ExInsCirnoRainbowBallJank (EX id 0): white particle at the enemy; every
+-- bullet whose state is not INACTIVE (0) or DESPAWNING (5) gets
+-- spriteOffset 15 and, by param: 0 = freeze speed/velocity, 1 = 0x10
+-- acceleration flag with 220-tick timer and random-angle 0.01 acceleration.
+function Sim:exInsCirnoRainbowBallJank(enemy, effectIndex)
+	self:spawnParticles(12, enemy.position, 1, 0xffffffff) -- PARTICLE_EFFECT_UNK_12, COLOR_WHITE
+	local pool = self:activeBulletPool()
+	if not pool then return end
+	for i = 1, 640 do
+		local b = pool[i]
+		if bulletActive(b) then
+			b.spriteOffset = 15
+			if effectIndex == 0 then
+				b.speed = 0.0
+				b.vx = 0.0
+				b.vy = 0.0
+			elseif effectIndex == 1 then
+				b.exFlags = addFlag(b.exFlags, 0x10)
+				b.ex5Int0 = 220
+				b.timer = 0
+				local angle = toF32(toF32(self:randomF32ZeroToOne() * ZUN_2PI) - ZUN_PI)
+				b.ex4AccelX, b.ex4AccelY = sincosMul(angle, toF32(0.01))
+			end
+		end
+	end
+end
+
+-- ExInsShootAtRandomArea (EX id 1): pick a random point in a param-pixel
+-- box around the enemy (x range param, y range 0.75*param) and spawn the
+-- enemy's current bullet pattern there. Mutates enemy.bulletProps.position.
+function Sim:exInsShootAtRandomArea(enemy, param)
+	local ep = enemy.position
+	local so = enemy.shootOffset or { x = 0, y = 0, z = 0 }
+	local bp = enemy.bulletProps
+	bp.position.x = toF32(ep.x + (so.x or 0))
+	bp.position.y = toF32(ep.y + (so.y or 0))
+	bp.position.z = toF32(ep.z + (so.z or 0))
+	local bulletSpeed = toF32(param)
+	local term = toF32(self:randomF32ZeroToOne() * bulletSpeed)
+	bp.position.x = toF32(toF32(term + ep.x) - toF32(bulletSpeed / 2.0))
+	bulletSpeed = toF32(bulletSpeed * 0.75)
+	term = toF32(self:randomF32ZeroToOne() * bulletSpeed)
+	bp.position.y = toF32(toF32(term + ep.y) - toF32(bulletSpeed / 2.0))
+	self:spawnBullets(enemy, bp)
+end
+
+-- ExInsShootStarPattern (EX id 2): EX_INS_REPEAT callback using context
+-- var2 (counter) / var3 (end) / float3 (radius). Captures enemy+player
+-- positions at var2 == 0, shifts a 6-angle pentagram table every 30 calls,
+-- and every 6th call fires 5 aimed fan patterns interpolated along the star
+-- edges with one random speed in range speed2 per bullet, then plays sound 22
+-- (SOUND_16 / SOUND_BULLET_4).
+function Sim:exInsShootStarPattern(enemy, ctx)
+	local var2 = ctx.int2 or 0
+	local var3 = ctx.int3 or 0
+	if var2 >= var3 then
+		ctx.funcSetFunc = nil
+		return
+	end
+	local angles = self.exInsStarAngles
+	local starStep = toF32(toF32(4 * ZUN_PI) / 5)
+	if var2 == 0 then
+		local ep = enemy.position
+		local sep = self.exInsStarEnemyPos
+		sep.x, sep.y, sep.z = ep.x, ep.y, ep.z
+		local pl = self.player
+		local spp = self.exInsStarPlayerPos
+		spp.x, spp.y, spp.z = pl.x, pl.y, pl.z or 0
+		angles[0] = toF32(toF32(self:randomF32ZeroToOne() * ZUN_2PI) - ZUN_PI)
+		angles[1] = addNormalizeAngleF32(angles[0], starStep)
+	end
+	if var2 % 30 == 0 then
+		angles[0] = angles[1]
+		for i = 1, 5 do
+			angles[i] = addNormalizeAngleF32(angles[i - 1], starStep)
+		end
+	end
+	if var2 % 6 == 0 then
+		local bp = enemy.bulletProps
+		local sep = self.exInsStarEnemyPos
+		local spp = self.exInsStarPlayerPos
+		local patternPosition = toF32(toF32(var2) / toF32(var3))
+		local baseTargetDistance = toF32(patternPosition * 0.1)
+		local baseX = toF32(toF32(toF32(spp.x - sep.x) * baseTargetDistance) + sep.x)
+		local baseY = toF32(toF32(toF32(spp.y - sep.y) * baseTargetDistance) + sep.y)
+		patternPosition = toF32(patternPosition + 0.5)
+		bp.angle1 = toF32(toF32(ZUN_PI / 3) * patternPosition)
+		local radius = toF32(ctx.float3 or 0)
+		local lerpRatio = toF32((var2 % 30) / 30.0)
+		local angleStep = toF32(toF32(ZUN_PI / 6) * patternPosition)
+		local speed2 = toF32(bp.speed2 or 0)
+		for i = 0, 4 do
+			local x0, y0 = sincosMul(angles[i], radius)
+			local x1, y1 = sincosMul(angles[i + 1], radius)
+			local dx = toF32(x1 - x0)
+			local dy = toF32(y1 - y0)
+			local sx = toF32(toF32(dx * lerpRatio) + x0)
+			local sy = toF32(toF32(dy * lerpRatio) + y0)
+			bp.position.x = toF32(baseX + sx)
+			bp.position.y = toF32(baseY + sy)
+			bp.position.z = 0.0
+			local backup = toF32(bp.speed1 or 0)
+			bp.speed1 = toF32(self:randomF32(speed2) + backup)
+			self:spawnBullets(enemy, bp)
+			bp.speed1 = backup
+			bp.angle1 = toF32(bp.angle1 - angleStep)
+		end
+		self:playSfx(22) -- SOUND_16 (SOUND_BULLET_4)
+	end
+	ctx.int2 = var2 + 1
+end
+
 function Sim:exIns(enemy, id, instr)
 	self.exInsCalls[#self.exInsCalls + 1] = { tick = self.timelineTime, enemy = enemy, id = id }
 	local ctx = enemy.currentContext
 	local param = 0
 	if instr and instr.args and instr.args[2] ~= nil then param = s32(instr.args[2]) end
-	if id == 3 and ctx then
+	if id == 0 then
+		-- ExInsCirnoRainbowBallJank: freeze/randomize all active bullets.
+		self:exInsCirnoRainbowBallJank(enemy, param)
+	elseif id == 1 then
+		-- ExInsShootAtRandomArea: spawn bulletProps in a random box.
+		self:exInsShootAtRandomArea(enemy, param)
+	elseif id == 2 and ctx then
+		-- ExInsShootStarPattern: EX_INS_REPEAT star pattern callback.
+		self:exInsShootStarPattern(enemy, ctx)
+	elseif id == 3 and ctx then
 		-- ExInsPatchouliShottypeSetVars: stage 4 element shot dispatch.
 		local cvars = PATCHOULI_SHOT_VARS[self.character or 0] or PATCHOULI_SHOT_VARS[0]
 		local shot = tonumber(self.shotType or self.playerShot or 0) or 0

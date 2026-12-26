@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.23.0 - 2026-12-26
+
+Closed the Stage 1/2 EX ids 0/1/2 gap (`ExInsCirnoRainbowBallJank`, `ExInsShootAtRandomArea`, `ExInsShootStarPattern`); all EX ids 0–16 are now implemented.
+
+- **EX id 0 `ExInsCirnoRainbowBallJank`:** spawns white particle effect 12 at the enemy; every bullet with state ~= 0 and ~= 5 gets `spriteOffset = 15`. Param 0 sets speed/velocity to 0; param 1 ORs `exFlags 0x10`, sets `ex5Int0 = 220`, resets `timer = 0`, and sets a 0.01 acceleration at `random01()*ZUN_2PI - ZUN_PI` (one source-exact f32 float = 2 U16 draws per active bullet). Effect 12 consumes no RNG. Stage 2's Cirno fight uses it with params 0 and 1.
+- **EX id 1 `ExInsShootAtRandomArea`:** converts the i32 param numerically to f32, sets `bulletProps.position = enemy.position + shootOffset`, then x = `random01()*speed + enemy.x - speed/2` and (after `speed *= 0.75f`) y = `random01()*speed + enemy.y - speed/2`, preserving z and spawning the mutated bullet pattern (2 f32 floats = 4 U16 draws). Stage 2 uses param 128.
+- **EX id 2 `ExInsShootStarPattern`:** implemented source-exact for tests/completeness (no imported stage calls it). Per-sim state mirrors the source file-static star table/enemy/player positions; `var2 >= var3` clears `funcSetFunc`; `var2 == 0` captures positions and rolls the initial angle; every 30 calls shifts the 6-angle pentagram table with f32 `AddNormalizeAngle`; every 6th call fires 5 interpolated edge patterns using `float3` radius, base-target lerp, `(ZUN_PI/3)*patternPosition` angle1 with per-bullet decrements, one f32 speed float in `speed2` per bullet with `speed1` backup/restore, and plays SFX 22 (`SOUND_16`/`SOUND_BULLET_4`); `var2` increments.
+- **Source-exact RNG helpers:** added `Sim:randomF32ZeroToOne()` / `Sim:randomF32(range)` matching `(f32)GetRandomU32() / (f32)0xFFFFFFFF` and f32 multiplication for the new EX instructions. Existing `randomFloat` behavior is unchanged.
+- **Oracle validation:** the Stage 2 gate traces stop before the first EX call (tick ~11020), so they remain unchanged; a full 17,000-tick Stage 2 Normal god-mode `--auto-shoot` stay trace (seed 4660, EX id 0 params 0/1 and EX id 1 param 128) now matches the headless oracle on every compared field (player/state/resources/RNG/full items/bullets/lasers arrays, 17,000 rows, tolerance 0.01). All seven Stage 1–7 gate traces still match.
+- **Stage 2 goldens:** Normal 17k smoke now 282 spawns / 922 patterns / 3 spellcards / clear tick 14730 / timelineTime 8259; Easy 16k 334/635/2 spellcards/clear 11921; Hard 282/828/3/14172; Lunatic 331/830/3/13968, all 0 errors. New `tests/test_stage1_ex012.lua` covers direct EX 0/1/2 behavior, f32 values, RNG draw counts, star table shifts, `funcSetFunc` early exit/stop, sound 22 and EX_INS_REPEAT integration. 33 test files pass. No data-pack change (stays 0.8.0).
+- **Known gaps:** ReimuB/MarisaA/MarisaB shot types and difficulty selection; Phase F3 saves/settings; F2 menus/endings/practice/score files/replays; F4 presentation polish (per-quad fog/pitch, enemy tails, real-client perf); real-client verification of 0.23.0 (and 0.22.0's larger default window) pending user testing.
+
 ## 0.22.0 - 2026-12-26
 
 Larger default play window (user priority): auto-scale the play frame to fill 96% of UIParent while keeping the original logical layout.

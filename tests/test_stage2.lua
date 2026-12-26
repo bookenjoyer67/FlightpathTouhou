@@ -17,6 +17,8 @@ local s2 = D.stages[2]
 local Sim, Combat = T.StageSim, T.Combat
 
 -- Headless Stage 2 Normal smoke: deterministic counts, combat, 0 errors.
+-- Stage 2 is the stage that uses EX ids 0 and 1 (Cirno bullet freeze/accel
+-- and random-area bullet bursts), so these goldens include their effects.
 local function runStage2(difficulty, ticks)
 	local sim = Sim.New(s2.ecl, {
 		difficulty = difficulty, seed = 0x1234, autoAdvanceDialogue = true,
@@ -25,31 +27,45 @@ local function runStage2(difficulty, ticks)
 	})
 	local c = Combat.Attach(sim, { lives = 3, bombs = 3, power = 64 })
 	c.godMode = true
-	for _ = 1, ticks do sim.input = { shoot = true }; sim:Step() end
-	return sim, c
+	local clearAt = 0
+	for _ = 1, ticks do
+		sim.input = { shoot = true }
+		sim:Step()
+		if clearAt == 0 and c:StageClearReady() then clearAt = sim.tick end
+	end
+	return sim, c, clearAt
 end
 
-local simN, combatN = runStage2(1, 17000)
+local simN, combatN, clearN = runStage2(1, 17000)
 H.eq(simN.tick, 17000, "Stage 2 Normal runs 17000 ticks")
-H.eq(simN.timelineTime, 8620, "Stage 2 Normal timeline freezes at the boss wait and dialogue waits")
+H.eq(simN.timelineTime, 8259, "Stage 2 Normal timeline freezes at the boss wait and dialogue waits")
 H.eq(#simN.errors, 0, "Stage 2 Normal simulation errors")
 H.eq(simN.spawnCount, 282, "Stage 2 Normal spawns")
-H.eq(simN.bulletPatternCount, 783, "Stage 2 Normal bullet patterns")
+H.eq(simN.bulletPatternCount, 922, "Stage 2 Normal bullet patterns")
 H.eq(simN.spellcardCount, 3, "Stage 2 Normal spellcards started")
 H.check(combatN:StageClearReady(), "Stage 2 Normal clear-ready by tick 17000")
+H.eq(clearN, 14730, "Stage 2 Normal clears at game tick 14730")
 H.eq(simN.dialogueReads and #simN.dialogueReads or 0, 2, "Stage 2 dialogue reads")
+local idsN = {}
+for _, call in ipairs(simN.exInsCalls) do idsN[call.id] = (idsN[call.id] or 0) + 1 end
+H.check((idsN[0] or 0) > 0, "Stage 2 Normal executes EX id 0 (rainbow ball jank)")
+H.check((idsN[1] or 0) > 0, "Stage 2 Normal executes EX id 1 (shoot at random area)")
 
 local expectDiff = {
-	[0] = { spawns = 334, patterns = 702 },
-	[2] = { spawns = 282, patterns = 704 },
-	[3] = { spawns = 331, patterns = 667 },
+	[0] = { spawns = 334, patterns = 635, spells = 2, clear = 11921 },
+	[2] = { spawns = 282, patterns = 828, spells = 3, clear = 14172 },
+	[3] = { spawns = 331, patterns = 830, spells = 3, clear = 13968 },
 }
 for _, diff in ipairs({ 0, 2, 3 }) do
-	local sim = runStage2(diff, 16000)
+	local sim, c, clearAt = runStage2(diff, 16000)
+	local e = expectDiff[diff]
 	H.eq(#sim.errors, 0, "Stage 2 difficulty " .. diff .. " has no errors")
-	H.eq(sim.spawnCount, expectDiff[diff].spawns, "Stage 2 difficulty " .. diff .. " spawn count")
-	H.eq(sim.bulletPatternCount, expectDiff[diff].patterns, "Stage 2 difficulty " .. diff .. " pattern count")
+	H.eq(sim.spawnCount, e.spawns, "Stage 2 difficulty " .. diff .. " spawn count")
+	H.eq(sim.bulletPatternCount, e.patterns, "Stage 2 difficulty " .. diff .. " pattern count")
+	H.eq(sim.spellcardCount, e.spells, "Stage 2 difficulty " .. diff .. " spellcards started")
+	H.eq(clearAt, e.clear, "Stage 2 difficulty " .. diff .. " clear tick")
 	H.eq(sim.tick, 16000, "Stage 2 difficulty " .. diff .. " reaches tick 16000")
+	H.check(c:StageClearReady(), "Stage 2 difficulty " .. diff .. " clear-ready")
 end
 
 -- Play window switching to Stage 2.
