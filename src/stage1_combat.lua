@@ -499,7 +499,12 @@ local function setupBullet(b, x, y, angle, rawAngle, speed, props)
 	b.grazeSize = tpl.graze
 	b.spriteW, b.spriteH = tpl.w, tpl.h
 	b.bulletHeight = tpl.h
-	b.spriteOffset = tonumber(props.spriteOffset) or 0
+	-- Source EnemyBulletShooter.spriteOffset is the ECL color value (or an
+	-- explicit pattern override from EX instructions); keep the initial value
+	-- on b.spriteOffset so EX tweaks (id 0/4/9/11/15) render source-exactly.
+	local baseOffset = tonumber(props.spriteOffset)
+	if baseOffset == nil then baseOffset = tonumber(props.color) or 0 end
+	b.spriteOffset = baseOffset
 	b.speed = toF32(speed)
 	b.angle = toF32(normalizeAngle(angle))
 	b.vx = toF32(cos(b.angle) * speed)
@@ -1790,7 +1795,8 @@ function Combat:calcDamageToEnemy(enemy)
 						-- (+0x20: 64->96 main talisman, 65->97 orb amulet)
 						-- and slows it to 1/8 velocity for the 30/20-tick fade.
 						self.collisionCues[#self.collisionCues + 1] = {
-							tick = self.sim.timelineTime, x = b.x, y = b.y,
+							tick = self.sim.timelineTime, gameTick = self.sim.tick,
+							x = b.x, y = b.y,
 							vx = b.vx / 8.0, vy = b.vy / 8.0,
 							script = (b.spawnIdx == 0) and 96 or 97,
 						}

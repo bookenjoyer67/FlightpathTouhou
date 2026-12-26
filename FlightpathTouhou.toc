@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Flightpath Touhou
-## Notes: Touhou 6 on a taxi flight. v0.23.0: closed the Stage 1/2 EX 0/1/2 gap (ExInsCirnoRainbowBallJank, ExInsShootAtRandomArea, ExInsShootStarPattern) with source-exact f32/RNG behavior, Stage 2 smoke goldens and a 17k-tick Stage 2 god-mode oracle trace match; all EX ids 0-16 are implemented. Data pack 0.8.0 with Stages 1-7 (Extra) playable (/fpttouhou stage 1..7, /fptplay); default play window auto-scales to fill 96% of UIParent; Stage 7 Extra data (70 subs, 13 spellcards, 3-page text atlas text.tga/text2.tga/text3.tga, 567 cells), forced Extra difficulty/rank, face12c+eff07 msg 0/10 reload handling, per-stage BGM/ANM/STD/SFX, readable dialogue/spellcard rendering, shot collisions, ReimuA/bomb/death, taxi flights and boss BGM. ReimuB/MarisaA/MarisaB, difficulty selection and saves/settings remain.
+## Notes: Touhou 6 on a taxi flight. v0.24.0: real-client sprite fixes (stage sheet preloading + pool rebinding on stage switch, enemy ANM file/pose/auto-rotate resolution, bullet spriteOffset rendering, game-tick visual clock so player animation and anchors update during boss-wait freezes). Data pack 0.8.0 with Stages 1-7 (Extra) playable (/fpttouhou stage 1..7, /fptplay); default play window auto-scales to fill 96% of UIParent; Stage 7 Extra data (70 subs, 13 spellcards, 3-page text atlas text.tga/text2.tga/text3.tga, 567 cells), forced Extra difficulty/rank, face12c+eff07 msg 0/10 reload handling, per-stage BGM/ANM/STD/SFX, readable dialogue/spellcard rendering, shot collisions, ReimuA/bomb/death, taxi flights and boss BGM. ReimuB/MarisaA/MarisaB, difficulty selection and saves/settings remain.
 ## Author: Flightpath Touhou contributors
-## Version: 0.23.0
+## Version: 0.24.0
 ## SavedVariables: FlightpathTouhouDB
 ## IconTexture: Interface\AddOns\FlightpathTouhou\tex\icon
 ## X-License: GPL-2.0-or-later

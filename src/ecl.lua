@@ -66,6 +66,12 @@ local function u32(value)
 	return value
 end
 
+local function s16(value)
+	value = floor(tonumber(value) or 0) % 65536
+	if value >= 32768 then value = value - 65536 end
+	return value
+end
+
 -- IEEE-754 single -> Lua double from the raw argument word.
 local function f32(word)
 	word = word or 0
@@ -456,8 +462,8 @@ local function newEnemy(position, life, itemDrop, score)
 		phaseTimer = 0, deathCallbackSub = -1, lifeCallbackThreshold = -1, lifeCallbackSub = -1,
 		timerCallbackThreshold = -1, timerCallbackSub = -1,
 		deathParticle = 0, deathSparkParticle = 0, unkParticle = 0,
-		anmPoseDefault = 0, anmPoseNeutralFromLeft = 0, anmPoseNeutralFromRight = 0,
-		anmPoseLeft = 0, anmPoseRight = 0, anmPoseCurrent = 0,
+		anmPoseDefault = -1, anmPoseNeutralFromLeft = -1, anmPoseNeutralFromRight = -1,
+		anmPoseLeft = -1, anmPoseRight = -1, anmPoseCurrent = 0, anmPoseSerial = 0,
 		interrupts = {}, pendingInterrupt = -1,
 		savedContextStack = {}, stackDepth = 0,
 		currentContext = newContext(0, 0, 0.0),
@@ -1011,12 +1017,16 @@ local function stepInstruction(enemy, instr, pc, subMap, engine, host)
 	elseif op == OP.ANM_SET_SLOT then
 		hook(host, "setAnm", enemy, s32(a[1]), s32(a[2]))
 	elseif op == OP.ANM_SET_POSES then
-		enemy.anmPoseDefault = s32(a[1]) % 65536
-		enemy.anmPoseNeutralFromLeft = floor((a[1] or 0) / 65536) % 65536
-		enemy.anmPoseNeutralFromRight = s32(a[2]) % 65536
-		enemy.anmPoseLeft = floor((a[2] or 0) / 65536) % 65536
-		enemy.anmPoseRight = s32(a[3]) % 65536
+		-- EclRawInstrAnmSetPosesArgs is five little-endian i16 values packed
+		-- into three 32-bit words: default/farLeft, farRight/left, right.
+		local w0, w1, w2 = u32(a[1] or 0), u32(a[2] or 0), u32(a[3] or 0)
+		enemy.anmPoseDefault = s16(w0 % 65536)
+		enemy.anmPoseNeutralFromLeft = s16(floor(w0 / 65536) % 65536)
+		enemy.anmPoseNeutralFromRight = s16(w1 % 65536)
+		enemy.anmPoseLeft = s16(floor(w1 / 65536) % 65536)
+		enemy.anmPoseRight = s16(w2 % 65536)
 		enemy.anmPoseCurrent = 0
+		enemy.anmPoseSerial = (enemy.anmPoseSerial or 0) + 1
 	elseif op == OP.ANM_DEATH_EFFECTS then
 		local w = a[1] or 0
 		enemy.deathParticle = s32(w % 256)

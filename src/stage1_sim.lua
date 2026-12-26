@@ -267,10 +267,23 @@ function Sim:spawnEnemy(parent, subId, pos, life, itemDrop, score)
 	return self:SpawnEnemy(subId, pos, life, itemDrop, score, parent)
 end
 
+-- Enemy ANM files are both loaded at ANM_OFFSET_ENEMY in the source, so a
+-- script id may live in stgNenm.anm (e.g. Stage 6 scripts 128..138) or in
+-- stgNenm2.anm (e.g. Stage 6 scripts 160..165). Pick the file that actually
+-- defines the script instead of guessing from the numeric range.
+local function enemyAnmFile(anmFiles, script)
+	if not anmFiles or script == nil then return nil end
+	local e2 = anmFiles.enemies2
+	if e2 and e2.scripts and e2.scripts[script] then return e2 end
+	local e1 = anmFiles.enemies
+	if e1 and e1.scripts and e1.scripts[script] then return e1 end
+	return nil
+end
+Sim.enemyAnmFile = enemyAnmFile
+
 local function resolveAnmSpriteDims(anmFiles, script)
 	if not anmFiles or not script then return nil end
-	local key = (script >= 100) and "enemies2" or "enemies"
-	local file = anmFiles[key]
+	local file = enemyAnmFile(anmFiles, script)
 	if not file then return nil end
 	local instrs = file.scripts[script]
 	if not instrs then return nil end
@@ -307,15 +320,21 @@ function Sim:setAnm(enemy, slot, script)
 		enemy.anmSlots = enemy.anmSlots or {}
 		enemy.anmSlots[slot] = script
 	end
-	self.anms[#self.anms + 1] = { tick = self.timelineTime, enemy = enemy, slot = slot, script = script }
+	self.anms[#self.anms + 1] = {
+		tick = self.timelineTime, gameTick = self.tick,
+		enemy = enemy, slot = slot, script = script,
+	}
 end
 
 function Sim:anmInterrupt(enemy, slot, interrupt)
-	self.anmInterrupts[#self.anmInterrupts + 1] = { tick = self.timelineTime, enemy = enemy, slot = slot or "main", interrupt = interrupt }
+	self.anmInterrupts[#self.anmInterrupts + 1] = {
+		tick = self.timelineTime, gameTick = self.tick,
+		enemy = enemy, slot = slot or "main", interrupt = interrupt,
+	}
 end
 
 function Sim:playSound(id)
-	self.sounds[#self.sounds + 1] = { tick = self.timelineTime, id = id }
+	self.sounds[#self.sounds + 1] = { tick = self.timelineTime, gameTick = self.tick, id = id }
 end
 
 -- Presentation-only sound cue (Combat/GameManager/ItemManager playbacks).
@@ -323,7 +342,7 @@ end
 -- existing sound-hook tests stay unchanged.
 function Sim:playSfx(id)
 	if id ~= nil and id >= 0 then
-		self.sfx[#self.sfx + 1] = { tick = self.timelineTime, id = id }
+		self.sfx[#self.sfx + 1] = { tick = self.timelineTime, gameTick = self.tick, id = id }
 	end
 end
 
@@ -384,12 +403,15 @@ function Sim:setBoss(enemy, id, oldId)
 end
 
 function Sim:spawnOrbitEffect(enemy, colorId, direction, radius)
-	local entry = { tick = self.timelineTime, enemy = enemy, colorId = colorId, radius = radius, direction = direction }
+	local entry = { tick = self.timelineTime, gameTick = self.tick, enemy = enemy, colorId = colorId, radius = radius, direction = direction }
 	self.orbitEffects[#self.orbitEffects + 1] = entry
 end
 
 function Sim:spawnParticles(kind, position, count, color)
-	self.particles[#self.particles + 1] = { tick = self.timelineTime, kind = kind, count = count, color = color, x = position.x, y = position.y }
+	self.particles[#self.particles + 1] = {
+		tick = self.timelineTime, gameTick = self.tick,
+		kind = kind, count = count, color = color, x = position.x, y = position.y,
+	}
 end
 
 function Sim:dropItems(enemy, count)

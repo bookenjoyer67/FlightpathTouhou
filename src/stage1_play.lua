@@ -58,6 +58,8 @@ local stagePrevBtn, stageNextBtn, stageSelectLabel
 local pauseBtn, restartBtn, closeBtn
 local stageRestored = false
 local pools = {}
+local warmFrame, warmTextures = nil, {}
+local preloadStats = { stage = nil, sheets = 0, added = 0 }
 
 local data, stageData, sim, combat, visual
 local activeStageId = 1
@@ -187,6 +189,58 @@ local function sheetPath(id)
 	return T.ADDON_PATH .. "tex\\backdrop.tga"
 end
 
+-- Both enemy ANM files are loaded at the same source offset (ANM_OFFSET_ENEMY),
+-- so a script id can live in either file (e.g. Stage 6 has 128..138 in
+-- stg6enm.anm and 160..165 in stg6enm2.anm). Resolve by actual script table
+-- membership rather than by numeric range.
+local function enemyAnmFileKey(script)
+	script = tonumber(script) or 0
+	local e2 = Anm.GetFile("enemies2")
+	if e2 and e2.scripts and e2.scripts[script] then return "enemies2" end
+	local e1 = Anm.GetFile("enemies")
+	if e1 and e1.scripts and e1.scripts[script] then return "enemies" end
+	return (script >= 100) and "enemies2" or "enemies"
+end
+
+-- WoW loads TGA textures asynchronously on first request. Request every sheet
+-- needed by the active stage while the menu/open frame is shown so gameplay
+-- never draws an unloaded white sprite or hitches on the first wave/boss.
+local function preloadStageTextures()
+	if not view then return 0 end
+	if not warmFrame then
+		warmFrame = CreateFrame("Frame", nil, view)
+		warmFrame:SetAllPoints(view)
+		warmFrame:SetFrameLevel(view:GetFrameLevel())
+		warmFrame:EnableMouse(false)
+	end
+	local sheets = stageSheets()
+	if not sheets then return 0 end
+	local keys = {}
+	for k in pairs(sheets) do keys[#keys + 1] = k end
+	table.sort(keys)
+	local added = 0
+	for i = 1, #keys do
+		local sh = sheets[keys[i]]
+		local path = sh and sh.path
+		if path and not warmTextures[path] then
+			local t = warmFrame:CreateTexture(nil, "ARTWORK")
+			t:SetPoint("TOPLEFT", warmFrame, "TOPLEFT", 0, 0)
+			t:SetSize(2, 2)
+			t:SetTexture(path)
+			t:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
+			t:SetVertexColor(1, 1, 1, 1)
+			t:SetAlpha(0.01)
+			t:Show()
+			warmTextures[path] = t
+			added = added + 1
+		end
+	end
+	preloadStats.stage = activeStageId
+	preloadStats.sheets = #keys
+	preloadStats.added = added
+	return added
+end
+
 ------------------------------------------------------------------------ widgets
 local function makeButton(parent, text, width, height, styleName, onClick)
 	local style = COLORS[styleName] or COLORS.secondary
@@ -291,14 +345,73 @@ end
 
 local function getPool(layerKey, sheetKey)
 	local key = layerKey .. ":" .. sheetKey
+	local path = sheetPath(sheetKey)
 	local pool = pools[key]
 	if not pool then
-		pool = newPool(layers[layerKey] or entityLayer, sheetPath(sheetKey))
+		pool = newPool(layers[layerKey] or entityLayer, path)
 		pool.key = key
 		pool.sheet = sheetKey
 		pools[key] = pool
+	elseif pool.path ~= path then
+		-- The layer:sheet key is shared across stages (enemies, enemies2,
+		-- face_stage_a, fx_cloud, bg_objects...). Rebind every existing pooled
+		-- texture to the new stage's sheet instead of drawing stale sprites
+		-- from the previously played stage.
+		pool.path = path
+		for i = 1, #pool.items do
+			local t = pool.items[i]
+			t:SetTexture(path)
+			if t._shown then t:Hide(); t._shown = false end
+		end
+		pool.shown = 0
 	end
 	return pool
+end
+
+-- Pre-create the common pool capacities for the active stage while the menu
+-- is shown so the first waves/boss don't grow pools (CreateTexture +
+-- SetTexture) mid-gameplay. New textures still reuse the warmed sheet file.
+local POOL_PREWARM = {
+	["bg:bg_objects"] = 96,
+	["bg:fx_cloud"] = 8,
+	["bg:effects"] = 8,
+	["entity:enemies"] = 48,
+	["entity:enemies2"] = 12,
+	["entity:player"] = 48,
+	["bullet:bullets"] = 128,
+	["bullet:bullet_fx"] = 16,
+	["fx:bullet_fx"] = 40,
+	["fx:effects"] = 8,
+	["fx:fx_cloud"] = 8,
+	["fx:player"] = 16,
+	["ui:text"] = 6,
+	["ui:text2"] = 3,
+	["ui:text3"] = 2,
+	["ui:face_chara_a"] = 4,
+	["ui:face_stage_a"] = 4,
+	["ui:face_stage_b"] = 2,
+	["ui:face_stage_c"] = 2,
+	["ui:face_stage_alt_a"] = 2,
+	["ui:effects_alt"] = 2,
+	["ui:fx_cloud_alt"] = 2,
+}
+
+local function prewarmPools()
+	local sheets = stageSheets()
+	if not sheets or not view then return end
+	for key, count in pairs(POOL_PREWARM) do
+		local layerKey, sheetKey = key:match("^([^:]+):(.+)$")
+		if layerKey and sheets[sheetKey] then
+			local pool = getPool(layerKey, sheetKey)
+			for i = 1, count do
+				if not pool.items[i] then
+					local t = poolTake(pool, i)
+					t:Hide()
+					t._shown = false
+				end
+			end
+		end
+	end
 end
 
 local drawCounts = {}
@@ -1193,6 +1306,8 @@ function Play.Restart()
 	if not buildUI() then return end
 	refreshStageData()
 	refreshStageLabels()
+	preloadStageTextures()
+	prewarmPools()
 	newSimulation()
 	phase = "playing"
 	overlay:Hide()
@@ -1231,6 +1346,8 @@ function Play.Open()
 	Play.RefreshLayoutScale()
 	refreshStageData()
 	refreshStageLabels()
+	preloadStageTextures()
+	prewarmPools()
 	if phase == "hidden" then
 		phase = "menu"
 		Play.StopCapture()
@@ -1267,6 +1384,7 @@ function Play.SetStage(id)
 			Play.Open()
 		else
 			refreshStageLabels()
+			preloadStageTextures()
 		end
 	end
 	return true
@@ -1402,6 +1520,12 @@ local function visualRand(v)
 	return floor(v.rngState / 65536) % 32768 / 32768
 end
 
+local function eventTick(ev)
+	local gt = ev and ev.gameTick
+	if gt ~= nil then return gt end
+	return ev and ev.tick or 0
+end
+
 local function buildBulletTemplates()
 	local templates = {}
 	for i = 0, 9 do
@@ -1518,27 +1642,27 @@ end
 local function processSounds(v, t)
 	v._soundSeen = {}
 	v._soundCount = 0
-	while v.sfxCursor <= #sim.sfx and sim.sfx[v.sfxCursor].tick <= t do
+	while v.sfxCursor <= #sim.sfx and eventTick(sim.sfx[v.sfxCursor]) <= t do
 		processSoundCue(v, sim.sfx[v.sfxCursor].id)
 		v.sfxCursor = v.sfxCursor + 1
 	end
-	while v.soundCursor <= #sim.sounds and sim.sounds[v.soundCursor].tick <= t do
+	while v.soundCursor <= #sim.sounds and eventTick(sim.sounds[v.soundCursor]) <= t do
 		processSoundCue(v, sim.sounds[v.soundCursor].id)
 		v.soundCursor = v.soundCursor + 1
 	end
 end
 
 local function processAnmEvents(v, t)
-	while v.anmCursor <= #sim.anms and sim.anms[v.anmCursor].tick <= t do
+	while v.anmCursor <= #sim.anms and eventTick(sim.anms[v.anmCursor]) <= t do
 		local ev = sim.anms[v.anmCursor]
 		v.anmCursor = v.anmCursor + 1
 		local st = v.enemyVMs[ev.enemy]
 		if not st then
-			st = { slots = {} }
+			st = { slots = {}, poseFlags = 0xff }
 			v.enemyVMs[ev.enemy] = st
 		end
 		local script = ev.script or 0
-		local fileKey = (script >= 100) and "enemies2" or "enemies"
+		local fileKey = enemyAnmFileKey(script)
 		if ev.slot == "main" or ev.slot == nil then
 			if st.main then
 				Anm.SetScript(st.main, fileKey, script)
@@ -1554,7 +1678,7 @@ local function processAnmEvents(v, t)
 			end
 		end
 	end
-	while v.intCursor <= #sim.anmInterrupts and sim.anmInterrupts[v.intCursor].tick <= t do
+	while v.intCursor <= #sim.anmInterrupts and eventTick(sim.anmInterrupts[v.intCursor]) <= t do
 		local ev = sim.anmInterrupts[v.intCursor]
 		v.intCursor = v.intCursor + 1
 		local st = v.enemyVMs[ev.enemy]
@@ -1565,8 +1689,48 @@ local function processAnmEvents(v, t)
 	end
 end
 
+-- EclManager::RunEcl pose selection (ANM_SET_POSES): primaryVm switches
+-- between default/far-left/far-right/left/right pose scripts based on the
+-- sign of axisSpeed.x and the previous pose flag (0xff after ANM_SET_POSES).
+local function applyEnemyPoseScripts(v)
+	for enemy, st in pairs(v.enemyVMs) do
+		if not enemy._dead and (enemy.anmPoseLeft or -1) >= 0 then
+			local serial = enemy.anmPoseSerial or 0
+			if st.poseSerial ~= serial then
+				st.poseSerial = serial
+				st.poseFlags = 0xff
+			end
+			local ax = enemy.axisSpeed and enemy.axisSpeed.x or 0
+			local c0 = 0
+			if ax < 0 then c0 = 1 elseif ax > 0 then c0 = 2 end
+			if st.poseFlags ~= c0 then
+				local prev = st.poseFlags or 0xff
+				local script
+				if c0 == 0 then
+					if prev == 0xff then script = enemy.anmPoseDefault
+					elseif prev == 1 then script = enemy.anmPoseNeutralFromLeft
+					else script = enemy.anmPoseNeutralFromRight end
+				elseif c0 == 1 then
+					script = enemy.anmPoseLeft
+				else
+					script = enemy.anmPoseRight
+				end
+				st.poseFlags = c0
+				if script and script >= 0 then
+					local fileKey = enemyAnmFileKey(script)
+					if st.main then
+						Anm.SetScript(st.main, fileKey, script)
+					else
+						st.main = Anm.NewVM(fileKey, script)
+					end
+				end
+			end
+		end
+	end
+end
+
 local function spawnParticleVisuals(v, t)
-	while v.particleCursor <= #sim.particles and sim.particles[v.particleCursor].tick <= t do
+	while v.particleCursor <= #sim.particles and eventTick(sim.particles[v.particleCursor]) <= t do
 		local ev = sim.particles[v.particleCursor]
 		v.particleCursor = v.particleCursor + 1
 		local kind = floor(ev.kind or 0)
@@ -1643,7 +1807,7 @@ local function updateParticleVisuals(v)
 end
 
 local function spawnOrbitVisuals(v, t)
-	while v.orbitCursor <= #sim.orbitEffects and sim.orbitEffects[v.orbitCursor].tick <= t do
+	while v.orbitCursor <= #sim.orbitEffects and eventTick(sim.orbitEffects[v.orbitCursor]) <= t do
 		local ev = sim.orbitEffects[v.orbitCursor]
 		v.orbitCursor = v.orbitCursor + 1
 		local cid = floor(tonumber(ev.colorId) or 0)
@@ -1725,8 +1889,15 @@ end
 local function stepVisualTick(v, t)
 	Bg.Step(v.bg)
 	processAnmEvents(v, t)
-	for _, st in pairs(v.enemyVMs) do
-		if st.main then Anm.Step(st.main) end
+	applyEnemyPoseScripts(v)
+	for enemy, st in pairs(v.enemyVMs) do
+		if st.main then
+			Anm.Step(st.main)
+			if st.main.sprite then
+				enemy.primaryW = st.main.sprite.w
+				enemy.primaryH = st.main.sprite.h
+			end
+		end
 		for _, vm in pairs(st.slots) do Anm.Step(vm) end
 	end
 	local pl = sim.player
@@ -1788,7 +1959,7 @@ local function stepVisualTick(v, t)
 				elseif b.state == 4 then scriptId = tpl.slow
 				else scriptId = tpl.donut end
 				local vm = Anm.NewVM(tpl.fileKey, scriptId)
-				applySpawnOffset(vm, tpl, b.color)
+				applySpawnOffset(vm, tpl, b.spriteOffset or b.color)
 				entry = { state = b.state, vm = vm }
 				v.bulletVMs[b] = entry
 			end
@@ -1827,7 +1998,7 @@ local function stepVisualTick(v, t)
 	-- Player bullet collision animations (player00 scripts 96/97).
 	if combat.collisionCues then
 		while v.collisionCursor <= #combat.collisionCues
-			and combat.collisionCues[v.collisionCursor].tick <= t do
+			and eventTick(combat.collisionCues[v.collisionCursor]) <= t do
 			local cue = combat.collisionCues[v.collisionCursor]
 			v.collisionCursor = v.collisionCursor + 1
 			v.collisions[#v.collisions + 1] = {
@@ -1854,7 +2025,11 @@ end
 local function advanceVisuals()
 	local v = ensureVisual()
 	if not v then return nil end
-	local target = sim.timelineTime or 0
+	-- Visuals run on game ticks, not timelineTime: the source timeline clock
+	-- freezes during BOSS_WAIT for the whole boss fight (and during dialogue),
+	-- but ANM scripts, player animation, particles, SFX and bullet VMs must
+	-- keep advancing every frame.
+	local target = sim.tick or sim.timelineTime or 0
 	local guard = 0
 	while v.tick < target and guard < 2000 do
 		stepVisualTick(v, v.tick)
@@ -1972,25 +2147,32 @@ function Play.Render()
 		end
 	end
 
-	-- Enemies (ANM scripts driven by ECL ANM_SET_MAIN / slots).
+	-- Enemies (ANM scripts driven by ECL ANM_SET_MAIN / slots / poses).
 	for i = 1, #sim.enemies do
 		local e = sim.enemies[i]
-		if not e._dead then
+		if not e._dead and not (e.flags and e.flags.isInvisible) then
 			local st = v.enemyVMs[e]
 			if st then
 				local x, y = e.position.x, e.position.y
 				if x > -96 and x < PF_W + 96 and y > -96 and y < PF_H + 96 then
 					local flash = (e.hitFlash or 0) > 0
-					local function drawSlot(vm)
+					local function drawSlot(vm, isMain)
 						if vm then
 							local o = { offsetX = vm.posOffsetX, offsetY = vm.posOffsetY, flash = flash, add = flash }
-							if e.flags.rotateAnm then o.rot = e.angle end
+							-- Source OnDraw: primaryVm rotates with flags.unk13
+							-- (ANM_FLAG_ROTATION); slots rotate with their own
+							-- ANM SET_AUTO_ROTATE flag.
+							if isMain then
+								if e.flags.rotateAnm then o.rot = e.angle end
+							elseif (vm.autoRotate or 0) ~= 0 then
+								o.rot = e.angle
+							end
 							drawVM("entity", vm, x, y, o)
 						end
 					end
-					for s = 0, 3 do drawSlot(st.slots[s]) end
-					if st.main then drawSlot(st.main) end
-					for s = 4, 7 do drawSlot(st.slots[s]) end
+					for s = 0, 3 do drawSlot(st.slots[s], false) end
+					if st.main then drawSlot(st.main, true) end
+					for s = 4, 7 do drawSlot(st.slots[s], false) end
 					stats.enemies = stats.enemies + 1
 				end
 			end
@@ -2108,7 +2290,9 @@ function Play.Render()
 			if b.x > -64 and b.x < PF_W + 64 and b.y > -64 and b.y < PF_H + 64 then
 				if b.state == 1 then
 					local tpl = v.templates[b.sprite] or v.templates[0]
-					local color = floor(tonumber(b.color) or 0)
+					-- Effective sprite offset: ECL color at spawn plus EX
+					-- instruction overrides (ids 0/4/9/11/15 mutate spriteOffset).
+					local color = floor(tonumber(b.spriteOffset) or tonumber(b.color) or 0)
 					local f = Anm.GetFile(tpl.fileKey)
 					local spriteId
 					if b.sprite == 7 then
@@ -2305,5 +2489,9 @@ function Play._GetVisual() return visual end
 function Play._GetStageId() return activeStageId end
 function Play._GetStage() return stageData end
 function Play._GetRenderStats() return lastRenderStats end
+function Play._GetTexturePools() return pools end
+function Play._GetPreloadStats() return preloadStats end
+function Play._GetWarmTextures() return warmTextures end
+function Play._GetPlayerVM() return visual and visual.playerVM or nil end
 
 return Play
