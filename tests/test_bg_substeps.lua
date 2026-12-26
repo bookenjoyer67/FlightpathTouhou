@@ -1,4 +1,4 @@
--- 0.42.0 optional-extra slice: finer intra-cell background substeps. The STD
+-- 0.43.0 optional-extra slice: finer intra-cell background substeps. The STD
 -- background renderer spends spare per-frame cell budget on finer adaptive
 -- cells bounded by the 256-cell budget and per-quad caps, reducing intra-cell
 -- perspective/taper distortion while keeping all existing perf bounds intact.
@@ -12,7 +12,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.42.0", "addon version")
+H.eq(T.VERSION, "0.43.0", "addon version")
 
 H.check(Bg.SUBSTEP_TOLERANCE > 0, "finer substep tolerance configured")
 H.check(Bg.MAX_SUBGRID >= Bg.MAX_GRID, "substep grid cap bounded above base grid")

@@ -81,6 +81,341 @@ local function now()
 	return 0
 end
 
+------------------------------------------------------------------------
+-- Legacy record format migration (0.43.0)
+--
+-- Replays written by older drafts/versions may omit `version` (treated as
+-- version 0), use legacy field names/shapes (e.g. `shotType` instead of
+-- character+shot, `stageId`/`diff`, numeric-string seeds, per-tick `inputs`
+-- mask arrays or `{t,m}` positional run arrays, `dialogueAdvances`, legacy
+-- restore aliases, `timestamp`), or live in an older DB container shape
+-- (bare array of records / `{ replays = { ... } }`). Version 0 records are
+-- migrated in memory to the current canonical shape before the normal strict
+-- validation/plain-data checks run; current v1 records bypass this path and
+-- keep their exact validation rules. Invalid legacy data is still rejected by
+-- the canonical validator rather than silently accepted.
+local DIFF_ALIASES = {
+	easy = 0, normal = 1, hard = 2, lunatic = 3, extra = 4,
+}
+local SHOT_ALIASES = {
+	reimua = 0, reimub = 1, marisaa = 2, marisab = 3,
+	reimu_a = 0, reimu_b = 1, marisa_a = 2, marisa_b = 3,
+}
+local CHAR_ALIASES = { reimu = 0, marisa = 1 }
+local REASON_ALIASES = {
+	clear = "clear", stageclear = "clear", stage_clear = "clear",
+	gameover = "gameover", game_over = "gameover", gameovered = "gameover",
+	closed = "closed", close = "closed", quit = "closed",
+	stopped = "stopped", stop = "stopped",
+}
+
+local function trimLower(v)
+	if type(v) ~= "string" then return nil end
+	local s = v:match("^%s*(.-)%s*$")
+	return s and s:lower() or nil
+end
+
+-- Parse a legacy numeric value: numbers pass through, numeric/hex strings are
+-- accepted for old SavedVariables that stored numbers as strings. Non-numeric
+-- values are returned unchanged so the canonical validator can reject them.
+local function compatNumber(v)
+	if type(v) == "number" then return v end
+	if type(v) ~= "string" then return v end
+	local s = v:match("^%s*(.-)%s*$")
+	if not s or s == "" then return v end
+	local n = tonumber(s)
+	if n == nil and s:match("^0[xX]%x+$") then n = tonumber(s:sub(3), 16) end
+	if n == nil then return v end
+	return n
+end
+
+local function parseDifficulty(v)
+	if type(v) == "number" then return v end
+	local key = trimLower(v)
+	if key and DIFF_ALIASES[key] ~= nil then return DIFF_ALIASES[key] end
+	return compatNumber(v)
+end
+
+local function parseCharacter(v)
+	if type(v) == "number" then return v end
+	local key = trimLower(v)
+	if key and CHAR_ALIASES[key] ~= nil then return CHAR_ALIASES[key] end
+	return compatNumber(v)
+end
+
+local function parseShotType(v)
+	if type(v) == "number" then return v end
+	local key = trimLower(v)
+	if key and SHOT_ALIASES[key] ~= nil then return SHOT_ALIASES[key] end
+	if key == "a" then return 0 end
+	if key == "b" then return 1 end
+	return compatNumber(v)
+end
+
+local function parseShotPart(v, character)
+	if type(v) == "number" then return v end
+	local key = trimLower(v)
+	if key and SHOT_ALIASES[key] ~= nil then
+		return SHOT_ALIASES[key] % 2, math.floor(SHOT_ALIASES[key] / 2)
+	end
+	if key == "a" then return 0 end
+	if key == "b" then return 1 end
+	return compatNumber(v)
+end
+
+local function normalizeLegacyRuns(rawRuns, sourceWasInputs)
+	if type(rawRuns) ~= "table" or #rawRuns == 0 then return rawRuns end
+	local first = rawRuns[1]
+	local perTick = false
+	if sourceWasInputs and type(first) ~= "table" then
+		perTick = true
+	elseif type(first) == "number" then
+		-- Unversioned draft may have stored a plain per-tick mask array in
+		-- `runs` as well; positional run entries are always tables.
+		perTick = true
+	end
+	if perTick then
+		local runs = {}
+		local lastMask, firstRun = nil, false
+		for i = 1, #rawRuns do
+			local m = compatNumber(rawRuns[i])
+			if type(m) == "number" then m = floor(m) end
+			if not isInt(m) or m < 0 or m > 127 then
+				-- Preserve an invalid value so validation rejects the record.
+				runs[#runs + 1] = { t = i - 1, m = m }
+			elseif not firstRun or m ~= lastMask then
+				runs[#runs + 1] = { t = i - 1, m = m }
+				firstRun, lastMask = true, m
+			end
+		end
+		return runs
+	end
+	local runs = {}
+	for i = 1, #rawRuns do
+		local e = rawRuns[i]
+		if type(e) == "table" then
+			local t = e.t
+			if t == nil then t = e.tick end
+			if t == nil then t = e.frame end
+			if t == nil then t = e[1] end
+			local m = e.m
+			if m == nil then m = e.mask end
+			if m == nil then m = e.input end
+			if m == nil then m = e[2] end
+			runs[i] = { t = compatNumber(t), m = compatNumber(m) }
+		else
+			runs[i] = e
+		end
+	end
+	return runs
+end
+
+local function normalizeLegacyAdvances(rawAdv)
+	if type(rawAdv) ~= "table" then return rawAdv end
+	local advances = {}
+	for i = 1, #rawAdv do
+		local e = rawAdv[i]
+		if type(e) == "table" then
+			local t = e.tick
+			if t == nil then t = e.t end
+			if t == nil then t = e[1] end
+			advances[i] = compatNumber(t)
+		else
+			advances[i] = compatNumber(e)
+		end
+	end
+	return advances
+end
+
+local function normalizeLegacyRestore(rawRestore)
+	if type(rawRestore) ~= "table" then return rawRestore end
+	local out = {}
+	local score = rawRestore.score
+	if score == nil then score = rawRestore.finalScore end
+	local lives = rawRestore.lives
+	if lives == nil then lives = rawRestore.livesRemaining end
+	if lives == nil then lives = rawRestore.playerLives end
+	local bombs = rawRestore.bombs
+	if bombs == nil then bombs = rawRestore.bombsRemaining end
+	local power = rawRestore.power
+	if power == nil then power = rawRestore.playerPower end
+	local state = rawRestore.state
+	if state == nil then state = rawRestore.checkpoint end
+	if state == nil then state = rawRestore.checkpointState end
+	if score ~= nil then out.score = compatNumber(score) end
+	if lives ~= nil then out.lives = compatNumber(lives) end
+	if bombs ~= nil then out.bombs = compatNumber(bombs) end
+	if power ~= nil then out.power = compatNumber(power) end
+	if state ~= nil then out.state = state end
+	return out
+end
+
+-- Map an unversioned/version-0 record onto the canonical v1 field set.
+-- Missing canonical fields are filled from legacy aliases only; present but
+-- invalid canonical fields are left untouched so strict validation rejects
+-- them instead of masking corruption.
+local function migrateLegacyRecord(raw)
+	local out = {}
+	-- Selection.
+	local stage = raw.stage
+	if stage == nil then stage = raw.stageId end
+	if stage == nil then stage = raw.stage_id end
+	if stage == nil then stage = raw.level end
+	out.stage = compatNumber(stage)
+
+	local difficulty = raw.difficulty
+	if difficulty == nil then difficulty = raw.diff end
+	if difficulty == nil then difficulty = raw.difficultyName end
+	if difficulty == nil then difficulty = raw.difficulty_name end
+	out.difficulty = parseDifficulty(difficulty)
+
+	local character, shot = raw.character, raw.shot
+	if character ~= nil then character = parseCharacter(character) end
+	if shot ~= nil then
+		local s, c = parseShotPart(shot, character)
+		if c ~= nil and character == nil then character = c end
+		shot = s
+	end
+	local legacyShot = raw.shotType
+	if legacyShot == nil then legacyShot = raw.shot_type end
+	if legacyShot == nil then legacyShot = raw.shotName end
+	if legacyShot == nil then legacyShot = raw.shot_name end
+	if (character == nil or shot == nil) and legacyShot ~= nil then
+		local idx = parseShotType(legacyShot)
+		if type(idx) == "number" then
+			character = math.floor(idx / 2)
+			shot = idx % 2
+		else
+			if character == nil then character = idx end
+			if shot == nil then shot = idx end
+		end
+	end
+	if character == nil then character = 0 end
+	if shot == nil then shot = 0 end
+	out.character, out.shot = character, shot
+
+	-- Seed / practice / ticks.
+	local seed = raw.seed
+	if seed == nil then seed = raw.rngSeed end
+	if seed == nil then seed = raw.rng_seed end
+	if seed == nil then seed = raw.rng end
+	out.seed = compatNumber(seed)
+	if raw.practice ~= nil then
+		local p = raw.practice
+		if type(p) == "number" then out.practice = (p ~= 0)
+		elseif type(p) == "string" then
+			local k = trimLower(p)
+			out.practice = (k == "true" or k == "1" or k == "yes" or k == "on")
+		else out.practice = (p == true) end
+	else out.practice = false end
+
+	-- Input runs: canonical `runs`, legacy `inputs` / `inputRuns` / `masks` /
+	-- `frames` arrays (per-tick masks or positional run entries).
+	local rawRuns = raw.runs
+	local sourceWasInputs = false
+	if rawRuns == nil then
+		local candidates = { raw.inputs, raw.inputRuns, raw.input_runs, raw.masks, raw.inputMasks, raw.input }
+		for i = 1, #candidates do
+			if candidates[i] ~= nil then
+				rawRuns = candidates[i]
+				sourceWasInputs = true
+				break
+			end
+		end
+	end
+	if rawRuns == nil and type(raw.frames) == "table" then
+		rawRuns = raw.frames
+		sourceWasInputs = true
+	end
+	if type(rawRuns) == "table" then
+		local normalized = normalizeLegacyRuns(rawRuns, sourceWasInputs)
+		out.runs = normalized
+	else
+		out.runs = rawRuns
+	end
+
+	-- Ticks: explicit canonical/aliases first; otherwise derived from a
+	-- legacy per-tick mask array length.
+	local ticks = raw.ticks
+	if ticks == nil then ticks = raw.tickCount end
+	if ticks == nil then ticks = raw.tick_count end
+	if ticks == nil then ticks = raw.totalTicks end
+	if ticks == nil then ticks = raw.total_ticks end
+	if ticks == nil and type(raw.frames) == "number" then ticks = raw.frames end
+	if ticks == nil and type(rawRuns) == "table" then
+		-- Per-tick mask arrays imply one tick per entry; legacy positional/
+		-- object run tables without an explicit ticks field extend through
+		-- their last recorded run tick + 1.
+		if type(rawRuns[1]) ~= "table" and #rawRuns > 0 then
+			local onlyNumbers = true
+			for i = 1, #rawRuns do
+				if type(compatNumber(rawRuns[i])) ~= "number" then onlyNumbers = false; break end
+			end
+			if onlyNumbers then ticks = #rawRuns end
+		elseif type(rawRuns[1]) == "table" and #rawRuns > 0 then
+			local maxT, any = nil, false
+			for i = 1, #rawRuns do
+				local e = rawRuns[i]
+				if type(e) == "table" then
+					local t = e.t
+					if t == nil then t = e.tick end
+					if t == nil then t = e.frame end
+					if t == nil then t = e[1] end
+					t = compatNumber(t)
+					if isInt(t) and t >= 0 then
+						if maxT == nil or t > maxT then maxT = t end
+						any = true
+					end
+				end
+			end
+			if any then ticks = maxT + 1 end
+		end
+	end
+	out.ticks = compatNumber(ticks)
+
+	-- Dialogue advances.
+	local rawAdv = raw.advances
+	if rawAdv == nil then rawAdv = raw.dialogueAdvances end
+	if rawAdv == nil then rawAdv = raw.dialogue_advances end
+	if rawAdv == nil then rawAdv = raw.dialogAdvances end
+	if rawAdv == nil then rawAdv = raw.advanceTicks end
+	if rawAdv == nil then rawAdv = raw.msgAdvances end
+	if rawAdv == nil then rawAdv = raw.dialogueTicks end
+	if rawAdv ~= nil then out.advances = normalizeLegacyAdvances(rawAdv)
+	else out.advances = nil end
+
+	-- Restore snapshot.
+	local rawRestore = raw.restore
+	if rawRestore == nil then rawRestore = raw.resume end
+	if rawRestore == nil then rawRestore = raw.resumeState end
+	if rawRestore == nil then rawRestore = raw.restoreSnapshot end
+	if rawRestore ~= nil then out.restore = normalizeLegacyRestore(rawRestore) end
+
+	-- Score / savedAt / reason / name.
+	local score = raw.score
+	if score == nil then score = raw.finalScore end
+	if score == nil then score = raw.hiScore end
+	if score ~= nil then out.score = compatNumber(score) end
+	local savedAt = raw.savedAt
+	if savedAt == nil then savedAt = raw.timestamp end
+	if savedAt == nil then savedAt = raw.saved_at end
+	if savedAt ~= nil then out.savedAt = compatNumber(savedAt) end
+	local reason = raw.reason
+	if reason == nil then reason = raw.result end
+	if type(reason) == "string" then
+		local key = trimLower(reason)
+		if key and REASON_ALIASES[key] ~= nil then reason = REASON_ALIASES[key] end
+	end
+	out.reason = reason
+	local name = raw.name
+	if name == nil then name = raw.slotName end
+	if name == nil then name = raw.slot_name end
+	if name == nil then name = raw.label end
+	if name == nil then name = raw.title end
+	out.name = name
+	return out
+end
+
 -- User-facing replay slot names are plain optional metadata: strip control
 -- characters, collapse whitespace, trim and cap at MAX_NAME characters. An
 -- empty name means "unnamed" (the record stays playable and Describe falls
@@ -203,32 +538,87 @@ local function normalizeRestore(raw, meta, stageExists)
 	return out
 end
 
+-- True when a record uses legacy version aliases or legacy field shapes that
+-- the migration path should normalize even if it carries a current version
+-- number. Current canonical records return false and take the strict path.
+local function hasLegacyReplayShape(raw)
+	if raw.v ~= nil or raw.replayVersion ~= nil or raw.formatVersion ~= nil
+		or raw.schema ~= nil then return true end
+	if raw.stage == nil and (raw.stageId ~= nil or raw.stage_id ~= nil or raw.level ~= nil) then return true end
+	if raw.difficulty == nil and (raw.diff ~= nil or raw.difficultyName ~= nil or raw.difficulty_name ~= nil) then return true end
+	if (raw.character == nil or raw.shot == nil)
+		and (raw.shotType ~= nil or raw.shot_type ~= nil or raw.shotName ~= nil or raw.shot_name ~= nil) then
+		return true
+	end
+	if raw.seed == nil and (raw.rngSeed ~= nil or raw.rng_seed ~= nil or raw.rng ~= nil) then return true end
+	if raw.runs == nil and (raw.inputs ~= nil or raw.inputRuns ~= nil or raw.input_runs ~= nil
+		or raw.masks ~= nil or raw.inputMasks ~= nil or raw.input ~= nil
+		or type(raw.frames) == "table") then
+		return true
+	end
+	if raw.ticks == nil and (raw.tickCount ~= nil or raw.tick_count ~= nil
+		or raw.totalTicks ~= nil or raw.total_ticks ~= nil or type(raw.frames) == "number") then
+		return true
+	end
+	if raw.advances == nil and (raw.dialogueAdvances ~= nil or raw.dialogue_advances ~= nil
+		or raw.dialogAdvances ~= nil or raw.advanceTicks ~= nil or raw.msgAdvances ~= nil
+		or raw.dialogueTicks ~= nil) then
+		return true
+	end
+	if raw.restore == nil and (raw.resume ~= nil or raw.resumeState ~= nil or raw.restoreSnapshot ~= nil) then
+		return true
+	end
+	if raw.score == nil and (raw.finalScore ~= nil or raw.hiScore ~= nil) then return true end
+	if raw.savedAt == nil and (raw.timestamp ~= nil or raw.saved_at ~= nil) then return true end
+	if raw.reason == nil and raw.result ~= nil then return true end
+	if raw.name == nil and (raw.slotName ~= nil or raw.slot_name ~= nil
+		or raw.label ~= nil or raw.title ~= nil) then
+		return true
+	end
+	return false
+end
+
 -- Validate and normalize a replay record. Returns a fresh plain-data table
 -- (unknown fields dropped) or nil on failure.
 function Replay.Validate(raw, stageExists)
 	if type(raw) ~= "table" then return nil, "not a table" end
 	if not isPlainData(raw) then return nil, "not plain data" end
 	local version = raw.version
-	if version == nil then version = 0 end
+	if version == nil then
+		version = raw.v
+		if version == nil then version = raw.replayVersion end
+		if version == nil then version = raw.formatVersion end
+		if version == nil then version = raw.schema end
+		if version == nil then version = 0 end
+	end
+	if type(version) == "string" then
+		local n = compatNumber(version)
+		if type(n) == "number" then version = n end
+	end
 	if not isInt(version) or version < 0 then return nil, "invalid version" end
 	if version > Replay.VERSION then return nil, "unsupported future version" end
-	local stage = raw.stage
+	-- Version 0 / unversioned records are migrated from their legacy field
+	-- shapes before strict canonical validation. Current records are
+	-- validated exactly as before.
+	local r = raw
+	if version == 0 or hasLegacyReplayShape(raw) then r = migrateLegacyRecord(raw) end
+	local stage = r.stage
 	if not isInt(stage) or stage < 1 then return nil, "invalid stage" end
 	if stageExists and not stageExists(stage) then return nil, "stage not in pack" end
-	local difficulty = raw.difficulty
+	local difficulty = r.difficulty
 	if not isInt(difficulty) or difficulty < 0 or difficulty > 4 then return nil, "invalid difficulty" end
 	if stage >= 7 and difficulty ~= 4 then return nil, "Stage 7 replays must be Extra" end
-	local character = raw.character
+	local character = r.character
 	if character ~= 0 and character ~= 1 then return nil, "invalid character" end
-	local shot = raw.shot
+	local shot = r.shot
 	if shot ~= 0 and shot ~= 1 then return nil, "invalid shot" end
-	local seed = raw.seed
+	local seed = r.seed
 	if not isInt(seed) or seed < 0 or seed > 65535 then return nil, "invalid seed" end
-	local practice = raw.practice == true
-	local ticks = raw.ticks
+	local practice = r.practice == true
+	local ticks = r.ticks
 	if not isInt(ticks) or ticks < 1 or ticks > Replay.MAX_TICKS then return nil, "invalid ticks" end
 
-	local rawRuns = raw.runs
+	local rawRuns = r.runs
 	if type(rawRuns) ~= "table" then return nil, "missing input runs" end
 	if #rawRuns < 1 or #rawRuns > Replay.MAX_RUNS then return nil, "invalid input run count" end
 	local runs = {}
@@ -244,7 +634,7 @@ function Replay.Validate(raw, stageExists)
 		runs[i] = { t = t, m = m }
 	end
 
-	local rawAdv = raw.advances
+	local rawAdv = r.advances
 	local advances = {}
 	if rawAdv ~= nil then
 		if type(rawAdv) ~= "table" then return nil, "invalid advances" end
@@ -260,24 +650,24 @@ function Replay.Validate(raw, stageExists)
 	end
 
 	local restore = nil
-	if raw.restore ~= nil then
-		restore = normalizeRestore(raw.restore, {
+	if r.restore ~= nil then
+		restore = normalizeRestore(r.restore, {
 			stage = stage, difficulty = difficulty, character = character, shot = shot,
 		}, stageExists)
 		if not restore then return nil, "invalid restore snapshot" end
 	end
 
-	local score = raw.score
+	local score = r.score
 	if score == nil then score = 0 end
 	if not isFinite(score) or score < 0 or score > Replay.MAX_SCORE then return nil, "invalid score" end
-	local savedAt = raw.savedAt
+	local savedAt = r.savedAt
 	if savedAt == nil then savedAt = 0 end
 	if not isFinite(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end
-	local reason = raw.reason
+	local reason = r.reason
 	if type(reason) ~= "string" or not VALID_REASONS[reason] then reason = "unknown" end
 	-- Optional slot name metadata: missing/corrupt names degrade to "" so old
 	-- records keep playing instead of being dropped.
-	local name = Replay.NormalizeName(raw.name)
+	local name = Replay.NormalizeName(r.name)
 
 	local out = {
 		version = Replay.VERSION,
@@ -297,6 +687,14 @@ function Replay.Validate(raw, stageExists)
 	}
 	if restore then out.restore = restore end
 	return out
+end
+
+-- Explicit migration helper: validate and upgrade a current or legacy record
+-- to the current plain-data shape. Replay.Validate already does this
+-- automatically (including from Replay.Ensure/StartReplay); exposed for
+-- callers and tests that want to migrate raw records directly.
+function Replay.Migrate(raw, stageExists)
+	return Replay.Validate(raw, stageExists)
 end
 
 -- Build a validated record from an in-memory recorder at run end.
@@ -383,26 +781,70 @@ local function dataDB()
 	return db
 end
 
--- Validate/rebuild FlightpathTouhouDB.play.replays as plain data.
+-- Pick the raw record list from a current or legacy DB container shape.
+local function replayContainerList(raw)
+	if type(raw) ~= "table" then return nil, false end
+	local version = raw.version
+	if version == nil then version = raw.v end
+	if version == nil then version = raw.replayVersion end
+	if version == nil then version = raw.formatVersion end
+	if version == nil then version = raw.schema end
+	if version ~= nil then
+		if type(version) == "string" then
+			local n = compatNumber(version)
+			if type(n) == "number" then version = n end
+		end
+		if not isInt(version) or version < 0 or version > Replay.VERSION then
+			return nil, false
+		end
+	end
+	local newestFirst = raw.newestFirst == true or raw.newest_first == true
+		or raw.newestFirst == 1 or raw.order == "newest-first"
+		or raw.order == "newestFirst"
+	if type(raw.records) == "table" then
+		return raw.records, newestFirst
+	end
+	-- Legacy wrappers: { replays = { ... } }, a bare array of records, or a
+	-- single record table stored directly under play.replays.
+	if type(raw.replays) == "table" then
+		return raw.replays, newestFirst
+	end
+	if raw.stage ~= nil or raw.stageId ~= nil or raw.runs ~= nil
+		or raw.inputs ~= nil or raw.inputRuns ~= nil then
+		return { raw }, newestFirst
+	end
+	if #raw > 0 then
+		return raw, newestFirst
+	end
+	return nil, newestFirst
+end
+
+-- Validate/rebuild FlightpathTouhouDB.play.replays as plain data. Older
+-- container/record shapes are migrated best-effort; invalid/future data is
+-- dropped or reset exactly like before.
 function Replay.Ensure(db)
 	db = db or rawget(_G, "FlightpathTouhouDB")
 	if type(db) ~= "table" then db = dataDB() end
 	if type(db.play) ~= "table" then db.play = {} end
 	local raw = db.play.replays
+	if raw == nil and db.play.replay ~= nil then raw = db.play.replay end
 	local state = { version = Replay.VERSION, records = {} }
-	if type(raw) == "table" then
-		local version = raw.version
-		local usable = true
-		if version ~= nil then
-			if not isInt(version) or version < 0 or version > Replay.VERSION then usable = false end
-		end
-		if usable and type(raw.records) == "table" then
-			for i = 1, #raw.records do
-				local rec = Replay.Validate(raw.records[i])
+	local list, newestFirst = replayContainerList(raw)
+	if type(list) == "table" then
+		if newestFirst then
+			-- Legacy container flagged newest-first: append oldest→newest so
+			-- state.records keeps the canonical oldest→newest order.
+			for i = #list, 1, -1 do
+				local rec = Replay.Validate(list[i])
 				if rec then state.records[#state.records + 1] = rec end
 			end
-			while #state.records > Replay.MAX_RECORDS do table.remove(state.records, 1) end
+		else
+			for i = 1, #list do
+				local rec = Replay.Validate(list[i])
+				if rec then state.records[#state.records + 1] = rec end
+			end
 		end
+		while #state.records > Replay.MAX_RECORDS do table.remove(state.records, 1) end
 	end
 	db.play.replays = state
 	return state

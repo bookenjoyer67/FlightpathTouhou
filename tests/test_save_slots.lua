@@ -1,4 +1,4 @@
--- 0.42.0 optional extra slice: manual save-slot selection (multiple named
+-- 0.43.0 optional extra slice: manual save-slot selection (multiple named
 -- run-save slots stored under FlightpathTouhouDB.play.saveSlots while the
 -- active slot remains backward-compatible at play.save), create/select/
 -- rename/clear/delete API, save-slots panel, commands and per-slot run saves.
@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Save = T.Save
-H.eq(T.VERSION, "0.42.0", "addon version")
+H.eq(T.VERSION, "0.43.0", "addon version")
 H.check(Save ~= nil, "save module loaded")
 H.eq(Save.VERSION, 2, "save schema stays version 2")
 H.eq(Save.SLOTS_VERSION, 1, "slot schema version 1")
