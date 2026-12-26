@@ -1,0 +1,642 @@
+-- Flightpath Touhou: addon bootstrap, benchmark window, commands and saved data.
+-- Version 0.14.0 completes the Stage 1 presentation slice: rendered dialogue
+-- text/portraits from msg1.dat, the enemy spellcard name banner/portrait,
+-- player-shot collision animations and ZunColor-correct fog colours on top of
+-- the 0.13.0 ANM/STD/SFX presentation.
+local T = FlightpathTouhou
+local Bench = T.Bench
+local Stage1 = T.Stage1
+
+local ADDON_NAME = T.ADDON_NAME
+local LABEL = T.LABEL
+local VIEW_W, VIEW_H = T.NATIVE_WIDTH, T.NATIVE_HEIGHT
+local FRAME_W, FRAME_H = 656, 581
+local PROGRESS_W = VIEW_W
+
+local UI = {}
+T.UI = UI
+
+local frame, view, statusText, progressFill, progressTrack
+local buttons = {}
+local initialized, shownOnce = false, false
+local uiTimer = 0
+local lastOutcome, lastBarRatio = nil, 0
+local lastRunning = false
+local lastButtonState = {}
+
+local COLORS = {
+	panel = { 0.052, 0.055, 0.074, 0.975 },
+	header = { 0.085, 0.075, 0.095, 0.98 },
+	accent = { 0.78, 0.22, 0.27, 1 },
+	text = { 0.96, 0.93, 0.88 },
+	dim = { 0.65, 0.66, 0.72 },
+	primary = {
+		normal = { 0.54, 0.15, 0.19, 0.96 },
+		hover = { 0.71, 0.23, 0.28, 1 },
+		pressed = { 0.40, 0.10, 0.13, 1 },
+	},
+	secondary = {
+		normal = { 0.12, 0.14, 0.19, 0.96 },
+		hover = { 0.20, 0.23, 0.31, 1 },
+		pressed = { 0.08, 0.09, 0.13, 1 },
+	},
+}
+
+local function color(texture, c)
+	texture:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
+end
+
+local function makeButton(parent, text, width, height, styleName, onClick)
+	local style = COLORS[styleName] or COLORS.secondary
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(width, height)
+	b:EnableMouse(true)
+
+	local bg = b:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(b)
+	local stripe = b:CreateTexture(nil, "BORDER")
+	stripe:SetColorTexture(1, 1, 1, 0.14)
+	stripe:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+	stripe:SetPoint("TOPRIGHT", b, "TOPRIGHT", 0, 0)
+	stripe:SetHeight(1)
+
+	local label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	label:SetPoint("CENTER", b, "CENTER", 0, 0)
+	label:SetText(text)
+	label:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3])
+
+	b.label = label
+	b.bg = bg
+	b.style = style
+	b.enabled = true
+
+	local function paint(c)
+		color(bg, c)
+	end
+	function b:SetEnabled(enabled)
+		enabled = enabled and true or false
+		if self.enabled == enabled then return end
+		self.enabled = enabled
+		self:SetAlpha(enabled and 1 or 0.42)
+		paint(enabled and self.style.normal or self.style.pressed)
+	end
+	b:SetScript("OnEnter", function(self)
+		if self.enabled then paint(self.style.hover) end
+	end)
+	b:SetScript("OnLeave", function(self)
+		if self.enabled then paint(self.style.normal) end
+	end)
+	b:SetScript("OnMouseDown", function(self)
+		if self.enabled then paint(self.style.pressed) end
+	end)
+	b:SetScript("OnMouseUp", function(self)
+		if self.enabled then paint(self.style.hover) end
+	end)
+	b:SetScript("OnClick", function(self)
+		if self.enabled and onClick then onClick(self) end
+	end)
+	paint(style.normal)
+	return b
+end
+
+local function ensureDB()
+	local db = FlightpathTouhouDB
+	if type(db) ~= "table" then db = {} end
+	if type(db.bench) ~= "table" then db.bench = {} end
+	if type(db.bench.history) ~= "table" then db.bench.history = {} end
+	-- Drop anything that is not a report table (for example after a bad manual edit).
+	for i = #db.bench.history, 1, -1 do
+		if type(db.bench.history[i]) ~= "table" then table.remove(db.bench.history, i) end
+	end
+	FlightpathTouhouDB = db
+	T.DB = db
+	return db
+end
+
+local function lastSavedReport()
+	local db = ensureDB()
+	return db.bench.last or Bench.GetReport()
+end
+
+local function setOutcome(rep, reason)
+	local n = #(rep.scenarios or {})
+	if rep.interrupted then
+		lastOutcome = string.format("Stopped (%s). %d scenario(s) kept; see chat or /fptbench export.",
+			tostring(reason or rep.reason or "interrupted"), n)
+		lastBarRatio = 0
+	else
+		lastOutcome = string.format("Finished: %d scenarios. See chat, SavedVariables, or /fptbench export.", n)
+		lastBarRatio = 1
+	end
+end
+
+Bench.OnFinished = function(rep, reason)
+	local db = ensureDB()
+	db.bench.last = rep
+	local history = db.bench.history
+	history[#history + 1] = T.CopyPlain(rep)
+	while #history > 5 do table.remove(history, 1) end
+	setOutcome(rep, reason)
+
+	local n = #(rep.scenarios or {})
+	if rep.interrupted then
+		T.Print(string.format("Benchmark stopped (%s). Keeping %d completed scenario(s).", tostring(reason or rep.reason or "interrupted"), n))
+	else
+		T.Print(string.format("Benchmark complete: %d scenarios. Saved to FlightpathTouhouDB.bench.last.", n))
+	end
+	Bench.PrintReport(rep)
+end
+
+local function refreshLabels(force)
+	if not frame then return end
+	local p = Bench.GetProgress()
+	local running = p.running
+	local text
+	if running then
+		if p.phase == "delay" then
+			text = string.format("Starting %s (%d/%d)...", p.label, p.index, p.total)
+		elseif p.phase == "warmup" then
+			text = string.format("Warming up %s (%d/%d)...", p.label, p.index, p.total)
+		else
+			local remaining = math.max(0, (p.phaseDuration or 0) - (p.phaseTime or 0))
+			text = string.format("Measuring %s (%d/%d) - %.1fs left", p.label, p.index, p.total, remaining)
+		end
+	elseif Bench.GetState() == "done" then
+		text = lastOutcome or "Finished. Use /fptbench report or /fptbench export."
+	else
+		text = "Ready. Click Run suite, or use /fptbench run."
+	end
+	if force or statusText:GetText() ~= text then statusText:SetText(text) end
+
+	local ratio = 0
+	if running then
+		ratio = p.ratio or 0
+	elseif Bench.GetState() == "done" then
+		ratio = lastBarRatio or 0
+	end
+	local width = PROGRESS_W * T.Clamp(ratio, 0, 1)
+	if width > 0.5 then
+		progressFill:SetWidth(width)
+		progressFill:Show()
+	else
+		progressFill:Hide()
+	end
+
+	local want = {
+		run = not running,
+		quick = not running,
+		stop = running,
+		report = true,
+		close = true,
+	}
+	for key, b in pairs(buttons) do
+		if lastButtonState[key] ~= want[key] then
+			lastButtonState[key] = want[key]
+			b:SetEnabled(want[key])
+		end
+	end
+end
+
+local function hideWindow()
+	if not frame then return end
+	if Bench.IsRunning() then
+		Bench.Shutdown("window closed")
+		refreshLabels(true)
+	end
+	frame:Hide()
+end
+
+local function startSuite(kind, opts)
+	ensureDB()
+	local ok, err = Bench.StartSuite(kind, opts)
+	if not ok then
+		T.Print(err or "could not start benchmark")
+		refreshLabels(true)
+		return false
+	end
+	lastOutcome, lastBarRatio = nil, 0
+	refreshLabels(true)
+	return true
+end
+
+local function showWindow()
+	ensureDB()
+	if not frame then return end
+	frame:Show()
+	refreshLabels(true)
+end
+
+function UI.Show()
+	ensureDB()
+	if not frame then return end
+	showWindow()
+end
+
+function UI.Hide()
+	hideWindow()
+end
+
+function UI.IsShown()
+	return frame ~= nil and frame:IsShown()
+end
+
+function UI.Layout()
+	ensureDB()
+	if frame then return frame end
+
+	frame = CreateFrame("Frame", "FlightpathTouhouBenchFrame", UIParent)
+	frame:SetFrameStrata("DIALOG")
+	frame:SetToplevel(true)
+	frame:SetClampedToScreen(true)
+	frame:SetSize(FRAME_W, FRAME_H)
+	frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+	frame:EnableMouse(true)
+
+	local bg = frame:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(frame)
+	color(bg, COLORS.panel)
+
+	local header = frame:CreateTexture(nil, "BORDER")
+	header:SetColorTexture(0.085, 0.075, 0.095, 0.99)
+	header:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+	header:SetHeight(34)
+
+	local accent = frame:CreateTexture(nil, "BORDER")
+	accent:SetColorTexture(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 1)
+	accent:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	accent:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+	accent:SetHeight(3)
+
+	local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	title:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -10)
+	title:SetText("FLIGHTPATH TOUHOU")
+	title:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3])
+
+	local badge = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	badge:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -12, -11)
+	badge:SetText("Rendering benchmark  -  v" .. T.VERSION)
+	badge:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
+
+	view = CreateFrame("Frame", nil, frame)
+	view:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -34)
+	view:SetSize(VIEW_W, VIEW_H)
+	view:SetFrameLevel(frame:GetFrameLevel() + 2)
+	local viewBg = view:CreateTexture(nil, "BACKGROUND")
+	viewBg:SetAllPoints(view)
+	viewBg:SetColorTexture(0.01, 0.01, 0.02, 1)
+
+	Bench.Create(view)
+
+	statusText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	statusText:SetPoint("TOPLEFT", frame, "TOPLEFT", 9, -520)
+	statusText:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3])
+	statusText:SetText("Ready. Click Run suite, or use /fptbench run.")
+
+	progressTrack = frame:CreateTexture(nil, "ARTWORK")
+	progressTrack:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -538)
+	progressTrack:SetSize(PROGRESS_W, 3)
+	progressTrack:SetColorTexture(0.14, 0.15, 0.20, 1)
+
+	progressFill = frame:CreateTexture(nil, "OVERLAY")
+	progressFill:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -538)
+	progressFill:SetSize(1, 3)
+	progressFill:SetColorTexture(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 1)
+	progressFill:Hide()
+
+	buttons.run = makeButton(frame, "Run suite", 116, 28, "primary", function()
+		startSuite("full")
+	end)
+	buttons.quick = makeButton(frame, "Quick", 82, 28, "secondary", function()
+		startSuite("quick")
+	end)
+	buttons.stop = makeButton(frame, "Stop", 74, 28, "secondary", function()
+		if Bench.Stop("stopped by user") then refreshLabels(true) end
+	end)
+	buttons.report = makeButton(frame, "Report", 92, 28, "secondary", function()
+		local rep = lastSavedReport()
+		if rep then Bench.PrintReport(rep) else T.Print("No benchmark result yet.") end
+	end)
+	buttons.close = makeButton(frame, "Close", 76, 28, "secondary", function()
+		hideWindow()
+	end)
+
+	local x = 8
+	local order = { "run", "quick", "stop", "report", "close" }
+	for i = 1, #order do
+		local b = buttons[order[i]]
+		b:SetPoint("TOPLEFT", frame, "TOPLEFT", x, -546)
+		x = x + b:GetWidth() + 7
+	end
+
+	lastButtonState = {}
+	refreshLabels(true)
+
+	frame:SetScript("OnUpdate", function(_, elapsed)
+		elapsed = tonumber(elapsed) or 0
+		local wasRunning = lastRunning
+		local stillRunning = Bench.Update(elapsed)
+		lastRunning = stillRunning
+		uiTimer = uiTimer + elapsed
+		if stillRunning ~= wasRunning or not stillRunning or uiTimer >= 0.1 then
+			uiTimer = 0
+			refreshLabels(false)
+		end
+	end)
+	-- A freshly created frame must start hidden so callers can explicitly Show
+	-- it and the slash-command toggle is deterministic on first use.
+	frame:Hide()
+	return frame
+end
+
+local function printHelp()
+	T.Print("/fptbench - show or hide the benchmark window")
+	T.Print("/fptbench run - full suite: bare-0, base-0, 100/250/400/640 add, 640 alpha, base-0-end (about 45s)")
+	T.Print("/fptbench quick - bare-0, base-0, 250/640 add, 640 alpha (shorter warmup and runs)")
+	T.Print("/fptbench custom <count 0-640> [seconds 0.5-20] [add|alpha|blend|mod] - one scenario (0 = baseline)")
+	T.Print("/fptbench stop - stop a running suite and keep completed scenarios")
+	T.Print("/fptbench status - current state, view and texture counts")
+	T.Print("/fptbench report - print the last saved result")
+	T.Print("/fptbench export - print a compact pasteable copy of the last result")
+	T.Print("Use /reload or log out after a run so WoW writes SavedVariables to disk.")
+end
+
+local function printStatus()
+	local p = Bench.GetProgress()
+	local total, pool, bg = Bench.TextureCounts()
+	T.Print(string.format("phase=%s running=%s scenario=%s (%d/%d) view=%dx%d",
+		tostring(p.phase), tostring(p.running), tostring(p.label), p.index or 0, p.total or 0, VIEW_W, VIEW_H))
+	T.Print(string.format("textures: %d total, %d pooled sprites, %d background quads; target sprite counts 100/250/400/640",
+		total, pool, bg))
+	local rep = ensureDB().bench.last
+	if rep then
+		T.Print(string.format("last saved: %s, %d scenario(s), interrupted=%s",
+			T.FormatTimestamp(rep.finishedAt), #(rep.scenarios or {}), tostring(rep.interrupted == true)))
+	else
+		T.Print("last saved: none")
+	end
+end
+
+local function parseCustom(arg)
+	local tokens = {}
+	for token in tostring(arg or ""):gmatch("%S+") do tokens[#tokens + 1] = token end
+	if #tokens < 1 then return nil, "usage: /fptbench custom <count 0-640> [seconds 0.5-20] [add|alpha|blend|mod]" end
+	local count = tonumber(tokens[1])
+	if not count then return nil, "count must be a number from 0 to " .. Bench.MAX_SPRITES end
+	local seconds = 4.0
+	local blend = "ADD"
+	if tokens[2] then
+		if tonumber(tokens[2]) then
+			seconds = tonumber(tokens[2])
+			if tokens[3] then blend = tokens[3] end
+		else
+			blend = tokens[2]
+		end
+	end
+	local normalized = tostring(blend):upper()
+	if normalized == "ALPHA" then normalized = "BLEND" end
+	if normalized ~= "ADD" and normalized ~= "BLEND" and normalized ~= "MOD" then
+		return nil, "blend must be add, alpha, blend or mod"
+	end
+	return { count = count, seconds = seconds, blend = normalized }
+end
+
+local function handleCommand(message)
+	ensureDB()
+	message = tostring(message or "")
+	local cmd, arg = message:match("^%s*(%S*)%s*(.-)%s*$")
+	cmd = (cmd or ""):lower()
+
+	if cmd == "" then
+		UI.Layout()
+		if UI.IsShown() then UI.Hide() else UI.Show() end
+	elseif cmd == "help" then
+		printHelp()
+	elseif cmd == "run" or cmd == "quick" or cmd == "full" then
+		UI.Layout()
+		UI.Show()
+		startSuite((cmd == "quick") and "quick" or "full")
+	elseif cmd == "custom" then
+		local opts, err = parseCustom(arg)
+		if not opts then
+			T.Print(err)
+			return
+		end
+		UI.Layout()
+		UI.Show()
+		startSuite("custom", opts)
+	elseif cmd == "stop" then
+		if Bench.Stop("stopped by user") then
+			refreshLabels(true)
+		else
+			T.Print("No benchmark is running.")
+		end
+	elseif cmd == "status" then
+		printStatus()
+	elseif cmd == "report" then
+		local rep = lastSavedReport()
+		if rep then Bench.PrintReport(rep) else T.Print("No benchmark result yet.") end
+	elseif cmd == "export" then
+		local lines = Bench.ExportReport(lastSavedReport())
+		if #lines == 0 then
+			T.Print("No benchmark result yet.")
+		else
+			for i = 1, #lines do T.Print(lines[i]) end
+		end
+	elseif cmd == "close" or cmd == "hide" then
+		hideWindow()
+	else
+		T.Print("Unknown command '" .. cmd .. "'. Use /fptbench help.")
+	end
+end
+
+UI.Command = handleCommand
+UI._GetFrame = function() return frame end
+UI._GetView = function() return view end
+UI._GetButtons = function() return buttons end
+
+local function stage1Command(message)
+	local cmd, arg = tostring(message or ""):match("^%s*(%S*)%s*(.-)%s*$")
+	cmd = (cmd or ""):lower()
+	arg = (arg or ""):lower()
+	if cmd == "" or cmd == "toggle" then
+		Stage1.Toggle()
+	elseif cmd == "open" or cmd == "show" then
+		Stage1.Show(false)
+	elseif cmd == "close" or cmd == "hide" then
+		Stage1.Hide()
+	elseif cmd == "status" then
+		T.Print(Stage1.StatusLine())
+		if Stage1.IsShown() then T.Print("Stage 1 data-check window: shown") else T.Print("Stage 1 data-check window: hidden") end
+	elseif cmd == "selftest" or cmd == "test" then
+		local data = Stage1.LoadPack()
+		if not data or not T.Ecl then
+			T.Print("ECL VM self-test unavailable: data pack or ECL module is not loaded.")
+			return
+		end
+		local ok, msg = T.Ecl.SelfTest(data.stage1.ecl)
+		T.Print((ok and "ECL VM self-test passed: " or "ECL VM self-test FAILED: ") .. tostring(msg))
+	elseif cmd == "simtest" or cmd == "sim" then
+		local data = Stage1.LoadPack()
+		if not data or not T.StageSim then
+			T.Print("Stage 1 simulation unavailable: data pack or simulation module is not loaded.")
+			return
+		end
+		local ok, msg = T.StageSim.SelfTest(data.stage1.ecl)
+		T.Print((ok and "Stage 1 simulation test passed: " or "Stage 1 simulation test FAILED: ") .. tostring(msg))
+	elseif cmd == "combattest" or cmd == "combat" then
+		local data = Stage1.LoadPack()
+		if not data or not T.Combat then
+			T.Print("Combat core unavailable: data pack or combat module is not loaded.")
+			return
+		end
+		local ok, msg = T.Combat.SelfTest(data.stage1.ecl)
+		T.Print((ok and "Combat core test passed: " or "Combat core test FAILED: ") .. tostring(msg))
+	elseif cmd == "stage" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		local id = tonumber(arg)
+		if id then
+			if T.Play.SetStage(id) then
+				T.Print("Active stage: " .. id)
+			else
+				local list = T.Play.ListStages()
+				T.Print("Stage " .. id .. " is not in the local data pack. Available: " .. table.concat(list, ", "))
+			end
+		else
+			local list = T.Play.ListStages()
+			T.Print("Available stages: " .. table.concat(list, ", ") .. " (current: " .. tostring(T.Play.GetStage()) .. ")")
+			T.Print("usage: /fpttouhou stage N  (then /fpttouhou play or /fptplay)")
+		end
+	elseif cmd == "play" then
+		if T.Play then
+			local id = tonumber(arg)
+			if id and not T.Play.SetStage(id) then
+				T.Print("Stage " .. id .. " is not in the local data pack.")
+				return
+			end
+			T.Play.Open()
+		else
+			T.Print("Play window module is not loaded.")
+		end
+	elseif cmd == "autoopen" or cmd == "autoclose" then
+		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
+		local key = cmd == "autoopen" and "autoOpen" or "autoClose"
+		local current = T.Flight.Settings()[key]
+		if arg == "on" or arg == "off" then
+			T.Flight.Set(key, arg == "on")
+			T.Print(cmd .. ": " .. arg)
+		elseif arg == "" or arg == "status" then
+			T.Print(cmd .. ": " .. (current and "on" or "off"))
+		else
+			T.Print("usage: /fpttouhou " .. cmd .. " on|off")
+		end
+	elseif cmd == "debug" then
+		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
+		local mode = arg:match("^taxi%s+(%S+)")
+		if mode == "on" then
+			T.Flight.SetDebugTaxi(true)
+			T.Print("debug taxi: on (simulated flight started)")
+		elseif mode == "off" then
+			T.Flight.SetDebugTaxi(false)
+			T.Print("debug taxi: off (simulated flight ended)")
+		elseif mode == "auto" then
+			T.Flight.SetDebugTaxi(nil)
+			T.Print("debug taxi: auto (using UnitOnTaxi)")
+		else
+			T.Print("usage: /fpttouhou debug taxi on|off|auto")
+		end
+	elseif cmd == "help" then
+		T.Print("/fpttouhou - show or hide the Stage 1 data-check window")
+		T.Print("/fpttouhou open|close|status - control or inspect the local data pack")
+		T.Print("/fpttouhou play [N] - open the playable preview window for stage N (also /fptplay [N])")
+		T.Print("/fpttouhou stage [N] - select an imported stage (e.g. /fpttouhou stage 2)")
+		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
+		T.Print("/fpttouhou autoclose on|off - close on landing (off leaves the paused card open)")
+		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
+		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
+		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")
+		T.Print("/fpttouhou combattest - run enemy bullets, player hit/graze, ReimuA shooting, drops and score checks")
+		T.Print("The data pack is generated locally by tools/extract_stage1.py; it is never distributed.")
+	else
+		T.Print("Unknown command '" .. cmd .. "'. Use /fpttouhou help.")
+	end
+end
+
+local function maybeAutoShow()
+	if shownOnce or not initialized then return end
+	shownOnce = true
+	-- The default window is the play stage-select menu. The Stage 1 data/time
+	-- import-check window remains available through /fpttouhou.
+	if T.Play and T.Play.Open and T.Play.Open() then
+		T.Print("Flightpath Touhou ready - pick a stage below. /fpttouhou opens the data pack check, /fptbench the rendering benchmark.")
+		return
+	end
+	if Stage1 and Stage1.Show(true) then
+		T.Print("Stage 1 data pack loaded. This is the import check; type /fptbench for the rendering benchmark.")
+		return
+	end
+	T.UI.Layout()
+	T.UI.Show()
+	T.Print("Rendering benchmark loaded. Click Run suite in the window, or type /fptbench run. Do not alt-tab during a run.")
+end
+
+local eventFrame = CreateFrame("Frame")
+eventFrame:RegisterEvent("ADDON_LOADED")
+eventFrame:RegisterEvent("PLAYER_LOGIN")
+eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+eventFrame:RegisterEvent("PLAYER_LOGOUT")
+eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
+eventFrame:SetScript("OnEvent", function(_, event, ...)
+	if event == "ADDON_LOADED" then
+		local name = ...
+		if name ~= ADDON_NAME then return end
+		ensureDB()
+		initialized = true
+		if T.Flight and T.Flight.Init then T.Flight.Init() end
+	elseif event == "PLAYER_LOGIN" then
+		maybeAutoShow()
+	elseif event == "PLAYER_ENTERING_WORLD" then
+		if Bench.IsRunning() then
+			Bench.Shutdown("entered world / loading screen")
+			refreshLabels(true)
+		end
+		maybeAutoShow()
+	elseif event == "PLAYER_LOGOUT" then
+		if Bench.IsRunning() then
+			Bench.Shutdown("logout")
+			refreshLabels(true)
+		end
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		if Bench.IsRunning() then
+			Bench.Shutdown("entered combat")
+			refreshLabels(true)
+		end
+	end
+end)
+
+SLASH_FPTBENCH1 = "/fptbench"
+SLASH_FPTBENCH2 = "/fptb"
+SlashCmdList["FPTBENCH"] = function(message)
+	handleCommand(message)
+end
+
+SLASH_FPTTOUHOU1 = "/fpttouhou"
+SLASH_FPTTOUHOU2 = "/fptt"
+SlashCmdList["FPTTOUHOU"] = function(message)
+	if not T.Stage1 then
+		T.Print("Stage 1 module did not load.")
+		return
+	end
+	stage1Command(message)
+end
+
+SLASH_FPTPLAY1 = "/fptplay"
+SlashCmdList["FPTPLAY"] = function(message)
+	if not T.Play then T.Print("Play window module is not loaded.") return end
+	local id = tonumber(tostring(message or ""):match("^%s*(%d+)%s*$"))
+	if id then
+		if T.Play.SetStage(id) then T.Play.Open() else T.Print("Stage " .. id .. " is not in the local data pack.") end
+		return
+	end
+	T.Play.Toggle()
+end

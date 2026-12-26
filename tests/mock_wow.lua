@@ -1,0 +1,315 @@
+-- Minimal WoW UI mock for Flightpath Touhou's offline tests, adapted from the
+-- Flightpath Doom test harness (GPL-2.0-or-later). It models frames, textures,
+-- font strings, events, slash commands, timers and a tiny cost model for draw
+-- calls so CPU-time metrics can be tested deterministically.
+local M = {}
+local allFrames = {}
+local creation = 0
+local nowSec = 0
+local profileMs = 0
+M.messages = {}
+M.echo = false
+M.addonPaths = {} -- load-on-demand addon name -> directory (set by the harness)
+M.taxi = false
+function UnitOnTaxi(unit) return M.taxi and true or false end
+M.music = { playing = nil, plays = {}, stops = 0, attempts = 0, fail = false, sounds = {} }
+function PlayMusic(path)
+	M.music.attempts = M.music.attempts + 1
+	if M.music.fail then return false end
+	M.music.playing = path
+	M.music.plays[#M.music.plays + 1] = path
+	return true
+end
+function StopMusic()
+	M.music.stops = M.music.stops + 1
+	M.music.playing = nil
+end
+function PlaySoundFile(path, channel)
+	M.music.lastSound = path
+	M.music.sounds[#M.music.sounds + 1] = { path = path, channel = channel }
+	return true, 1
+end
+M.screenW, M.screenH = 1920, 1080
+M.apiCostMs = 0.001 -- simulated cost of one texture API call
+M.textureCalls = 0
+M.texcoordCalls = 0
+M.pointCalls = 0
+M.textCalls = 0
+M.blendCalls = 0
+M.rotationCalls = 0
+M.blendSupported = true
+M.fixedTime = 1790000000
+
+local function work(ms)
+	profileMs = profileMs + (ms or M.apiCostMs)
+end
+
+local function addMessage(message)
+	M.messages[#M.messages + 1] = message
+	if M.echo then print(message) end
+end
+
+local Region = {}
+Region.__index = Region
+function Region:SetPoint(point, rel, relPoint, x, y)
+	self.points = self.points or {}
+	self.points[#self.points + 1] = { point = point, rel = rel, relPoint = relPoint, x = x or 0, y = y or 0 }
+	self.px, self.py = x or 0, y or 0
+	M.pointCalls = M.pointCalls + 1
+	work()
+end
+function Region:ClearAllPoints() self.points = {} end
+function Region:SetAllPoints(rel) self.allPoints = rel or true end
+function Region:SetSize(w, h) self.w, self.h = w, h end
+function Region:SetWidth(w) self.w = w end
+function Region:SetHeight(h) self.h = h end
+function Region:GetWidth() return self.w or 0 end
+function Region:GetHeight() return self.h or 0 end
+function Region:GetSize() return self.w or 0, self.h or 0 end
+function Region:Show() self.visible = true end
+function Region:Hide() self.visible = false end
+function Region:SetShown(v) self.visible = v and true or false end
+function Region:IsShown() return self.visible == true end
+function Region:SetAlpha(a) self.alpha = a end
+function Region:GetAlpha() return self.alpha or 1 end
+function Region:SetParent(parent) self.parent = parent end
+
+local Texture = setmetatable({}, { __index = Region })
+Texture.__index = Texture
+function Texture:SetTexture(path, wrapH, wrapV, filter)
+	self.path = path
+	self.wrapH, self.wrapV, self.filter = wrapH, wrapV, filter
+	self.color = nil
+	M.textureCalls = M.textureCalls + 1
+	work()
+end
+function Texture:SetColorTexture(r, g, b, a)
+	self.color = { r, g, b, a or 1 }
+	self.path = nil
+	M.textureCalls = M.textureCalls + 1
+	work()
+end
+function Texture:SetTexCoord(...)
+	local n = select("#", ...)
+	if n == 4 then
+		local l, r, t, b = ...
+		self.tc = { l, t, l, b, r, t, r, b }
+	else
+		self.tc = { ... }
+	end
+	M.texcoordCalls = M.texcoordCalls + 1
+	work()
+end
+function Texture:SetVertexColor(r, g, b, a)
+	self.vc = { r, g, b, a or 1 }
+	work()
+end
+function Texture:SetRotation(angle)
+	self.rotation = angle
+	M.rotationCalls = M.rotationCalls + 1
+	work()
+end
+function Texture:SetBlendMode(mode)
+	if not M.blendSupported then error("blend mode not supported") end
+	if mode ~= "ADD" and mode ~= "BLEND" and mode ~= "MOD" then
+		error("unsupported blend mode: " .. tostring(mode))
+	end
+	self.blend = mode
+	M.blendCalls = M.blendCalls + 1
+	work()
+end
+function Texture:GetBlendMode() return self.blend or "BLEND" end
+function Texture:SetSnapToPixelGrid() end
+function Texture:SetTexelSnappingBias() end
+
+local FontString = {}
+for name, fn in pairs(Region) do
+	if name ~= "__index" then FontString[name] = fn end
+end
+FontString.__index = FontString
+function FontString:SetText(text)
+	self.text = tostring(text or "")
+	M.textCalls = M.textCalls + 1
+	work()
+end
+function FontString:GetText() return self.text or "" end
+function FontString:SetTextColor(r, g, b, a) self.textColor = { r, g, b, a or 1 } end
+function FontString:SetJustifyH(v) self.justifyH = v end
+function FontString:SetJustifyV(v) self.justifyV = v end
+
+local Frame = setmetatable({}, { __index = Region })
+Frame.__index = Frame
+function Frame:CreateTexture(name, layer)
+	creation = creation + 1
+	local t = setmetatable({
+		parent = self, name = name, layer = layer, order = creation, visible = true,
+		vc = { 1, 1, 1, 1 }, alpha = 1,
+	}, Texture)
+	self.textures[#self.textures + 1] = t
+	return t
+end
+function Frame:CreateFontString(name, layer, template)
+	creation = creation + 1
+	local fs = setmetatable({
+		parent = self, name = name, layer = layer, template = template, order = creation,
+		visible = true, text = "", alpha = 1,
+	}, FontString)
+	self.fontStrings[#self.fontStrings + 1] = fs
+	return fs
+end
+function Frame:SetFrameLevel(level) self.level = level end
+function Frame:GetFrameLevel() return self.level or 0 end
+function Frame:SetFrameStrata(strata) self.strata = strata end
+function Frame:SetToplevel(v) self.toplevel = v and true or false end
+function Frame:SetClampedToScreen(v) self.clamped = v and true or false end
+function Frame:SetClipsChildren(v) self.clips = v and true or false end
+function Frame:EnableMouse(v) self.mouseEnabled = v and true or false end
+function Frame:SetMovable(v) self.movable = v and true or false end
+function Frame:EnableKeyboard(v) self.keyboardEnabled = v and true or false end
+function Frame:SetPropagateKeyboardInput(v) self.propagate = v and true or false end
+function Frame:IsKeyboardEnabled() return self.keyboardEnabled == true end
+function Frame:SetScript(event, fn) self.scripts[event] = fn end
+function Frame:GetScript(event) return self.scripts[event] end
+function Frame:RegisterEvent(event) self.events[event] = true end
+function Frame:UnregisterEvent(event) self.events[event] = nil end
+function Frame:GetEffectiveScale() return self.scale or 1 end
+function Frame:SetScale(scale) self.scale = scale end
+function Frame:Click(button)
+	local fn = self.scripts.OnClick
+	if fn then fn(self, button or "LeftButton") end
+end
+function Frame:IsMouseOver() return true end
+
+function CreateFrame(kind, name, parent)
+	creation = creation + 1
+	local level = parent and ((parent.level or 0) + 1) or 0
+	local f = setmetatable({
+		kind = kind, name = name, parent = parent, order = creation, visible = true,
+		textures = {}, fontStrings = {}, scripts = {}, events = {},
+		level = level, scale = 1,
+	}, Frame)
+	allFrames[#allFrames + 1] = f
+	if name then _G[name] = f end
+	return f
+end
+
+UIParent = CreateFrame("Frame", "UIParent", nil)
+UIParent:SetSize(1600, 900)
+UIParent.level = 0
+UIParent:Show()
+
+function GetTime() return nowSec end
+function debugprofilestop() return profileMs end
+function time() return M.fixedTime + math.floor(nowSec) end
+function date(fmt, ts) return os.date("!%Y-%m-%d %H:%M:%S", ts or (M.fixedTime + math.floor(nowSec))) end
+function GetScreenWidth() return M.screenW end
+function GetScreenHeight() return M.screenH end
+function GetCVar(name)
+	if name == "maxFPS" then return "120" end
+	if name == "maxFPSForeground" then return "120" end
+	if name == "vsync" then return "0" end
+	return nil
+end
+
+SlashCmdList = {}
+DEFAULT_CHAT_FRAME = { AddMessage = function(_, message) addMessage(message) end }
+
+function SendEvent(event, ...)
+	for i = 1, #allFrames do
+		local f = allFrames[i]
+		if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, ...) end
+	end
+end
+M.SendEvent = SendEvent
+
+local function effectivelyVisible(f)
+	local p = f
+	while p do
+		if not p.visible then return false end
+		p = p.parent
+	end
+	return true
+end
+
+function UpdateFrames(dt)
+	for i = 1, #allFrames do
+		local f = allFrames[i]
+		if effectivelyVisible(f) and f.scripts.OnUpdate then
+			f.scripts.OnUpdate(f, dt)
+		end
+	end
+end
+
+function M.Advance(dt)
+	nowSec = nowSec + dt
+	profileMs = profileMs + dt * 1000
+end
+
+function M.Step(dt)
+	M.Advance(dt)
+	UpdateFrames(dt)
+end
+
+function M.LoadAddon(dir, tocName)
+	local tocPath = dir .. "/" .. tocName
+	local f = assert(io.open(tocPath, "rb"), "missing toc " .. tocPath)
+	local files = {}
+	for line in f:lines() do
+		line = line:gsub("\r", ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if line ~= "" and line:sub(1, 1) ~= "#" and line:match("%.lua$") then
+			files[#files + 1] = line:gsub("\\", "/")
+		end
+	end
+	f:close()
+	for _, rel in ipairs(files) do
+		local chunk = assert(loadfile(dir .. "/" .. rel))
+		chunk()
+	end
+end
+
+function LoadAddOn(name)
+	local dir = M.addonPaths[name]
+	if not dir then return false, "not installed" end
+	local ok, err = pcall(M.LoadAddon, dir, name .. ".toc")
+	if not ok then return false, err end
+	return true
+end
+
+function M.Command(text)
+	local name = text:match("^/(%S+)")
+	assert(name, "not a slash command: " .. tostring(text))
+	local lower = name:lower()
+	local handler, arg = SlashCmdList[name:upper()], text:sub(#name + 2)
+	if not handler then
+		-- Resolve aliases the way WoW does, from the SLASH_<KEY><N> globals.
+		for key, candidate in pairs(SlashCmdList) do
+			local i = 1
+			while true do
+				local alias = _G["SLASH_" .. key .. i]
+				if not alias then break end
+				if alias:lower() == "/" .. lower then
+					handler = candidate
+					break
+				end
+				i = i + 1
+			end
+			if handler then break end
+		end
+	end
+	assert(handler, "no slash command /" .. name)
+	handler(arg)
+end
+
+function M.Frames() return allFrames end
+function M.Textures()
+	local out = {}
+	for i = 1, #allFrames do
+		for j = 1, #allFrames[i].textures do out[#out + 1] = allFrames[i].textures[j] end
+	end
+	return out
+end
+function M.ResetCounters()
+	M.textureCalls, M.texcoordCalls, M.pointCalls, M.textCalls, M.blendCalls = 0, 0, 0, 0, 0
+end
+
+return M

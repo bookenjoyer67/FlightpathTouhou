@@ -1,0 +1,16 @@
+# Private generated data pack and oracle traces (never committed)
+local/
+
+# Python / tooling caches
+__pycache__/
+*.pyc
+
+# Release artifacts (kept outside the repo in ../dist)
+*.zip
+*.sha256
+dist/
+.release/
+
+# Editor / OS noise
+.DS_Store
+*.swp

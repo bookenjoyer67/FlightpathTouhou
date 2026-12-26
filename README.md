@@ -1,0 +1,489 @@
+# Flightpath Touhou
+
+Play **Touhou 6: the Embodiment of Scarlet Devil** on a taxi flight, as a Lua reimplementation for **WoW Forever 1.60** (Interface 16001).
+
+> **Current status: 0.19.0 — Stages 1–5 playable; login opens the level-select menu; paginated text atlas; Stage 5 EX instructions and oracle parity.** Gameplay for Stage 1 Normal is reference-backed: faithful ReimuA shots/options/bomb/death, bullet templates/spawn states/all EX flags, particle RNG, ItemManager, lasers, spellcard damage scaling/capture/timeouts, contact, callbacks, drops, extend lives, and ECL register/numeric parity. The deterministic headless-th06 oracle matches tick-by-tick on Stage 1 (through tick 2358), Stage 2 (1909), Stage 3 (2165), Stage 4 (idle 600/move 480/fire 300/death 834/death-continue 1559) and now Stage 5 (idle 600/move 480/fire 300/death 630/death-continue 1668) including full items/bullets/lasers arrays and RNG. Data pack 0.8.0 defaults to stages 1–5 (297 text cells on two pages: `text.tga` 1024×1024 + `text2.tga` 1024×512; per-stage ANM/sheets/faces/BGM as `stageN_<sheet>.tga`, `stageN.ogg`/`bossN.ogg`). 0.19.0 adds Stage 5 runtime/EX instructions (time stop + bullet retime, per-tick ring patterns), paginated text rendering, plus source-exact periodic subrank increases, f32 item interpolation and f32 angle constants. Still approximate or missing: affine STD background projection/pitch/fog, stages 6–7 runtime (data-importable with `--stages all`), shot types ReimuB/MarisaA/MarisaB, mid-stage saves and settings, and the play window still uses the original 640×480 layout (a larger default scale is requested for a later slice).
+
+## Install
+
+1. Close the game.
+2. Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
+   - Or unzip `dist/FlightpathTouhou-0.19.0.zip` there.
+3. Start the game and enable **Flightpath Touhou** in the AddOns list.
+4. Log in. If the local data pack is installed, the playable stage-select menu opens (use `< Prev` / `Next >` or `/fpttouhou stage N`); otherwise the rendering benchmark opens as before. Use `/fpttouhou` for the data import check and `/fptbench` for the benchmark.
+
+The standalone windows do not require being on a flight.
+
+## Taxi flights (0.8.0)
+
+The play window is now flight-aware. Detection uses `UnitOnTaxi("player")`, polled every 0.2 seconds; a flight starts after two consecutive positive samples (about 0.4 s) and ends on the first negative sample or immediately on `PLAYER_CONTROL_GAINED`.
+
+- **Takeoff:** with `autoopen on` (default) the Stage 1 card opens in its menu. If the play window is already open, it is left alone. Starting a run captures the keyboard and starts the stage theme as usual.
+- **Landing:** if a run is playing it is paused and the keyboard released. With `autoclose on` (default) the window closes and the run is discarded (there is no mid-stage save yet). With `autoclose off` the paused card and in-memory run stay open so you can resume.
+- **Combat:** `PLAYER_REGEN_DISABLED` pauses a playing run and releases the keyboard; click Resume or press the footer button when ready.
+- **Loading screens:** `PLAYER_ENTERING_WORLD` pauses a playing run.
+- **Player death:** `PLAYER_DEAD` pauses the run.
+- **Logout:** closes the window, releases keys and stops music.
+- **Night/alt-tab frame gaps** over 0.5 s still auto-pause independently.
+
+Commands:
+
+```text
+/fpttouhou autoopen on|off|status
+/fpttouhou autoclose on|off|status
+/fpttouhou debug taxi on|off|auto
+```
+
+`debug taxi on` simulates a flight start without waiting for a real taxi (and works outside a flight); `off` simulates landing; `auto` returns to the real `UnitOnTaxi` state. Settings are stored in `FlightpathTouhouDB.play`.
+
+## Playing Stages 1–5
+
+Open the play window with any of:
+
+- the **Play Stage 1** button in the data-check window,
+- `/fpttouhou play`,
+- `/fptplay` (toggles the window),
+- automatically when a taxi flight starts (when `autoopen` is on).
+
+Imported stages can be selected in the play window menu/overlay with the **< Prev** / **Next >** buttons (the label shows `Stage N of 5 - Name`; the choice is saved in `FlightpathTouhouDB.play.stage`), or with `/fpttouhou stage N` / `/fptplay N` (the default 0.8.0 pack contains stages 1, 2, 3, 4 and 5). `/fpttouhou stage` lists the available ids. Stage 2 uses its own ECL/STD/ENM/face/BGM (`stage2.ogg`/`boss2.ogg`) and starts at 64 power; Stage 3 uses `stage3.ogg`/`boss3.ogg`, face06a/b portraits and eff03 cloud, and starts at 128 power; Stage 4 uses `stage4.ogg`/`boss4.ogg`, face08a/b, padded 512×512 eff04 cloud, and starts at 128 power; Stage 5 uses `stage5.ogg`/`boss5.ogg`, face09a/b, eff05 cloud, `stg5enm`/`stg5enm2` and starts at 128 power (source practice-start quirks). Stage 5 spellcard names and later dialogue lines use the second text atlas page (`text2.tga`), which the play window binds per cell.
+
+Click **Start Stage 1** on the card. The keyboard is captured while playing:
+
+| Key | Action |
+| --- | --- |
+| Arrows or WASD | Move |
+| Z | Shoot (hold) |
+| X | Bomb |
+| Left/Right Shift | Focus (slow movement) |
+| Esc or P | Pause and release the keyboard |
+| Z / Enter / Space | Dismiss the dialogue banner when it appears |
+
+Pause opens a card with **Resume**, **Restart Stage N** and **Close**. Losing all lives shows **Game Over** with **Try Again**; clearing the stage shows **Stage N Clear** with **Play Again**. The footer also has mouse buttons for Pause/Resume, Restart and Close. Closing the window or any long frame gap (over 0.5 s, e.g. a loading screen or alt-tab) releases the keyboard and pauses.
+
+### What is drawn
+
+- Playfield at the original 384×448 region inside a 640×480 view, positioned at (32,16), masked around the edges so sprites cannot bleed onto the header/HUD.
+- The real Stage 1 **STD background**: decoded `stage1.std` objects, 90 instances, 343 quads and its camera/fog script run at 60 Hz (30° perspective, camera path from frame 0 through boss z=300). Each axis-aligned quad is projected through the source camera/scale formula and clipped to the playfield. Geometry is exact for the unrotated stage quads; fog is approximated by the playfield clear colour tint (no per-quad fog blend).
+- **ANM script VM** (`src/anm.lua`): decoded scripts from `player00.anm`, `etama3.anm`, `etama4.anm`, `stg1enm.anm`, `stg1enm2.anm`, `stg1bg.anm` and `eff01.anm`. Supported opcodes: sprite select/random, scale/scale-speed/scale-time, alpha/color/fade, flip, rotations/angle-velocity, position + linear/decel/accel interpolation, anchor, auto-rotate, UV scroll, additive/default blend, visibility, Stop/StopHide, Exit/ExitHide, Jump loops and Interrupt labels. `SetRandomSprite` uses a private deterministic visual LCG so gameplay RNG is untouched.
+- **Entities:** Reimu with idle/moving/stopping scripts, spawn/death scale-flash and invulnerable additive flash, focus option orbs (scripts 128/129); fairies and Cirno boss via ECL `ANM_SET_MAIN`/slots, FlipX directions and 4-tick additive hit flash; items with off-screen indicators; player talisman/orb-amulet shots; all ten enemy bullet templates with spawn-state (2/3/4) and donut-fade (5) scripts, colour sprite offsets and auto-rotation (rice/kunai/dagger); lasers with additive beam sprites, colour offsets, spin-up/fade width and origin glow; ReimuA bomb viewport darkening and four-sprite projectile scripts (133..136) with interrupt explosions.
+- **Effects:** `EffectManager` particle scripts from `etama4.anm` (bubble explosions, glows, splashes), random-splash/splash-big/attract movement callbacks, and ECL `SPELLCARDEFFECT` orbit effects around bosses using the source quaternion orbit math, radius ramp and death fade; the eff01 cloud texture tiled over the playfield with vertical UV scroll and 60-tick fade during spellcard declarations.
+- **Dialogue and spellcard presentation (0.14.0):** real `msg1.dat` scripts play while the stage is paused for dialogue — timed text lines drawn from a rasterised CJK text atlas with source colours (`COLOR_GUI_1`/`COLOR_GUI_2`) and drop shadows, Reimu/boss face portraits driven by the face00a script + stage face sprites, and the source 640×480 dialogue box geometry. Spellcard declarations show the enemy portrait (face00a script 3 + stage face sprite) and the text.anm script 7 name banner (scale 3→1, fade, slide to top, slide-out interrupt on spell end) with a dark name bar. Z/Enter/Space skips the dialogue; a textless fallback banner is used if a pack lacks msg script data.
+- **Player-shot collisions (0.14.0):** colliding shots play player00 script 96/97 (16×16 additive fade, scale-speed growth, 1/8-velocity drift for 30/20 ticks), matching `Player::CalcDamageToEnemy`'s script+0x20 switch.
+- **HUD:** score, lives, bombs, power, graze, items, boss health bar, spellcard countdown, red hitbox dot and menu/pause/game-over/clear cards.
+- **Sound:** 26 Stage 1 WAVs from `紅魔郷IN.DAT` converted to OGG with each file's loudest source volume gain baked in (WoW `PlaySoundFile` has no per-sound volume argument). 32 sound indices map through the source `g_SoundBufferIdxVol` table; cues cover shooting, graze, player death, bombs/spellcard declaration, enemy hit/death, item pickup/power-up/1UP, extends, timeout and ECL `EFFECT_SOUND`, played on the `SFX` channel with source 3-per-tick/dedupe limits. Shared files whose slots had different source volumes use the loudest slot's gain.
+
+**Documented deviations/limits:** WoW textures are affine 2D quads, so STD perspective quads are drawn as their exact axis-aligned projected rectangles (no perspective warp within a single quad); the clear colour/fog uses the ZunColor-correct fog colour, but per-quad depth fog blending is not applied (WoW's vertex-colour multiply cannot add fog colour); arbitrary 3D quad rotation is skipped. Stage 2's STD has a single tiled water object (4 quads × 29 instances) and the source camera facing is (0,950,0.5); the current runtime ignores camera pitch and draws the projected tiles as a vertical scrolling strip (playable, visually approximate). Text is rasterised at import time with a local CJK font (glyphs may differ slightly from the original MS Gothic rendering; the font file is not shipped); cells are slightly brighter than the raw source colours with a black outline for readability. Dialogue portrait/line motion is simplified to script-driven sprite fades/positions (no GDI texture overwrite); the Stage 1 `msg1.dat` same-tick duplicate-`textLine 0` instructions are shown on rows 0/1 instead of overwriting row 0. Spellcard name centring is based on the rendered glyph cell width rather than the original 256×16 sprite's internal text placement. Stage 2 has only the face05a stage portrait sheet; portraits referencing face_stage_b/c render when those sheets exist. Music loops via `PlayMusic` (see below); sound effects use `PlaySoundFile` and rely on the game's SFX volume slider.
+
+### Simulation and loop
+
+- Fixed 60 Hz step accumulator (up to four steps per UI frame); rendering follows the WoW frame rate.
+- The loop, input, pause/restart/clear/game-over/dialogue flow and renderer are covered by `tests/test_stage1_play.lua` in the mock client; real-client visuals still need an in-game check.
+
+## Stage 1 data import
+
+The data pack is generated locally from a clean Japanese 1.02h copy and is installed as a load-on-demand addon beside Flightpath Touhou:
+
+```sh
+# Needs Python 3 with Pillow, a built thtk toolkit (thdat, thanm, thmsg), ffmpeg
+# and a CJK font (--font; auto-detects msgothic.ttc / Noto Sans CJK / WenQuanYi).
+# --stages defaults to 1,2,3,4,5; use --stages all for 1..7.
+python3 tools/extract_stage1.py \
+  --zip "$HOME/Documents/downloads/Touhou 6 - The Embodiment of Scarlet Devil.zip" \
+  --out local/generated/FlightpathTouhou_Data \
+  --thtk /path/to/thtk/build \
+  --stages 1,2,3,4,5 \
+  --font /path/to/msgothic.ttc
+
+# Then copy the generated folder into the game's AddOns directory and /reload:
+cp -a local/generated/FlightpathTouhou_Data \
+  "/path/to/World of Warcraft/_forever_/Interface/AddOns/"
+```
+
+The importer verifies the executable SHA-256 against the 1.02h target, unpacks `紅魔郷CM.DAT`, `紅魔郷ST.DAT` and `紅魔郷IN.DAT`, and for each requested stage decodes `ecldataN.ecl` with its own binary parser, `stageN.std` objects/quads/instances/camera script, `msgN.dat` instruction streams (timing, opcodes, portraits, text, waits), ECL spellcard names and per-stage enemy/bg/effect/face ANM + sheets. Shared assets (player00/etama3/etama4/text/face00a-c, 26 SFX) live once under `shared`; the generated `data.lua` merges them into each `stages[n].anmFiles/sheets/anm/audio` at load time and keeps `stage1`/`stage2`/`sheets`/`audio` aliases. For the default stages 1–5 the shared text atlas is paginated across `text.tga` (1024×1024, 259 cells) and `text2.tga` (1024×512, 38 cells), rasterised natively at 17px with a bright fill and thin 1px black shadow using a CJK font (`--font` or auto-detected `msgothic.ttc` / Noto Sans CJK / WenQuanYi); each cell carries a 1-based `page` and the play renderer binds the matching sheet pool. Per-stage ANM/sheets: Stage 1 13 merged ANM/14 sheets (with both text pages), Stage 2 12/13, Stage 3 12/13, Stage 4 12/13, Stage 5 13/14. Per-stage BGM OGGs are named from each STD's songPaths (`stageN.ogg`/`bossN.ogg`: stage1–5, boss1–5), and all 26 IN-archive SFX OGGs have source gains baked. Non-power-of-two source sheets are padded to the next power of two. The CJK font itself is not copied into the pack — only the rendered glyph bitmaps are generated locally. Data pack 0.8.0 (schema 2); per-stage own sheets are stored as `stageN_<sheet>.tga` so stages do not overwrite each other.
+
+Imported Stage 1 facts shown in the window:
+
+| Item | Value |
+| --- | ---: |
+| ECL subroutines | 24 |
+| ECL instructions | 644 |
+| Distinct ECL opcodes in use | 64 |
+| Timeline events | 231 |
+| Enemy waves (timeline ops 0/2/4/6) | 224 |
+| Dialogue cues / waits | 2 / 3 |
+| Dialogue entries / text lines | 4 / 43 |
+| Background objects / faces / instances | 13 / 343 / 90 |
+| Background camera script entries | 21 |
+| Decoded ANM files / scripts / sprites | 13 / 153 / 305 |
+| RGBA sheets registered for Stage 1 (sprites + faces + 2 text pages) | 14 |
+| Text atlas cells (shared stages 1–5; pages 1 / 2) | 297 (259 / 38) |
+| Stage 1 / 2 / 3 / 4 / 5 spellcard names | 3 / 4 / 7 / 18 / 8 |
+| SFX sound slots / OGG files | 32 / 26 |
+| Stage 2 ECL subs / instructions / timeline / opcodes | 33 / 565 / 473 / 74 |
+| Stage 2 dialogue entries / lines | 4 / 30 |
+| Stage 2 STD objects / quads / instances / script entries | 1 / 4 / 29 / 34 |
+| Stage 2 enemies / boss / effect / face ANM + sheets | stg2enm / stg2enm2 / eff02 / face05a |
+| Stage 2 BGM | th06_04.wav (stage2.ogg) / th06_05.wav (boss2.ogg) |
+| Stage 3 ECL subs / instructions / timeline / opcodes | 35 / 838 / 418 / 80 |
+| Stage 3 dialogue entries / lines | 6 / 43 |
+| Stage 3 STD objects / quads / instances / script entries | 9 / 220 / 98 / 36 |
+| Stage 3 BGM | th06_06.wav (stage3.ogg) / th06_07.wav (boss3.ogg) |
+| Stage 4 ECL subs / instructions / timeline / opcodes | 61 / 1969 / 404 / 89 |
+| Stage 4 dialogue entries / lines | 4 / 49 |
+| Stage 4 STD objects / quads / instances / script entries | 5 / 82 / 54 / 35 |
+| Stage 4 BGM | th06_08.wav (stage4.ogg) / th06_09.wav (boss4.ogg) |
+| Stage 5 ECL subs / instructions / timeline / opcodes | 52 / 972 / 238 / 71 |
+| Stage 5 dialogue entries / lines | 8 / 84 |
+| Stage 5 STD objects / quads / instances / script entries | 4 / 49 / 145 / 97 |
+| Stage 5 BGM | th06_10.wav (stage5.ogg) / th06_11.wav (boss5.ogg) |
+
+The import-check window above shows Stage 1's counts and the 7 preview sheets; the pack also contains Stages 2–5 under `data.stages[2..5]` (aliases `data.stage2`..`data.stage5`). `--stages all` additionally imports stages 6–7 (data verified to parse; runtime/visual verification for those is upcoming; the paginated atlas already handles 1–7: 567 cells on 3 pages).
+
+The window displays the sheets (Reimu, fairy enemies, boss, bullets/items, effect orbs, background objects and cloud effect), the counts above, and source verification. Transparency comes from the game's separate `*_a` mask sheets, which the importer combines into each TGA's alpha channel.
+
+## ECL virtual machine (0.3.0)
+
+`src/ecl.lua` implements the Touhou 6 ECL VM in Lua 5.1: per-enemy contexts, registers, call/return with a seven-entry stack, jump/loop/compare/call-condition opcodes, difficulty rank masks, movement/interpolation modes, bullet pattern configuration, shooting intervals, lasers, spellcard hooks, enemy creation, interrupts, callbacks and animation/effect host hooks. It is pure logic with a host table for RNG, rank interpolation, player position, bullet/enemy/laser spawning and presentation.
+
+Run the built-in check from the import-check window (**Run ECL self-test**) or with:
+
+```text
+/fpttouhou selftest
+```
+
+It executes real Stage 1 bytecode through the VM on the client's Lua runtime:
+
+- **Sub0 on Lunatic** for 144 ticks: rank-gated shoot block, aimed fan setup, shoot interval, angular-velocity changes at frames 40/120/220, and the first interval shot at tick 143 (color 6, count 1, speed 3.0, flags 4).
+- **Sub4 via CALL/RET on Normal** with call arguments `I0=6` and `F0=0.5`: bullet circle with color 6, count1 14, count2 1, angle1 0.5, flags 21, bullet effects, sound 9, and a balanced call stack.
+
+Offline VM tests additionally cover Easy/Hard/Lunatic/Extra rank selection, conditional calls, arithmetic, movement setup, variable encoding (`float(varId)` operands), deletion, and the full Sub0 lifetime through frame 10000.
+
+The VM is now wired into the headless Stage 1 simulation described below.
+
+## Headless Stage 1 simulation (0.4.0)
+
+`src/stage1_sim.lua` implements the timeline runner and enemy manager at 60 Hz against the imported Stage 1 ECL:
+
+- **Timeline:** all 231 entries; normal/mirrored/random enemy waves, boss gating, dialogue read/wait (auto-advance option), boss interrupts/waits, player power and gameplay ticks.
+- **Enemy manager:** template defaults, immediate initial VM tick on spawn, the 256-enemy slot budget, mirrored movement, axis-speed integration, playfield bounds, phase timers, life/timer callbacks, delete/despawn and boss registration/cleanup.
+- **Randomness:** the original 16-bit RNG algorithm and range helpers, plus `rank * (max - min) / 32 + min` rank interpolation.
+- **Hooks for later systems:** bullet-pattern spawns, lasers, spellcards, sounds, ANMs, particles, orbit effects, drops and kill-all (consumed by the combat and presentation layers).
+
+Run the built-in check from the window (**Run Stage 1 sim**) or with:
+
+```text
+/fpttouhou simtest
+```
+
+On Normal, seed `0x1234`, 16,000 ticks, the expected result is:
+
+```text
+Stage 1 simulation test passed: Normal Stage 1: 187 spawns, 889 bullet patterns, spellcards at 7381/10681, final boss leaves at 15241, 0 errors
+```
+
+Reference timeline landmarks on Normal:
+
+| Tick | Event |
+| ---: | --- |
+| 128 | First Sub0 wave spawns at (60, −32), life 8, score 300 |
+| 2008 | Midboss Sub8 becomes boss 0; times out and leaves at 3499 |
+| 5278 | First dialogue script read |
+| 5279 | Final boss Sub10 spawned after the dialogue wait |
+| 5281 | Boss interrupt starts the fight script |
+| 7381 / 8881 | First spellcard starts / ends (id 1) |
+| 10681 / 12241 | Second spellcard starts / ends (id 2) |
+| 15241 | Final boss times out and leaves |
+
+Of the 224 enemy-wave timeline entries, 187 actually spawn on Normal; the other 37 are skipped while a boss is present, matching the original's `!IsBossPresent()` guard. The offline test suite checks all four main difficulties (Easy/Normal/Hard/Lunatic), dialogue blocking, alternate seeds, early waves and the RNG sequence.
+
+The default `simtest` mode records patterns without damage, so bosses there leave through their timer callbacks. The combat layer below adds actual bullets, damage and drops.
+
+## Headless combat core (updated 0.10.0)
+
+`src/stage1_combat.lua` attaches to a `StageSim` and adds:
+
+- **Enemy bullet pool and templates (0.10.0):** 640 slots, round-robin allocation (slot order matches the oracle), the nine spawn modes with the original fan/circle/offset/random formulas, and the 10 bullet templates from `BulletManager::AddedCallback` (pellet 8×8 graze 4, ring ball 16×16/6, rice 14×16/4, ball 16×16/6, kunai 14×16/5, shard 14×16/4, big ball 32×32/16, fireball 30×30/11, dagger 32×32/9, bubble 64×64/32) used for both sprite bounds and graze/collision sizes.
+- **Spawn-effect states (0.10.0):** EX flags 2/4/8 start bullets in states 2/3/4 (fast/normal/slow) moving at velocity/2, /2.5, /3 with the exact ANM script durations (pellet 10/16/32, small types 10/16/32, big types 32/32/32, bubble 24/24/24), falling through to state 1 on the transition tick; state 5 is the 11-tick donut fade (bubble 15) used by hits, bomb cancels and bullet clears.
+- **EX flags (0.10.0):** `EX_SPEEDUP` (1; +5 decaying over 16 ticks), `EX_ACCELERATION` (0x10), `EX_VELOCITY`/speed-angle change (0x20), direction change 0x40 (angle add), 0x100 (angle set), 0x80 (angle to player), bounces 0x400 (TBLR) and 0x800 (TLR), including their timers and 256-tick off-screen leniency exactly as `BulletManager::OnUpdate`.
+- **Particle RNG parity (0.10.0):** a lightweight EffectManager model for the RNG stream: particle-script `SetRandomSprite` calls at spawn (effect ids 4..11) and RandomSplash/RandomSplashBig (4 calls) or Attract (2 calls) on the first EffectManager update, ordered relative to player/enemy/bullet updates. This is what lets the oracle RNG/bullet traces match tick for tick.
+- **Player state machine, ReimuA shots, bomb (0.9.0):** initial spawning 120 → invulnerable 240 → alive; start (192, 384); 6-tick deathbomb window; power drops (1 big + 5 small, −16 power; last life 5 full-power); 30+30 ticks death/spawning then 240 invulnerable; 90-tick bullet grace; all nine ReimuA power levels, 30-tick shot timer, option focus state machine, homing amulets, and the 300-tick ReimuA bomb with cancel/damage regions.
+- **Items (0.10.0):** `ItemManager` 513-slot pool, falling/magnet/spawned-by-death state-2 animation with random targets, collection box (player ±12, item ±8), source scoring (point items 100000 at top down to 60000−100·(y−128) on Normal; power-item overflow table; point-bullet items from cancels/spellcards), power/bomb/life/full-power effects, powering to 128 turns all bullets into point items, expiry below y=464, and exact type enum (0 power small, 1 point, 2 power big, 3 bomb, 4 full power, 5 life, 6 point bullet).
+- **Lasers (0.10.0):** 64-slot manager, aimed/unaimed creation, moving/trimming length, state 0 spin-up (startTime, grazeDelay, growing hitbox unless flag 1), state 1 active (duration), state 2 fade (endTime, width shrink unless flag 1, grazeInterval window), `Player::CalcLaserHitbox` rotated collision plus the 48 px graze expansion on `timer % 12 == 0`, cancel/clear via ECL state changes, and RemoveAllBullets/DespawnBullets item drops along the beam.
+- **Enemy damage and death modes:** 70 damage cap, score `(damage/5)*10` (pre-scaling), homing target selection, the four death modes (mode 2 revival etc.), drop tables (source 32-entry random-item table driven by the two stage-init RNG draws), death particle calls, and enemy body contact (1.5×-shrunk hitbox kills the player / −10 life to non-boss enemies unless covered by a bomb region).
+- **Spellcards/progression (0.11.0):** full spellcard info (`isActive` 1 normal / 2 timed out, capturing, usedBomb, idx, 64-entry capture scores), per-tick `spellcardSecondsRemaining`, damage scaling during spells (non-bomb /7 min 1, bomb after spell start /3, bomb before spell 0, score uses pre-scaling damage), capture bonus `captureScore + captureScore*seconds/10` and point-item bullet despawn on normal end, timeout timer-callback bullet clear + kill-all non-boss enemies, life-callback kill-all, ECL DROPITEMS/DROPITEMID real spawns with ±72 random offsets, GameManager guiScore smoothing and extend lives at 10M/20M/40M/60M/1.9B (+200 subrank), last-life livesEarned disable.
+- **Graze/collision/score:** cancel regions first, 20 px graze margin, graze counters paused while bombing (500 score still added), invulnerable players graze/despawn bullets, score/subrank/rank progression (difficulty min/max, graze +6, bomb −200, death −1600, item gains/losses).
+
+Run the built-in check from the window (**Run combat test**) or with:
+
+```text
+/fpttouhou combattest
+```
+
+The expected result is:
+
+```text
+Combat core test passed: fan/circle formulas OK, cap 640, hit test OK, ReimuA tables OK, bomb/death OK, power-128 volley 4 shots
+```
+
+The offline suite adds focused tests for every bullet mode and template, spawn-effect durations/movement, state-5 fade, every EX flag, off-screen bounds, the particle RNG model, item scoring/effects/state-2 animation, laser state machine/hitbox/graze/cancel, the player/death/ReimuA/bomb systems, spellcard scaling/capture/timeouts, callbacks/contact/ECL drops/extend lives, a synthetic two-bar boss revival, and the real final-boss script (`Sub10 → Sub11 → Sub16` revival at 7,500 HP → `Sub17` terminal death at tick 3381 with clear-ready). The 16,000-tick combat smoke run with god mode and held fire finishes with no runtime errors and becomes stage-clear-ready at tick 11,297 (3,562 main shots, 116 kills, peak 421 active enemy bullets, 1,656 grazes, 12 lasers with 6 concurrent, score 1,584,780).
+
+**Later slices:** the list above reflected 0.10.0; 0.11.0–0.13.0 added spellcard/contact/callback/progression fidelity, ECL numeric parity, and ANM/STD/SFX presentation; 0.14.0 added dialogue/spellcard text and portraits, shot collision animations and the fog colour fix; 0.15.0 added the schema-2 multi-stage pack, stage selector and Stage 2.
+
+### ECL numeric fidelity (0.12.0)
+
+`src/ecl.lua` now mirrors `EnemyEclInstr::GetVar`/`GetVarFloat`/`SetVar` exactly: typed registers store raw 32-bit values (int values or IEEE-754 f32 bit patterns); cross-type reads reinterpret bits; `SET_INT`/`SET_FLOAT` and random setters copy raw bits; float operands use the `float(varId)` encoding; math uses the destination variable's type with 32-bit wrapping ints and f32-quantized floats; `LOOP`/`MATH_INC`/`MATH_DEC` operate on raw i32 storage; `MATH_LINE_ANGLE` uses source `atan2(arg4-arg2, arg3-arg1)`; and `CALL`/callbacks/interrupts preserve registers while switching sub/time/pointer. Covered by `tests/test_ecl_numeric.lua`.
+
+### Presentation and sound effects (0.13.0)
+
+- `src/anm.lua` — decoded TH06 ANM VM (one `ExecuteScript` call per 60 Hz frame; immediate `SetAndExecuteScript` semantics, loops/jumps/Stop/interrupt labels, fades/scales/position easing/rotations/UV scroll, deterministic private visual RNG).
+- `src/stage1_bg.lua` — STD camera/fog/object runtime: camera key interpolation, facing/fog interpolation, object ANM execution, 30° perspective projection (`cameraDistance = 224 / tan(15°)`) and playfield clipping.
+- `src/stage1_play.lua` — pooled per-layer/sheet textures with cached position/size/UV/vertex-colour/blend/rotation state; draws the real background, spellcard cloud tiling, items, enemies, player/orbs, shots, lasers, bombs, enemy bullets/spawn effects, orbits and particles; plays SFX through `PlaySoundFile` with source slot mapping and gain-baked OGGs.
+- Enemy primary ANM sprite bounds (fairy 30×30, boss 32×48) now feed `EnemyManager::IsInBounds` instead of the old 16×16 approximation (verified not to change the 187 spawns / 889 patterns / spellcard goldens).
+- Enemy hit flash (`hitFlash` 4 ticks additive), orbit effect array visuals, bomb darkening/projectile sprites, spellcard countdown HUD and `EFFECT_SOUND` + combat/item/progression SFX cues added without touching gameplay RNG or oracle traces.
+- Pack 0.8.0: decoded ANM/STD tables, per-stage `dialogue.scripts`/`textCells`/`font`, `spellcardNames`, shared `audio.sfx[0..31]` / `audio.sfxFiles[26]` with OGGs under `snd/sfx/`, plus per-stage `audioStage`/`audioBoss` merged into `stageN.audio` (stages 1–5 by default; text cells paginated across `text.tga`/`text2.tga`).
+- Tests: `test_anm.lua` (synthetic VM semantics), `test_stage1_bg.lua` (projection/camera/ZunColor fog), and `test_stage1_presentation.lua` (real pack rendering/SFX/laser/spellcard/orbit/bounds/dialogue/collision); full suite: twenty test files.
+
+### Dialogue, spellcard banner and shot collisions (0.14.0)
+
+- `stage1.dialogue.scripts` holds all 12 raw `msg1.dat` entries decoded into `{t, o, a, text, cell}` instructions (portrait script/sprite, text colour/line, waits, interrupts, music, skippable); four unique entry contents, 43 dialogue lines, 48 text-atlas cells (dialogue/intro lines + 3 spellcard names).
+- `stage1_play.lua` runs a small msg VM while `sim.msgActive` is true: scripts 0/1 load their portraits via face sheets and draw lines from the text atlas in the source 640×480 dialogue box; `MSGDELETE` releases the paused timeline, and Z/Enter/Space still skips the current dialogue immediately.
+- `Sim:showSpellcard` drives the enemy spellcard portrait (face00a script 3 + stage face sprite) and text.anm script 7 name banner (scale/fade/slide/end-interrupt) with a dark bar; `Combat:calcDamageToEnemy` records presentation-only collision cues that the renderer turns into player00 script 96/97 animations.
+- Fog colour unpacking now follows ZunColor AABBGGRR (R low byte) and round-trips interpolated fog colours; per-quad fog blending is still not applied because WoW affine textures multiply vertex colour instead of adding a fog colour.
+
+### Multi-stage pipeline and Stage 2 (0.15.0)
+
+- Pack schema 2: top-level `shared` (player/bullets/bullet_fx/text/face00a-c ANMs + sheets, shared text atlas, 26 SFX OGGs) and `stages[1..7]` (ECL/STD/MSG/spellcard names, own enemy/bg/effect/face ANM + sheets, stage/boss BGM). `data.lua` post-load code merges shared+own into each `stages[n].anmFiles/sheets/anm/audio` and keeps `stage1`/`stage2`/`sheets`/`audio` aliases.
+- Stage 2: `/fpttouhou stage 2`, `/fpttouhou play 2`, `/fptplay 2`; menu/HUD/clear labels follow the stage name; uses `stage2.ogg`/`boss2.ogg`, face05a portraits, `eff02` spellcard cloud, `stg2enm`/`stg2enm2` enemies and starts at 64 power (source practice-start quirk).
+- Oracle gate: `tools/oracle_stage2.sh` + `tests/test_oracle_stage2_compare.lua` match Stage 2 seed 4660 Normal traces tick-by-tick: idle 600, move 480, fire 300, death 1165, death-continue 1909 (before the oracle enters GameManager reinit at tick 1910) including all items/bullets/lasers arrays and RNG.
+- Headless checks: Stage 2 Normal 16000 ticks / 282 spawns / 807 patterns / 3 spellcards / 0 errors / clear-ready; Easy 407/709, Hard 282/778, Lunatic 282/839 all 0 errors. `tests/test_stage2.lua` also exercises Stage 2 in the mock play window.
+- `--stages all` import smoke: stages 3–7 parse and import. Stage 3 is now verified in 0.16.0 (deferred boss interrupt + oracle parity); stages 4–7 remain data-only. Stage 2/3 pitched STD cameras are drawn with the axis-aligned approximation.
+
+### Stage 3 + readable text (0.16.0)
+
+- Text atlas cells are rendered natively at 17px (bright fill, 1px black shadow, no thick stroke) so dialogue no longer turns into dark outlined blocks on the dark box; atlas width is 1024 (stages 1+2+3 = 1024×1024 / 137 cells).
+- Stage 3 data: ECL 35 subs / 838 instructions / 418 timeline events / 80 opcodes / 7 spellcards, msg3 6 entries / 43 lines, STD 9 objects / 220 quads / 98 instances / 36 script entries (`紅色の境 ～ Scarlet Land`), `stg3enm`/`stg3bg`/`eff03`/`face06a`/`face06b`, `stage3.ogg`/`boss3.ogg`; starts at 128 power.
+- Deferred boss interrupt: the Stage 3 timeline interrupt at tick 5916 can arrive before the pre-spawn boss executes `BOSS_SET 0` when dialogue is skipped; `Sim` queues missing-boss interrupts and applies them when that boss is set (non-fatal warning + event), so the real 2-bar Meiling boss/7 spellcards run and all difficulties clear with 0 errors.
+- Stage 3 oracle gate: `tools/oracle_stage3.sh` + `tests/test_oracle_stage3_compare.lua` match seed 4660 Normal idle 600, move 480, fire 300, death 1289, death-continue 2165 including full arrays/RNG. New `tests/test_stage3.lua` covers headless smoke and the mock play window.
+
+### Stage 4 + EX/f32/slot fidelity (0.18.0)
+
+- Stage 4 data: ECL 61 subs / 1969 instructions / 404 timeline events / 89 opcodes / 18 spellcards, msg4 4 entries / 49 lines, STD 5 objects / 82 quads / 54 instances / 35 script entries (`暗闇の館 ～ Save the mind.`), `stg4enm`/`stg4bg`/`eff04` (413×407 padded to 512×512, ANM dims updated)/`face08a`/`face08b`, `stage4.ogg`/`boss4.ogg`; starts at 128 power.
+- `Sim:exIns`: id 3 `ExInsPatchouliShottypeSetVars` writes `var1/2/3` from the character/shot table; id 12 `ExInsStage4Func12` spawns the enemy bullet pattern 64px out along each active laser angle (including the source mutation of `bulletProps.position`). Fixes Stage 4's `pc out of range in sub 39` error and runs its element phases/spellcards.
+- f32/slot fidelity: ECL movement quantizes speed/axis velocity/position to f32 (`sincosmul`/`Enemy::Move`) fixing bounds tangencies; enemy storage mirrors the source 255-slot pool (lowest-free-slot allocation, ascending-slot per-tick scan with per-tick stamps) so stage 4 pattern phases match the oracle. Stage 1–3 oracle traces re-verified unchanged.
+- Stage 4 oracle gate: idle 600, move 480, fire 300, death 834, death-continue through tick 1559 (oracle reinit at 1560) all match seed 4660 Normal. `tests/test_stage4.lua` covers headless clear (Normal 22590 ticks; Easy 18741 / Hard 24384 / Lunatic 24424, 0 errors) and the mock play window; 26 test files pass.
+- Per-stage TGA names are now `stageN_<sheet>.tga` so stage own sheets no longer overwrite `fx_cloud.tga` etc. (this previously caused stage 1's fx_cloud path to point at stage 4's padded atlas file).
+
+### Stage 5 + paginated text atlas (0.19.0)
+
+- **Data pack 0.8.0:** default stages 1–5. Stage 5 data: ECL 52 subs / 972 instructions / 238 timeline events / 71 opcodes / 8 spellcards, msg5 14 raw scripts (8 unique entries) / 84 lines, STD 4 objects / 49 quads / 145 instances / 97 script entries (`紅い月に瀟洒な従者を`), `stg5enm`/`stg5enm2`/`stg5bg`/`eff05`/`face09a`/`face09b`, BGM `th06_10.wav` → `stage5.ogg`, `th06_11.wav` → `boss5.ogg`; starts at 128 power. Shared text atlas now paginates: 297 cells = 259 on `text.tga` (1024×1024) + 38 on `text2.tga` (1024×512); Stage 5 spellcard names (cells 290–297) and 30 dialogue ops are on page 2.
+- **Paginated renderer:** each text cell has a `page`; `src/stage1_play.lua` selects `text` / `text2` / ... per cell and binds a pooled UI texture to each page's `sheets` entry for dialogue lines and spellcard name banners.
+- **Stage 5 EX instructions:** `Sim:exIns` id 4 `ExInsStage56Func4` (param<2 spawns particles + sets/clears `isTimeStopped` using the low byte; param>=2 retimes up to 14 large bullets on Easy/Normal or 52 on Hard/Lunatic, setting `spriteOffset=5`, random angle/speed, clearing `var2`) and id 5 `ExInsStage5Func5` (9-bullet ring every `var2 % 9 == 0` with source matrix/trig math, 1 bullet on Easy/Normal or 3 on Hard/Lunatic, sound 7).
+- **Source-exact core fixes surfaced by Stage 5:** `EnemyManager::RunEclTimeline` periodic subrank increase (`IncreaseSubrank(100)` every `2400 - livesRemaining*240` frames while no dialogue is active); ItemManager state-2 interpolation/movement and item positions quantised to f32 (fixes an exact item-box boundary tick in the death-continue trace); ECL `AddNormalizeAngle`/`ReduceAngle` use the source f32 `ZUN_PI`/`ZUN_2PI` constants. Stage 1–4 oracle gates re-verified unchanged; Stage 2/Stage 5 long-smoke goldens updated for the periodic subrank RNG shift.
+- **Stage 5 oracle gate:** `tools/oracle_stage5.sh` + `tests/test_oracle_stage5_compare.lua` match seed 4660 Normal: idle 600/600, move 480/480, fire 300/300, death 630/630 (physical-hit terminal), death-continue through tick 1668 (oracle GameManager reinit at 1669) including full items/bullets/lasers arrays and RNG.
+- **Stage 5 checks:** `tests/test_stage5.lua` covers direct EX id 4/5 behaviour, periodic subrank timing, all-difficulty headless smoke (24000 ticks: Easy 176 spawns / 2997 patterns / clear 23082; Normal 180 / 3124 / 22753; Hard 174 / 3485 / 23271; Lunatic 192 / 3988 / 23155; 4 spellcards, 3 dialogue reads, time stop observed, 0 errors/warnings), mock play window (`STAGE 5 - 紅い月に瀟洒な従者を`, `stage5.ogg`, power 128, msg5 dialogue, page-2 spellcard name drawn from `text2.tga`), and `/fptplay 5`.
+- **Known trace-harness limit:** `tools/lua_oracle_trace.lua` uses `autoAdvanceDialogue=true`, which skips MSG_WAIT frames immediately; the oracle plays dialogue scripts for their timed duration (e.g. Stage 5 script 2 pauses the timeline for 240 ticks from tick 3374 to 3614). The five Stage 5 gate traces stop before that first dialogue; a full god-mode trace diverges at the dialogue wait by design until the harness models timed dialogue.
+
+### Reference oracle (updated 0.10.0)
+
+`tools/oracle_setup.sh` builds the pinned public headless runtime (`N0zoM1z0/th06-headless` @ `008cda4f4a2a93202e8f115f4bf10e3f8cb8dd10`) under `/tmp/fptouhou` and prepares a run directory from the user's own Japanese 1.02h zip plus a `msgothic.ttc` font. `tools/oracle_stage1.sh` generates deterministic Stage 1 traces (idle, move+shoot, fire, death, death-continue) into `local/generated/oracle/`, runs the Lua port (`tools/lua_oracle_trace.lua`) with the same seed/actions and compares tick-by-tick with `tools/oracle_compare.py` (player, score/resources, RNG seed/generation, and the full items/bullets/lasers arrays with float tolerance).
+
+The headless oracle seeds `g_Rng` at startup and consumes 2048 fixed RNG steps before stage registration; `EnemyManager::AddedCallback` then consumes 2 more for the random-item counters (mod 3 / mod 8), which `Sim.New` reproduces. Current comparison status: **all five traces match** — idle 600/600 ticks, move 480/480 (including RNG, items and bullets), fire 300/300, death 924/924, and death-continue through tick 2358 (before the oracle's retry-menu freeze after the third death at 2357; the Lua trace keeps stepping). `tests/test_oracle_compare.lua` runs the comparison when the optional oracle traces exist locally (skips otherwise). Traces stay under `local/generated/oracle/` and are never packaged.
+
+## Music (0.7.0)
+
+The importer now also converts the two Stage 1 BGM WAVs from your own copy:
+
+- `bgm/th06_02.wav` → `FlightpathTouhou_Data/snd/stage1.ogg` (stage theme)
+- `bgm/th06_03.wav` → `FlightpathTouhou_Data/snd/boss1.ogg` (boss theme)
+
+This needs `ffmpeg` with an Ogg Vorbis encoder on `PATH` (or pass `--ffmpeg <path>` to the importer). Data pack 0.8.0 includes per-stage `audio.stage` / `audio.boss` (`stage1.ogg`/`boss1.ogg` … `stage5.ogg`/`boss5.ogg`), shared `audio.sfx[0..31]` (26 gain-adjusted OGG SFX files) and the paginated shared text atlas (`text.tga` + `text2.tga`).
+
+Playback uses WoW's `PlayMusic` channel (the only looping, gapless addon music path): the stage theme starts with **Start Stage 1**, switches to the boss theme while a boss is present, switches back when it clears, and stops on pause, game over, stage clear or close. Because `PlayMusic` cannot resume mid-track, resuming restarts the current stage/boss theme. If the pack has no audio or playback fails, gameplay continues and one chat warning is printed. Sound effects play through `PlaySoundFile(..., "SFX")` with per-tick dedupe/3-cue limits mirroring `SoundPlayer::PlaySoundByIdx`; the game's SFX volume slider controls loudness.
+
+**Private data:** `local/generated/FlightpathTouhou_Data` and anything copied into the game client are derived from the original game. They are not part of the addon release zip and must not be redistributed. The addon source, generated textures under `tex/` and benchmark remain original; the release script never includes `local/`.
+
+## Run the benchmark
+
+- Click **Run suite** or type `/fptbench run`. The full suite has eight scenarios and takes about 45 seconds.
+- **Quick** (`/fptbench quick`) runs the baselines, 250/640 additive and 640 alpha with a shorter warm-up and run. It takes about 15 seconds.
+- Do not alt-tab, enter combat, open a loading screen or close the window while it is measuring. A long hitch aborts the run and keeps any scenarios that already completed.
+- After a run, type `/reload` or log out so WoW writes `SavedVariables` to disk.
+
+Run it in a quiet spot where the normal game runs comfortably above 60 fps. Check **Max Foreground FPS** in the game's graphics settings: if it is 60 or lower, the benchmark cannot show headroom above that cap. Set it to at least 120 (or uncapped) for the test if possible. The report prints `maxFPS`, `maxFPSForeground` and `vsync`.
+
+### What the window draws
+
+The benchmark window contains a fixed **640 × 480** game view:
+
+- **Sprites:** a pool of 640 textures (32 × 32 UI units), all created at startup and shown or hidden by count. Each loaded scenario shows only its count. Sprites move every frame and wrap around the view.
+- **Atlas:** one 512 × 512 procedural texture, 8 × 8 cells. One eighth of the sprites change atlas cell (`SetTexCoord`) each frame, simulating animated effects.
+- **Blend:** additive scenarios use `SetBlendMode("ADD")`; `alpha-640` uses `SetBlendMode("BLEND")`, the client's normal alpha mode. (`"ALPHA"` is not accepted by WoW Forever.) The benchmark verifies the mode with `GetBlendMode` when available. A rejected mode is flagged `(blend rejected - INVALID)` instead of silently keeping the previous blend.
+- **Background:** a full-view stretched backdrop plus 6 moving translucent pattern quads (also texture draws, also updated every frame).
+- **HUD:** 3 colour bars and 6 text regions. Two score labels change five times per second while a scenario is running, like a live game HUD.
+
+### Scenarios
+
+| Scenario | Sprites | View / blend | Purpose |
+| --- | ---: | --- | --- |
+| `bare-0` | 0 | View hidden, no background/HUD work | Raw client frame rate with only the benchmark driver and footer alive |
+| `base-0` | 0 | View shown, background + live HUD | Loaded-window baseline; every other scenario is compared to it |
+| `add-100` | 100 | View, `ADD` | Low bullet count |
+| `add-250` | 250 | View, `ADD` | Typical moderate load |
+| `add-400` | 400 | View, `ADD` | Heavy normal/hard load |
+| `add-640` | 640 | View, `ADD` | Original bullet cap, additive bullets |
+| `alpha-640` | 640 | View, `BLEND` | Cap with alpha-blended sprites |
+| `base-0-end` | 0 | View shown, background + live HUD | Repeat of the baseline to expose slowdown or drift during the suite |
+
+The full suite uses a 1.25 s warm-up and a 4 s measure window per scenario, with a 0.25–0.5 s settle delay between scenarios. Quick uses a 0.6 s warm-up, 2 s measure, and omits `add-100`, `add-400` and `base-0-end`. Only the measure window is reported. The 640 figure is the original game's bullet cap; 640 is also the pool size.
+
+## Reading the result
+
+At the end of a run the report is printed to chat and saved to `FlightpathTouhouDB.bench.last` (and a five-entry history). Each scenario line looks like:
+
+```text
+add-640: 60.0 fps | p50/p95/p99/max 16.67/16.72/16.90/17.30 ms | >20ms 0, >33ms 0 | vs base-0: p50 +0.40 ms, -1.4 fps | cpu avg/p95/max 0.38/0.51/0.80 ms | 240 frames, 12040 texcoord
+```
+
+- **fps** is `frames / summed frame intervals`. Frame intervals come from WoW's `OnUpdate` elapsed time.
+- **p50/p95/p99/max** are nearest-rank percentiles of frame intervals in milliseconds. A 60 Hz frame is 16.67 ms.
+- **>20ms / >33ms** count frames slower than 20 ms (below 50 fps) and 33.4 ms (below 30 fps).
+- **vs base-0** is the scenario's p50 frame time and FPS minus the `base-0` measurement. It is omitted on the `base-0` line itself. `base-0-end` shows how much the baseline drifted by the end of the suite; `bare-0` shows the fixed cost of the view/background/HUD.
+- **cpu avg/p95/max** is the time spent inside the benchmark's own sprite, background and HUD update, measured with `debugprofilestop()` around that work. It excludes the UI frame footer and WoW's own frame commit. Use frame intervals as the player-visible result; CPU time tells you whether the Lua/draw-call side is the bottleneck.
+- **texcoord** is the number of atlas-coordinate changes during the measure window.
+- **blend rejected - INVALID** means the requested blend mode was not accepted; that scenario's numbers are not usable as a blend test.
+
+The header records screen size, UI dimensions, effective UI scale, `maxFPS`, `maxFPSForeground` and `vsync`. The config line records view size, pool size, warmup, measure duration and churn.
+
+### Sending the result back
+
+Either paste the output of:
+
+```text
+/fptbench export
+```
+
+or provide the SavedVariables file after `/reload` or logout:
+
+```text
+World of Warcraft/_forever_/WTF/Account/<ACCOUNT>/SavedVariables/FlightpathTouhouDB.lua
+```
+
+`/fptbench export` prints compact `FPTBENCH|...` lines: header, client, config, then one per completed scenario. The SavedVariables copy is the full report.
+
+### How the result is used
+
+| Observation | Consequence for the port |
+| --- | --- |
+| `bare-0` and `base-0` both comfortably above 60 fps, and `add-640`/`alpha-640` still hold 60 with few slow frames | Proceed with a 640 × 480, 60 fps target for all bullet loads. |
+| Baselines sit around 45–50 fps, far below the FPS cap | The client itself is the ceiling in this setup. Fix the test environment (scene, graphics settings, other addons), or plan a 30 fps visual cadence with a 60 Hz simulation. |
+| `base-0` is comfortably above 60, `add-250`/`add-400` hold, `add-640` drops below | Build the game but plan a lower-load mode for Lunatic/Extra (fewer effect sprites, optional 30 fps visual cadence). |
+| `base-0` is above 60 but even `add-100`/`add-250` lose most of the headroom | Revisit the renderer approach before porting every stage. |
+
+The final call will also use the actual per-frame bullet counts measured from the game's stage scripts, not only the 640 worst case.
+
+## Commands
+
+Stage 1 commands accept `/fpttouhou`; `/fptt` is an alias.
+
+| Command | Effect |
+| --- | --- |
+| `/fpttouhou` | Show or hide the Stage 1 import-check window |
+| `/fpttouhou play` | Open the playable Stage 1 window |
+| `/fptplay` | Toggle the playable Stage 1 window |
+| `/fpttouhou open` / `close` | Explicitly show or hide it |
+| `/fpttouhou autoopen on\|off\|status` | Open the play card automatically when a taxi flight starts |
+| `/fpttouhou autoclose on\|off\|status` | Close on landing (on) or leave the paused card open (off) |
+| `/fpttouhou debug taxi on\|off\|auto` | Simulate takeoff/landing for testing, or return to real `UnitOnTaxi` detection |
+| `/fpttouhou status` | Data-pack load state, imported counts and window visibility |
+| `/fpttouhou selftest` | Run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM and print the result |
+| `/fpttouhou simtest` | Run the full Stage 1 timeline + enemy simulation headlessly (16,000 ticks, Normal) and print the result |
+| `/fpttouhou combattest` | Run the bullet/player/collision/drop/score checks and print the result |
+| `/fpttouhou help` | List Stage 1 commands |
+
+Benchmark commands accept `/fptbench`; `/fptb` is an alias.
+
+| Command | Effect |
+| --- | --- |
+| `/fptbench` | Show or hide the benchmark window |
+| `/fptbench run` | Full eight-scenario suite (same as **Run suite**) |
+| `/fptbench quick` | Baselines, 250/640 additive and 640 alpha with shorter timing |
+| `/fptbench custom <count> [seconds] [add\|alpha\|blend\|mod]` | One scenario. `count` 0–640, seconds 0.5–20 (default 4), blend default `add`. `count 0` is a loaded baseline with no sprites. `alpha` is an alias for `blend`. Seconds may be omitted when giving a blend: `/fptbench custom 300 alpha`. |
+| `/fptbench stop` | Stop a run and keep scenarios that already completed; the report is marked interrupted |
+| `/fptbench status` | Phase, active scenario, view size, texture counts, last saved summary |
+| `/fptbench report` | Print the last saved report |
+| `/fptbench export` | Print compact `FPTBENCH|...` lines for the last saved report |
+| `/fptbench close` / `/fptbench hide` | Close the window (also stops a running suite) |
+| `/fptbench help` | List commands |
+
+The benchmark is also stopped and marked interrupted on combat, loading screens, logout or closing the window. A frame gap above 0.5 s while running aborts the suite with `frame gap of ...s`. The benchmark view is restored after any abort, including one during `bare-0`.
+
+## Files and saved data
+
+- `FlightpathTouhou.toc` — Interface 16001, SavedVariables `FlightpathTouhouDB`, loads `src/core.lua`, `src/bench.lua`, `src/main.lua`.
+- `src/core.lua` — namespace, constants, chat printing, percentiles, rounding, plain-data copying.
+- `src/bench.lua` — texture pool, background/HUD, scenario state machine, metrics, baseline deltas, report formatting/export.
+- `src/stage1.lua` — load-on-demand Stage 1 data-pack loader and import-check window.
+- `src/ecl.lua` — Lua 5.1 ECL virtual machine, host interface, decoded-variable handling and self-test.
+- `src/stage1_sim.lua` — headless 60 Hz Stage 1 timeline runner, enemy manager, original RNG and simulation self-test.
+- `src/stage1_combat.lua` — enemy bullet pool, player movement/bombs/lives, ReimuA shots, collision, damage/death callbacks, items, score and combat self-test.
+- `src/stage1_play.lua` — playable Stage 1 window: renderer pools, HUD, keyboard capture, 60 Hz loop, cards for menu/pause/game over/clear and dialogue banner.
+- `src/flight.lua` — taxi-flight detection with start debounce, auto-open, combat/loading/death pauses, landing pause/close and debug taxi override.
+- `src/main.lua` — windows, buttons, slash commands, events, SavedVariables handling.
+- `tools/extract_stage1.py` — local importer for the user's 1.02h copy; writes the private `FlightpathTouhou_Data` addon (not shipped).
+- `tools/oracle_setup.sh`, `tools/oracle_stage1.sh` … `tools/oracle_stage5.sh`, `tools/oracle_compare.py`, `tools/lua_oracle_trace.lua` — deterministic Stage 1–5 reference-oracle build, trace generation and comparison tooling (oracle and traces live outside the release zip).
+- `tex/` — procedural benchmark TGA textures. `tools/make_bench_assets.py` regenerates them byte-for-byte.
+- `tests/` — offline mock-WoW harness and test suite. Run `./tests/run.sh` (needs `luajit`, `luac5.1`, `python3`; asset regeneration check also needs Pillow and numpy). Stage 1 tests use `local/generated/FlightpathTouhou_Data` when present and report a skip otherwise; the optional oracle comparison uses `local/generated/oracle/` and also skips when absent.
+- `FlightpathTouhouDB.bench.last` — last benchmark report; `FlightpathTouhouDB.bench.history` — up to five reports, oldest removed first.
+
+The saved report is plain data only (strings, numbers, booleans, nested tables). The addon release contains no original Touhou executable, data, art, music or converted game assets; the private data pack exists only where the user builds it locally.
+
+## Known limits of the benchmark
+
+- FPS cannot exceed WoW's foreground cap or vsync. If the game is capped at or below 60, the test cannot show spare capacity above the cap. That is why `maxFPSForeground`, `vsync`, `bare-0` and `base-0` are reported.
+- On a healthy run `bare-0`, `base-0` and `base-0-end` should be close to one another. A big gap between `bare-0` and `base-0` means the fixed view/background/HUD is expensive; a big gap between the two baselines means the machine slowed down during the suite. Rerun in a quieter spot if that happens.
+- Real Touhou has a 3D-ish background, alpha-blended sprites, additive bullets, items, HUD, large enemy sprites and text. This test covers the dominant cost (many moving sprite quads plus a modest background and HUD), not every effect. Stage 1 will add a game-specific benchmark and real bullet data once imported.
+- Framerate measurements are only as meaningful as the client's base framerate and current scene.
+- 0.19.0's play window covers Stages 1–5 Normal presentation; Stage 2–5 background camera pitch is approximated by axis-aligned/scrolling tile strips; per-quad fog blending is not applied; dialogue/spellcard text is rasterised from a local CJK font at import; the msg1.dat duplicate-`textLine 0` quirk is shown on both rows; Stages 6–7 data can be imported with `--stages all` but their runtime/visual support is not yet verified. Text atlas pagination already supports all 7 stages (3 pages). The default play window still uses the original 640×480 layout (larger default scale requested for a later slice).
+- Flight integration has no mid-stage save: landing with `autoclose on` discards the in-progress run. Use `autoclose off` if you want the paused run to remain in memory while the client stays open. A crash, disconnect or reload does not save a run.
+- Flight detection is a 0.2 s poll of `UnitOnTaxi` with two-sample start debounce, not a hook into flight-timer addons.
+- Enemy screen-bounds checks use the primary ANM sprite size when the data pack is loaded (30×30 fairies, 32×48 bosses); headless sims without the pack fall back to 32×32. Lasers/contact/bullets use source hitboxes and are drawn from the real ANM sheets.
+- Music playback stops on pause and restarts the current theme on resume (a `PlayMusic` limitation). SFX use `PlaySoundFile`; WoW has no per-sound volume, so the loudest source slot gain per file is baked into the OGG (shared-file secondary slots can differ by up to ~2x from the source mix).
+- The local data pack must be regenerated with ffmpeg and a CJK font to obtain the 0.8.0 multi-stage entries (default `--stages 1,2,3,4,5`; add `--stages all` for data-only stages 6–7); an older pack still runs Stage 1 with the fallback background and no SFX/ANM/stage-2/3/4/5 data.
+
+## Roadmap
+
+1. **Rendering benchmark** (0.1.x): baselines, additive counts and real alpha blending in the target client. Completed; results recorded in `docs/benchmark-results.md`.
+2. **Stage 1 data pipeline** (0.2.0): local extractor, decoded ECL/timeline/dialogue, private sprite-sheet pack and import-check window. Completed as a static check.
+3. **ECL virtual machine** (0.3.0): Lua VM for the Stage 1 opcode set, host interface, rank masks, CALL/RET, movement, bullets, lasers, interrupts and self-test. Completed headlessly.
+4. **Timeline + enemy manager** (0.4.0): full 231-entry timeline, 187 spawned enemies, RNG/rank interpolation, timers/callbacks and boss cleanup headlessly; verified inside the client with `/fpttouhou simtest`.
+5. **Headless combat core** (0.5.0): enemy bullet pool, player movement/focus/bombs/lives, ReimuA shots, hit/graze collision, damage/death callbacks, drops/items and score; verified with `/fpttouhou combattest` and a full-stage combat smoke run.
+6. **Playable Stage 1 window** (0.6.0): renderer/HUD, keyboard capture, fixed 60 Hz loop, menu/pause/restart/game-over/clear/dialogue flow. Presentation is simplified.
+7. **Boss fix, homing options and music** (0.7.0): four death modes, final-boss revival bar and true death, prompt stage clear, ReimuA homing option pairs, stage/boss BGM via ffmpeg + `PlayMusic`.
+8. **Flight integration** (0.8.0): taxi auto-open, combat/loading/death pauses, landing pause/close, autoopen/autoclose settings, debug taxi and logout cleanup. No mid-stage save yet.
+9. **Player/bomb fidelity + oracle** (0.9.0): full ReimuA power tables and shot timer, option state machine, faithful death/respawn/invulnerability/deathbomb/power penalty, ReimuA bomb regions, and a deterministic headless-th06 reference oracle with tick-by-tick comparisons.
+10. **Bullets, items, lasers + full oracle parity** (0.10.0): bullet templates/spawn states/EX flags, particle RNG model, ItemManager items and scoring, 64-slot laser hazards, source drop tables and rank/subrank, with full tick-by-tick oracle parity for the death traces.
+11. **Spellcards, contact, callbacks + progression** (0.11.0): spellcard damage scaling/capture/timeout handling, enemy body contact, callback kill-all/bullet clears, ECL drop items, extend lives and score smoothing.
+12. **ECL numeric/register fidelity** (0.12.0): raw bit copies, float(varId) encodings, destination-typed math with f32 storage, CALL/callback/interrupt register inheritance, source atan2/normangle semantics.
+13. **ANM/STD presentation + SFX** (0.13.0): decoded ANM VM, real bullet/laser/item/enemy/player/particle/orbit/bomb rendering, STD background camera/projection, spellcard cloud background, 26 OGG SFX with source slot/gain mapping.
+14. **Dialogue/spellcard text + shot collisions** (0.14.0): msg1.dat VM, face portraits, rendered text atlas, enemy spellcard name/portrait banner, player00 script 96/97 collision animations, ZunColor fog fix; data pack 0.6.0.
+15. **Multi-stage pipeline + Stage 2** (0.15.0): data pack 0.7.0 schema 2 with shared+per-stage tables, stage selector commands, Stage 2 playable with its own BGM/faces/enemies/background approximation, Stage 2 oracle parity (5 traces).
+16. **Readable text + Stage 3** (0.16.0): native 17px bright text cells with thin shadow (1024-wide atlas), Stage 3 data (ECL/STD/msg3/ANM/BGM), deferred boss-interrupt fix so the real boss/spellcards/clear run, Stage 3 oracle parity (5 traces), mock play window test; data pack 0.7.1.
+17. **Text z-order fix + stage selector** (0.17.x): dialogue/spellcard backdrops moved to BACKGROUND so text renders bright above them; in-window `< Prev`/`Next >` stage selector persisted in SavedVariables.
+18. **Level-select startup** (0.18.1): the play stage-select menu is now the default window after /reload/login; the data import check remains on `/fpttouhou`.
+19. **Stage 4 + EX/f32/slot fidelity** (0.18.0): data pack 0.7.2 (default stages 1–4, 206 text cells, per-stage TGA filenames), Stage 4 EX instructions (Patchouli vars + laser pattern spawns), f32 movement + source slot iteration, Stage 4 oracle parity (5 traces), mock play window test.
+20. **Stage 5 + paginated text atlas** (0.19.0): data pack 0.8.0 (default stages 1–5, 297 text cells across `text.tga`+`text2.tga`), Stage 5 EX instructions id 4/5, source-exact periodic subrank + f32 item interpolation + f32 angle constants, Stage 5 oracle parity (5 traces), mock play window test; 28 test files.
+21. **Stage 6 + Extra runtime, all shot types, saving** (next): Stage 6 slice (EX ids 7/8/9/11, 46 subs / 1158 instructions / 139 timeline / 75 opcodes / 11 spellcard names, msg6 6 entries / 81 lines, `stage6.ogg`/`boss6.ogg`, oracle traces + play test), then Extra (stage 7, EX ids 13/14/16, 91 opcodes / 13 spellcard names / 167 lines), add ReimuB/MarisaA/MarisaB + difficulties, then mid-stage checkpoint/resume or stage-start saves and settings UI; larger default play-window scale (user request), per-quad fog/3D/pitch polish and real-client perf tuning remain F4 items.
+
+The target copy found locally has been verified as Japanese 1.02h: `東方紅魔郷.exe`, 512,000 bytes, SHA-256 `9f76483c46256804792399296619c1274363c31cd8f1775fafb55106fb852245`, with six `紅魔郷*.DAT` archives and 17 BGM WAVs. See `docs/target.md`.
+
+## Development handoff (workspace only, not in the addon zip)
+
+- `AGENTS.md` — durable rules for anyone/any agent continuing the port: constraints, environment, architecture, traps and release checklist.
+- `HANDOFF.md` — current snapshot, verified facts, the Phase F1 faithful-port plan with concrete fidelity gaps, open questions and a copy-paste start prompt.
+- `handoff.sh` — run `./handoff.sh` for a live environment briefing, `./handoff.sh --prompt` for the start prompt, or `./handoff.sh --test` for the offline suite.
+
+## Licence and credits
+
+The addon code and tests are licensed under the **GNU GPL, version 2 or later**; see `LICENSE.txt`. The offline test harness adapts patterns from Flightpath Doom's mock WoW harness. Procedural textures in `tex/` are original to this project. See `NOTICE.md`.
+
+Touhou Project and the Embodiment of Scarlet Devil are by ZUN / Team Shanghai Alice. This is an unofficial personal fan project, not affiliated with or endorsed by ZUN, Team Shanghai Alice or Blizzard Entertainment. Do not distribute the original game or converted game data with this addon.

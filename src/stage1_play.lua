@@ -1,0 +1,2216 @@
+-- Flightpath Touhou: playable Stage 1 window.
+--
+-- Draws the headless Stage 1 simulation with pooled WoW textures running the
+-- decoded TH06 ANM scripts (bullets, items, enemies, player, particles,
+-- lasers) and the decoded STD background camera/quad layout. Presentation
+-- deviations are documented in README.md (WoW has affine 2D textures, so
+-- STD quads are axis-aligned screen rectangles and 3D rotation/fog are
+-- approximated; music uses WoW's Music channel and SFX use PlaySoundFile).
+local T = FlightpathTouhou
+local Sim, Combat, Ecl = T.StageSim, T.Combat, T.Ecl
+local Anm, Bg = T.Anm, T.StageBg
+
+local Play = {}
+T.Play = Play
+
+local VIEW_W, VIEW_H = 640, 480
+local FRAME_W, FRAME_H = 656, 576
+local PF_X, PF_Y, PF_W, PF_H = 32, 16, 384, 448
+local HUD_X = 432
+local STEP = 1 / 60
+local SPRITE_SHEET = 256
+local PI = math.pi
+local floor, abs, sin, cos, min, max = math.floor, math.abs, math.sin, math.cos, math.min, math.max
+
+local BULLET_OFF16 = { 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 0 }
+local BULLET_OFF32 = { 0, 1, 1, 2, 2, 3, 4, 0 }
+local EFFECT_COLORS = {
+	0xfff0f0f0, 0xfff0f0f0, 0xffffffff, 0xffffe0e0, 0xffffe0e0, 0xffffe0e0, 0xffffe0ff,
+	0xffffe0ff, 0xffffe0ff, 0xffe0e0ff, 0xffe0e0ff, 0xffe0e0ff, 0xffe0ffff, 0xffe0ffff,
+	0xffe0ffff, 0xffe0ffe0, 0xffe0ffe0, 0xffe0ffe0, 0xffe0ffe0, 0xffe0ffe0, 0xffe0ffe0,
+	0xffffffe0, 0xffffffe0, 0xffffffe0, 0xffffe0e0, 0xffffe0e0, 0xffffe0e0, 0xffffffff,
+}
+local PARTICLE_SCRIPTS = {
+	[0] = 3, [1] = 4, [2] = 5, [3] = 6, [4] = 9, [5] = 10, [6] = 11, [7] = 12,
+	[8] = 13, [9] = 14, [10] = 15, [11] = 16, [12] = 17, [13] = 18, [14] = 18,
+	[15] = 18, [16] = 0, [17] = 7, [18] = 8, [19] = 19,
+}
+
+local COLORS = {
+	text = { 0.96, 0.93, 0.88 },
+	dim = { 0.65, 0.66, 0.72 },
+	accent = { 0.78, 0.22, 0.27, 1 },
+	gold = { 1.00, 0.86, 0.50 },
+	primary = { normal = { 0.54, 0.15, 0.19, 0.96 }, hover = { 0.71, 0.23, 0.28, 1 }, pressed = { 0.40, 0.10, 0.13, 1 } },
+	secondary = { normal = { 0.12, 0.14, 0.19, 0.96 }, hover = { 0.20, 0.23, 0.31, 1 }, pressed = { 0.08, 0.09, 0.13, 1 } },
+}
+
+local frame, view, bgLayer, entityLayer, bulletLayer, fxLayer, maskLayer, uiLayer, overlay
+local bgFill, bombDark
+local layers = {}
+local headerTitle, headerBadge, statusText
+local hud = {}
+local bossTrack, bossFill, hitboxDot, dialogueBox, dialogueText, spellNameBar
+local overlayTitle, overlayDesc, cardResume, cardRestart, cardClose
+local stagePrevBtn, stageNextBtn, stageSelectLabel
+local pauseBtn, restartBtn, closeBtn
+local stageRestored = false
+local pools = {}
+
+local data, stageData, sim, combat, visual
+local activeStageId = 1
+local lastRenderStats = {}
+local phase = "hidden" -- hidden | menu | playing | paused | gameover | clear
+local capturing = false
+local held = {}
+local accumulator, clearTicks = 0, 0
+local uiTimer = 0
+local currentMusic, musicWarned = nil, false
+
+local function clamp(v, lo, hi)
+	if v < lo then return lo end
+	if v > hi then return hi end
+	return v
+end
+
+local function resolveStage(d, id)
+	if type(d) ~= "table" then return nil end
+	id = tonumber(id) or activeStageId or 1
+	if type(d.stages) == "table" and d.stages[id] then return d.stages[id] end
+	if id == 1 and d.stage1 then return d.stage1 end
+	return nil
+end
+
+local function ensureData()
+	if data and stageData then return data end
+	if not T.Stage1 or type(T.Stage1.LoadPack) ~= "function" then return nil end
+	local d = T.Stage1.LoadPack()
+	if d then
+		if not stageRestored then
+			stageRestored = true
+			local db = rawget(_G, "FlightpathTouhouDB")
+			local saved = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.stage) or nil
+			if saved and resolveStage(d, saved) then activeStageId = saved end
+		end
+		local s = resolveStage(d, activeStageId)
+		if not s then
+			activeStageId = 1
+			s = resolveStage(d, 1)
+		end
+		if s then data = d; stageData = s end
+	end
+	return data
+end
+
+local function refreshStageData()
+	if not data then return nil end
+	stageData = resolveStage(data, activeStageId)
+	return stageData
+end
+
+local function stageInfo()
+	local sd = stageData or (data and resolveStage(data, activeStageId))
+	local sid = sd and sd.id or activeStageId
+	local std = sd and sd.std or {}
+	local full = tostring(std.stageName or ("Stage " .. tostring(sid)))
+	local short = full:match("～%s*(.+)$") or full
+	return sid, short, full
+end
+
+local function stageSheets()
+	if stageData and stageData.sheets then return stageData.sheets end
+	return data and data.sheets
+end
+
+-- Text cells may live on paginated atlases (text, text2, ...). Return the
+-- sheet table and pool key for a cell's page.
+local function textSheetForCell(sheets, cell)
+	local page = (cell and tonumber(cell.page)) or 1
+	local key = (page == 1) and "text" or ("text" .. tostring(page))
+	return sheets and (sheets[key] or sheets.text), key
+end
+
+local function stageAudio()
+	if stageData and stageData.audio then return stageData.audio end
+	return data and data.audio
+end
+
+local function setText(fs, text)
+	if fs._text ~= text then
+		fs._text = text
+		fs:SetText(text)
+	end
+end
+
+local function stageChoiceText()
+	local sid, shortName = stageInfo()
+	local list = Play.ListStages and Play.ListStages() or { sid }
+	local idx = 1
+	for i = 1, #list do
+		if list[i] == sid then idx = i; break end
+	end
+	return string.format("Stage %d of %d  -  %s", sid, #list, shortName), idx, list
+end
+
+local function cycleStage(dir)
+	local list = Play.ListStages and Play.ListStages() or {}
+	if #list <= 1 then return end
+	local cur = Play.GetStage and Play.GetStage() or activeStageId
+	local idx = 1
+	for i = 1, #list do
+		if list[i] == cur then idx = i; break end
+	end
+	local nxt = ((idx - 1 + dir) % #list) + 1
+	Play.SetStage(list[nxt])
+end
+
+local function refreshStageChoice()
+	if not stageSelectLabel then return end
+	local text, _, list = stageChoiceText()
+	setText(stageSelectLabel, text)
+	local enabled = #list > 1
+	if stagePrevBtn then stagePrevBtn:SetEnabled(enabled) end
+	if stageNextBtn then stageNextBtn:SetEnabled(enabled) end
+end
+
+local function sheetPath(id)
+	local sheets = stageSheets()
+	if sheets and sheets[id] then return sheets[id].path end
+	return T.ADDON_PATH .. "tex\\backdrop.tga"
+end
+
+------------------------------------------------------------------------ widgets
+local function makeButton(parent, text, width, height, styleName, onClick)
+	local style = COLORS[styleName] or COLORS.secondary
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(width, height)
+	b:EnableMouse(true)
+	local bg = b:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(b)
+	local label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	label:SetPoint("CENTER", b, "CENTER", 0, 0)
+	label:SetText(text)
+	label:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3])
+	b.label, b.bg, b.style = label, bg, style
+	b.enabled = true
+	local function paint(c) bg:SetColorTexture(c[1], c[2], c[3], c[4] or 1) end
+	function b:SetLabel(t)
+		if self._label ~= t then self._label = t; label:SetText(t) end
+	end
+	function b:SetEnabled(enabled)
+		enabled = enabled and true or false
+		if self.enabled == enabled then return end
+		self.enabled = enabled
+		self:SetAlpha(enabled and 1 or 0.42)
+		paint(enabled and self.style.normal or self.style.pressed)
+	end
+	b:SetScript("OnEnter", function(self) if self.enabled then paint(self.style.hover) end end)
+	b:SetScript("OnLeave", function(self) if self.enabled then paint(self.style.normal) end end)
+	b:SetScript("OnMouseDown", function(self) if self.enabled then paint(self.style.pressed) end end)
+	b:SetScript("OnMouseUp", function(self) if self.enabled then paint(self.style.hover) end end)
+	b:SetScript("OnClick", function(self) if self.enabled and onClick then onClick(self) end end)
+	paint(style.normal)
+	return b
+end
+
+local function label(parent, template, point, x, y, text, color, width)
+	local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontNormal")
+	fs:SetPoint(point, parent, point, x, y)
+	if width then fs:SetWidth(width) end
+	fs:SetText(text or "")
+	fs._text = text or ""
+	fs:SetTextColor(color[1], color[2], color[3])
+	return fs
+end
+
+local function newPool(layer, path)
+	return { layer = layer, path = path, items = {}, shown = 0 }
+end
+
+local function poolTake(pool, index)
+	local t = pool.items[index]
+	if not t then
+		t = pool.layer:CreateTexture(nil, "ARTWORK")
+		t:SetTexture(pool.path)
+		t:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
+		t:SetSize(16, 16)
+		t:SetVertexColor(1, 1, 1, 1)
+		t._blend = "BLEND"
+		t._wantBlend = "BLEND"
+		t._rot = 0
+		t:Hide()
+		t._shown = false
+		pool.items[index] = t
+	end
+	return t
+end
+
+local function poolFinish(pool, used)
+	for i = used + 1, pool.shown do
+		local t = pool.items[i]
+		if t and t._shown then t:Hide(); t._shown = false end
+	end
+	pool.shown = used
+end
+
+local function hideTex(tex)
+	if tex and tex._shown then tex._shown = false; tex:Hide() end
+end
+
+local rotationSupported = true
+local function setTextureBlend(tex, add)
+	local want = add and "ADD" or "BLEND"
+	if tex._wantBlend == want then return end
+	tex._wantBlend = want
+	if tex.SetBlendMode then
+		local ok = pcall(tex.SetBlendMode, tex, want)
+		if not ok and add then
+			pcall(tex.SetBlendMode, tex, "BLEND")
+			tex._wantBlend = "BLEND"
+		end
+	end
+end
+
+local function setTextureRotation(tex, angle)
+	angle = -angle
+	if tex._rot == angle then return end
+	tex._rot = angle
+	if rotationSupported and tex.SetRotation then
+		local ok = pcall(tex.SetRotation, tex, angle)
+		if not ok then rotationSupported = false end
+	end
+end
+
+local function getPool(layerKey, sheetKey)
+	local key = layerKey .. ":" .. sheetKey
+	local pool = pools[key]
+	if not pool then
+		pool = newPool(layers[layerKey] or entityLayer, sheetPath(sheetKey))
+		pool.key = key
+		pool.sheet = sheetKey
+		pools[key] = pool
+	end
+	return pool
+end
+
+local drawCounts = {}
+
+local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, rot, add)
+	local tex = poolTake(pool, index)
+	if tex._px ~= x or tex._py ~= y then
+		tex._px, tex._py = x, y
+		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", x, -y)
+	end
+	if tex._w ~= w or tex._h ~= h then
+		tex._w, tex._h = w, h
+		tex:SetSize(w, h)
+	end
+	if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
+		tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
+		tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+	end
+	if tex._cr ~= r or tex._cg ~= g or tex._cb ~= b or tex._ca ~= a then
+		tex._cr, tex._cg, tex._cb, tex._ca = r, g, b, a
+		tex:SetVertexColor(r, g, b, a)
+	end
+	setTextureBlend(tex, add)
+	setTextureRotation(tex, rot or 0)
+	if not tex._shown then tex._shown = true; tex:Show() end
+end
+
+-- All draw coordinates are playfield-relative (0..384, 0..448); the playfield
+-- is placed at PF_X/PF_Y inside the 640x480 view.
+local function drawRect(layerKey, sheetKey, x, y, w, h, u0, v0, u1, v1, r, g, b, a, rot, add)
+	local sheets = stageSheets()
+	if not sheets or not sheets[sheetKey] then return end
+	if w <= 0 or h <= 0 or a <= 0 then return end
+	local pool = getPool(layerKey, sheetKey)
+	local n = (drawCounts[pool.key] or 0) + 1
+	drawCounts[pool.key] = n
+	placeOnPool(pool, n, PF_X + x, PF_Y + y, w, h, u0, v0, u1, v1,
+		r or 1, g or 1, b or 1, a or 1, rot, add)
+end
+
+local function drawClippedRect(layerKey, sheetKey, x, y, w, h, u0, v0, u1, v1,
+		r, g, b, a, rot, add, clipX, clipY, clipW, clipH)
+	if w <= 0 or h <= 0 then return end
+	local cx0, cy0 = clipX or 0, clipY or 0
+	local cx1, cy1 = cx0 + (clipW or PF_W), cy0 + (clipH or PF_H)
+	local ix0, iy0 = max(x, cx0), max(y, cy0)
+	local ix1, iy1 = min(x + w, cx1), min(y + h, cy1)
+	if ix1 <= ix0 or iy1 <= iy0 then return end
+	local fx0, fx1 = (ix0 - x) / w, (ix1 - x) / w
+	local fy0, fy1 = (iy0 - y) / h, (iy1 - y) / h
+	local nu0, nu1 = u0 + (u1 - u0) * fx0, u0 + (u1 - u0) * fx1
+	local nv0, nv1 = v0 + (v1 - v0) * fy0, v0 + (v1 - v0) * fy1
+	drawRect(layerKey, sheetKey, ix0, iy0, ix1 - ix0, iy1 - iy0, nu0, nv0, nu1, nv1, r, g, b, a, rot, add)
+end
+
+local function spriteRegion(file, sp)
+	local texW = file.width or SPRITE_SHEET
+	local texH = file.height or SPRITE_SHEET
+	local rx = sp.x % texW
+	local ry = sp.y % texH
+	local u0, u1 = rx / texW, (rx + sp.w) / texW
+	local v0, v1 = ry / texH, (ry + sp.h) / texH
+	if u1 > 1 and sp.w <= texW then u1 = 1 end
+	if v1 > 1 and sp.h <= texH then v1 = 1 end
+	return u0, v0, u1, v1
+end
+
+local function drawSprite(layerKey, sheetKey, spriteId, cx, cy, opts)
+	opts = opts or {}
+	local f = Anm.GetFile(sheetKey)
+	local sp = f and f.sprites[spriteId]
+	if not sp then return end
+	local sx = opts.scaleX or opts.scale or 1
+	local sy = opts.scaleY or opts.scale or 1
+	local aw, ah = abs(sp.w * sx), abs(sp.h * sy)
+	if aw <= 0.001 or ah <= 0.001 then return end
+	local left, top
+	if opts.anchorLeft then left = cx + min(0, sp.w * sx) else left = cx - aw / 2 end
+	if opts.anchorTop then top = cy + min(0, sp.h * sy) else top = cy - ah / 2 end
+	local u0, v0, u1, v1 = spriteRegion(f, sp)
+	if sx < 0 then u0, u1 = u1, u0 end
+	if sy < 0 then v0, v1 = v1, v0 end
+	drawRect(layerKey, sheetKey, left, top, aw, ah, u0, v0, u1, v1,
+		opts.r or 1, opts.g or 1, opts.b or 1, opts.a or 1, -(opts.rot or 0), opts.add)
+end
+
+local function tintVM(vm, packed)
+	packed = tonumber(packed) or 0xffffffff
+	local a = floor(packed / 16777216) % 256
+	local r = floor(packed / 65536) % 256
+	local g = floor(packed / 256) % 256
+	local b = packed % 256
+	if a == 0 and r == 0 and g == 0 and b == 0 then a, r, g, b = 255, 255, 255, 255 end
+	vm.r, vm.g, vm.b, vm.a = r, g, b, a
+	vm.fadeInitR, vm.fadeInitG, vm.fadeInitB, vm.fadeInitA = r, g, b, a
+	if (vm.alphaEnd or 0) > 0 then
+		vm.fadeFinalR, vm.fadeFinalG, vm.fadeFinalB = r, g, b
+	end
+end
+
+local function drawVM(layerKey, vm, wx, wy, opts)
+	opts = opts or {}
+	if not vm or not vm.visible or not vm.sprite or not vm.spriteFile then return end
+	local sheetKey = vm.spriteSheet or vm.spriteFile
+	local f = vm.file or Anm.GetFile(vm.spriteFile)
+	if not f or not sheetKey then return end
+	local sp = vm.sprite
+	local texW, texH = f.width or SPRITE_SHEET, f.height or SPRITE_SHEET
+	if sp.w > texW or sp.h > texH then return end
+	local sx = vm.scaleX * (opts.scaleX or 1)
+	local sy = vm.scaleY * (opts.scaleY or 1)
+	local aw, ah = abs(sp.w * sx), abs(sp.h * sy)
+	if aw <= 0.01 or ah <= 0.01 then return end
+	local px = wx + (opts.offsetX or 0)
+	local py = wy + (opts.offsetY or 0)
+	local left, top
+	if vm.anchorLeft then left = px + min(0, sp.w * sx) else left = px - aw / 2 end
+	if vm.anchorTop then top = py + min(0, sp.h * sy) else top = py - ah / 2 end
+	local u0, v0, u1, v1 = spriteRegion(f, sp)
+	if sx < 0 then u0, u1 = u1, u0 end
+	if sy < 0 then v0, v1 = v1, v0 end
+	local r, g, b = vm.r / 255, vm.g / 255, vm.b / 255
+	local a = (vm.a / 255) * (opts.alpha or 1)
+	if opts.flash then
+		r, g, b = 1, 1, 1
+		if a < 0.85 then a = 0.85 end
+	end
+	if a <= 0.001 then return end
+	local rot = vm.rotationZ
+	if opts.rot ~= nil then rot = opts.rot end
+	local add = opts.add or vm.blendAdd
+	drawRect(layerKey, sheetKey, left, top, aw, ah, u0, v0, u1, v1, r, g, b, a, -rot, add)
+end
+
+local function finishDraws()
+	for key, n in pairs(drawCounts) do
+		local pool = pools[key]
+		if pool then poolFinish(pool, n) end
+	end
+	for key, pool in pairs(pools) do
+		if not drawCounts[key] then poolFinish(pool, 0) end
+	end
+	drawCounts = {}
+end
+
+------------------------------------------------------------------------ dialogue / spellcard VM
+local function stageFaceSprite(spriteArg)
+	spriteArg = floor(tonumber(spriteArg) or 0)
+	if spriteArg < 2 then return "face_stage_a", spriteArg end
+	return "face_stage_b", spriteArg - 2
+end
+
+local function lookupSpellcardEntry(name, id)
+	local list = stageData and stageData.spellcardNames
+	if not list then return nil end
+	local len = name and #name or 0
+	for i = 1, #list do
+		local e = list[i]
+		local bytes = e.bytes
+		if bytes and #bytes == len then
+			local same = true
+			for b = 1, len do
+				if string.byte(name, b) ~= bytes[b] then same = false; break end
+			end
+			if same then return e end
+		end
+	end
+	for i = 1, #list do
+		if list[i].id == id then return list[i] end
+	end
+	return list[1]
+end
+
+local function startSpellcardVisuals(v)
+	local entry = sim and sim.spellcards and sim.spellcards[#sim.spellcards]
+	local sprite = entry and entry.sprite or 0
+	local name = entry and entry.name or ""
+	local id = entry and entry.id or 0
+	local sc = lookupSpellcardEntry(name, id)
+	local dlg = stageData and stageData.dialogue
+	v.spellNameCell = sc and dlg and dlg.textCells and dlg.textCells[sc.cell] or nil
+	v.spellNameVM = Anm.NewVM("text", 7)
+	v.spellEnded = false
+	local fileKey, localId = stageFaceSprite(sprite)
+	v.spellPortraitVM = Anm.NewVM("face_chara_a", 3)
+	Anm.SetStaticSprite(v.spellPortraitVM, fileKey, localId)
+end
+
+local function setDialoguePortraitScript(d, idx, scriptArg)
+	if idx < 0 or idx > 1 then return end
+	local sid = (idx == 0) and scriptArg or (2 + scriptArg)
+	d.portraits[idx + 1] = Anm.NewVM("face_chara_a", sid)
+end
+
+local function setDialoguePortraitSprite(d, idx, spriteArg)
+	if idx < 0 or idx > 1 then return end
+	local fileKey, localId
+	if idx == 0 then
+		if spriteArg < 2 then fileKey, localId = "face_chara_a", spriteArg
+		elseif spriteArg < 4 then fileKey, localId = "face_chara_b", spriteArg - 2
+		else fileKey, localId = "face_chara_c", spriteArg - 4 end
+	else
+		if spriteArg < 2 then fileKey, localId = "face_stage_a", spriteArg
+		else fileKey, localId = "face_stage_b", spriteArg - 2 end
+	end
+	local vm = d.portraits[idx + 1]
+	if not vm then
+		vm = Anm.NewVM("face_chara_a", idx == 0 and 0 or 2)
+		d.portraits[idx + 1] = vm
+	end
+	Anm.SetStaticSprite(vm, fileKey, localId)
+end
+
+local function startDialogueState(v, scriptId)
+	local d = {
+		active = true, script = scriptId, sim = sim, timer = 0, pause = 0,
+		ignoreWait = 0, skippable = true, cursor = 1,
+		lines = {}, portraits = {}, instrs = nil, fallback = true,
+	}
+	local dlg = stageData and stageData.dialogue
+	if scriptId ~= nil and dlg and dlg.scripts and dlg.scripts[scriptId] then
+		d.instrs = dlg.scripts[scriptId]
+		d.fallback = false
+	end
+	v.dialogue = d
+	return d
+end
+
+local function syncDialogueState(v)
+	if not sim then return end
+	local d = v.dialogue
+	if sim.msgActive then
+		if not d or not d.active or d.script ~= sim.msgScript or d.sim ~= sim then
+			d = startDialogueState(v, sim.msgScript)
+		end
+	elseif d and d.active then
+		d.active = false
+	end
+end
+
+local function stepDialogueState(v)
+	local d = v.dialogue
+	if not d or not d.active then return end
+	for i = 1, 2 do
+		local ln = d.lines[i]
+		if ln then
+			ln.age = (ln.age or 0) + 1
+			ln.alpha = min(255, floor(ln.age * 255 / 12))
+		end
+		local vm = d.portraits[i]
+		if vm and not vm.finished then Anm.Step(vm) end
+	end
+	local instrs = d.instrs
+	if not instrs then return end
+	local guard = 0
+	while d.cursor <= #instrs do
+		guard = guard + 1
+		if guard > 2000 then break end
+		local ins = instrs[d.cursor]
+		if d.timer < (ins.t or 0) then break end
+		local op = ins.o
+		local a = ins.a or {}
+		if op == 0 then -- MSGDELETE
+			d.active = false
+			d.finished = true
+			if sim.msgActive then
+				sim.msgActive = false
+				sim.msgAdvances = (sim.msgAdvances or 0) + 1
+			end
+			return
+		elseif op == 1 then -- PORTRAITANMSCRIPT
+			setDialoguePortraitScript(d, floor(a[1] or 0), floor(a[2] or 0))
+			d.cursor = d.cursor + 1
+		elseif op == 2 then -- PORTRAITANMSPRITE
+			setDialoguePortraitSprite(d, floor(a[1] or 0), floor(a[2] or 0))
+			d.cursor = d.cursor + 1
+		elseif op == 3 or op == 8 then -- TEXTDIALOGUE / TEXTINTRO
+			local lineIdx = floor(a[2] or 0)
+			if lineIdx < 0 or lineIdx > 1 then lineIdx = 0 end
+			-- Two msg instructions at the same frame both carry textLine 0 in
+			-- msg1.dat (e.g. script 0 at t=60). The original sprite overwrite
+			-- would lose the first line; show the second line on row 1.
+			if op == 3 and lineIdx == 0 and d.lastLineT == ins.t and d.lastLineIdx == 0
+				and not d.lines[2] then
+				lineIdx = 1
+			end
+			if op == 3 and lineIdx == 0 then d.lines[2] = nil end
+			d.lines[lineIdx + 1] = { cell = ins.cell, text = ins.text, age = 0, alpha = 0, color = a[1] }
+			d.lastLineT, d.lastLineIdx = ins.t, lineIdx
+			d.cursor = d.cursor + 1
+		elseif op == 4 then -- WAIT
+			local wait = floor(a[1] or 0)
+			if d.pause < wait then
+				d.pause = d.pause + 1
+				return
+			end
+			d.pause = 0
+			d.cursor = d.cursor + 1
+		elseif op == 5 then -- ANMINTERRUPT
+			local idx = floor(a[1] or 0)
+			local id = floor(a[2] or 0)
+			if idx < 2 then
+				local vm = d.portraits[idx + 1]
+				if vm then Anm.Interrupt(vm, id) end
+			end
+			d.cursor = d.cursor + 1
+		elseif op == 6 then -- ECLRESUME
+			d.ignoreWait = d.ignoreWait + 1
+			d.cursor = d.cursor + 1
+		elseif op == 7 then -- MUSIC (stage BGM is driven by sim.bossPresent)
+			d.cursor = d.cursor + 1
+		elseif op == 9 or op == 11 or op == 12 then -- STAGERESULTS / STAGEEND / MUSICFADEOUT
+			d.cursor = d.cursor + 1
+		elseif op == 10 then -- MSGHALT
+			return
+		elseif op == 13 then -- WAITSKIPPABLE
+			d.skippable = (floor(a[1] or 0) ~= 0)
+			d.cursor = d.cursor + 1
+		else
+			d.cursor = d.cursor + 1
+		end
+	end
+	d.timer = d.timer + 1
+end
+
+local function drawDialogueState(v)
+	local d = v.dialogue
+	local show = sim and sim.msgActive and d and d.active and not d.finished
+	if not show then
+		if dialogueBox then dialogueBox:Hide() end
+		if dialogueText then dialogueText:Hide() end
+		return
+	end
+	-- Box height slides in over the first 60 ticks (source DrawDialogue).
+	local h = 48
+	if d.instrs and d.timer < 60 then h = max(1, floor(d.timer * 48 / 60)) end
+	if dialogueBox then
+		dialogueBox:SetSize(288, h)
+		dialogueBox:Show()
+	end
+	if d.fallback then
+		if dialogueText then
+			dialogueText:Show()
+			setText(dialogueText, "DIALOGUE  -  press Z or Enter to continue")
+		end
+		return
+	end
+	if dialogueText then dialogueText:Hide() end
+	-- Portraits (face ANM scripts/positions are in 640x480 view coordinates).
+	for i = 1, 2 do
+		local vm = d.portraits[i]
+		if vm and vm.visible then
+			drawVM("ui", vm, vm.posX - PF_X, vm.posY - PF_Y, nil)
+		end
+	end
+	-- Two dialogue lines at the text.anm script positions (view 96,388/412).
+	local dlg = stageData and stageData.dialogue
+	local cells = dlg and dlg.textCells
+	local sheets = stageSheets()
+	for i = 1, 2 do
+		local ln = d.lines[i]
+		local cell = ln and ln.cell and cells and cells[ln.cell]
+		if cell then
+			local a = (ln.alpha or 0) / 255
+			if a > 0.004 then
+				local textSheet, sheetKey = textSheetForCell(sheets, cell)
+				local texW = textSheet and textSheet.width or SPRITE_SHEET
+				local texH = textSheet and textSheet.height or SPRITE_SHEET
+				local x = 96 - PF_X
+				local y = (i == 1 and 388 or 412) - PF_Y
+				drawRect("ui", sheetKey, x, y, cell.w, cell.h,
+					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
+					1, 1, 1, a)
+			end
+		end
+	end
+end
+
+local function modPositive(v, m)
+	v = v % m
+	if v < 0 then v = v + m end
+	return v
+end
+
+-- Repeats the full sheet texture over a playfield-clipped rectangle (used by
+-- the spellcard background which tiles the 256x256 eff01 cloud texture over
+-- the 384x448 playfield and scrolls it vertically).
+local function drawTiled(layerKey, sheetKey, rectX, rectY, rectW, rectH, scrollX, scrollY,
+		r, g, b, a, add)
+	local f = Anm.GetFile(sheetKey)
+	if not f then return end
+	local texW, texH = f.width or SPRITE_SHEET, f.height or SPRITE_SHEET
+	local sx = modPositive(scrollX, texW)
+	local sy = modPositive(scrollY, texH)
+	local n0 = floor((rectX + sx) / texW)
+	local n1 = floor((rectX + rectW + sx) / texW) + 1
+	local m0 = floor((rectY + sy) / texH)
+	local m1 = floor((rectY + rectH + sy) / texH) + 1
+	for ny = m0, m1 do
+		local ty = ny * texH - sy
+		local y0, y1 = max(ty, rectY), min(ty + texH, rectY + rectH)
+		if y1 > y0 then
+			local v0 = (y0 - ty) / texH
+			local v1 = (y1 - ty) / texH
+			for nx = n0, n1 do
+				local tx = nx * texW - sx
+				local x0, x1 = max(tx, rectX), min(tx + texW, rectX + rectW)
+				if x1 > x0 then
+					local u0 = (x0 - tx) / texW
+					local u1 = (x1 - tx) / texW
+					drawClippedRect(layerKey, sheetKey, x0, y0, x1 - x0, y1 - y0,
+						u0, v0, u1, v1, r, g, b, a, 0, add,
+						rectX, rectY, rectW, rectH)
+				end
+			end
+		end
+	end
+end
+
+local function formatScore(n)
+	n = math.floor(tonumber(n) or 0)
+	local sign = n < 0 and "-" or ""
+	local s = tostring(math.abs(n))
+	local out = ""
+	while #s > 3 do
+		out = "," .. s:sub(-3) .. out
+		s = s:sub(1, -4)
+	end
+	return sign .. s .. out
+end
+
+------------------------------------------------------------------------ UI construction
+local function buildUI()
+	if frame then return true end
+	data = ensureData()
+	if not data then return false end
+	local d = data
+
+	frame = CreateFrame("Frame", "FlightpathTouhouPlayFrame", UIParent)
+	frame:SetFrameStrata("DIALOG")
+	frame:SetToplevel(true)
+	frame:SetClampedToScreen(true)
+	frame:SetSize(FRAME_W, FRAME_H)
+	frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+	frame:EnableMouse(true)
+
+	local bg = frame:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(frame)
+	bg:SetColorTexture(0.052, 0.055, 0.074, 0.975)
+	local header = frame:CreateTexture(nil, "BORDER")
+	header:SetColorTexture(0.085, 0.075, 0.095, 0.99)
+	header:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+	header:SetHeight(34)
+	local accent = frame:CreateTexture(nil, "BORDER")
+	accent:SetColorTexture(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 1)
+	accent:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	accent:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+	accent:SetHeight(3)
+	local sid, shortName = stageInfo()
+	headerTitle = label(frame, "GameFontNormalLarge", "TOPLEFT", 12, -10,
+		"STAGE " .. sid .. "  -  " .. string.upper(shortName), COLORS.text)
+	headerBadge = label(frame, "GameFontNormal", "TOPRIGHT", -12, -11, "PLAYABLE PREVIEW  -  v" .. T.VERSION, COLORS.dim)
+
+	view = CreateFrame("Frame", nil, frame)
+	view:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -34)
+	view:SetSize(VIEW_W, VIEW_H)
+	view:SetFrameLevel(frame:GetFrameLevel() + 2)
+	local viewBg = view:CreateTexture(nil, "BACKGROUND")
+	viewBg:SetAllPoints(view)
+	viewBg:SetColorTexture(0.015, 0.016, 0.025, 1)
+
+	local base = view:GetFrameLevel()
+	local function layer(level)
+		local f = CreateFrame("Frame", nil, view)
+		f:SetAllPoints(view)
+		f:SetFrameLevel(base + level)
+		return f
+	end
+	bgLayer = layer(1)
+	entityLayer = layer(2)
+	fxLayer = layer(3)
+	bulletLayer = layer(4)
+	maskLayer = layer(5)
+	uiLayer = layer(6)
+	overlay = CreateFrame("Frame", nil, view)
+	overlay:SetAllPoints(view)
+	overlay:SetFrameLevel(base + 12)
+	layers.bg, layers.entity, layers.bullet = bgLayer, entityLayer, bulletLayer
+	layers.fx, layers.mask, layers.ui = fxLayer, maskLayer, uiLayer
+
+	-- Playfield background: dark view fill on BACKGROUND plus a fallback tile
+	-- when the pack has no decoded ANM/STD data.
+	bgFill = bgLayer:CreateTexture(nil, "BACKGROUND")
+	bgFill:SetColorTexture(0.015, 0.016, 0.025, 1)
+	bgFill:SetSize(VIEW_W, VIEW_H)
+	bgFill:SetPoint("TOPLEFT", bgLayer, "TOPLEFT", 0, 0)
+	bgFill._fog = -1
+	bombDark = fxLayer:CreateTexture(nil, "BACKGROUND")
+	bombDark:SetColorTexture(0, 0, 0, 1)
+	bombDark:SetPoint("TOPLEFT", fxLayer, "TOPLEFT", PF_X, -PF_Y)
+	bombDark:SetSize(PF_W, PF_H)
+	bombDark:Hide()
+	local stageBg = bgLayer:CreateTexture(nil, "ARTWORK")
+	stageBg:SetTexture(T.ADDON_PATH .. "tex\\backdrop.tga")
+	stageBg:SetTexCoord(0, 1, 0, 1)
+	stageBg:SetSize(PF_W, PF_H)
+	stageBg:SetPoint("TOPLEFT", bgLayer, "TOPLEFT", PF_X, -PF_Y)
+	stageBg:SetVertexColor(0.72, 0.78, 0.98, 1)
+	if stageData and stageData.anmFiles then stageBg:Hide() else stageBg:Show() end
+
+	-- Mask around the playfield so sprites crossing the edge do not bleed onto
+	-- the header or HUD panel (WoW frames do not clip child textures).
+	local function maskTex(x, y, w, h)
+		local t = maskLayer:CreateTexture(nil, "BACKGROUND")
+		t:SetColorTexture(0.015, 0.016, 0.025, 1)
+		t:SetPoint("TOPLEFT", maskLayer, "TOPLEFT", x, -y)
+		t:SetSize(w, h)
+		return t
+	end
+	maskTex(0, 0, VIEW_W, PF_Y)
+	maskTex(0, PF_Y + PF_H, VIEW_W, VIEW_H - PF_Y - PF_H)
+	maskTex(0, PF_Y, PF_X, PF_H)
+	maskTex(PF_X + PF_W, PF_Y, VIEW_W - PF_X - PF_W, PF_H)
+
+	-- HUD text on the right-hand panel.
+	hud.title = label(uiLayer, "GameFontNormalLarge", "TOPLEFT", HUD_X, -24, "STAGE " .. sid, COLORS.gold)
+	hud.sub = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -50, "Normal  -  ReimuA", COLORS.dim)
+	hud.scoreCaption = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -86, "SCORE", COLORS.dim)
+	hud.score = label(uiLayer, "GameFontHighlightLarge", "TOPLEFT", HUD_X, -102, "0", COLORS.text)
+	hud.lives = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -142, "Lives 3   Bombs 3", COLORS.text)
+	hud.power = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -164, "Power 0 / 128", COLORS.text)
+	hud.graze = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -186, "Graze 0   Items 0", COLORS.text)
+	hud.boss = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -224, "", COLORS.gold)
+	hud.spell = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -246, "", COLORS.text)
+	hud.hint1 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -330, "Arrows / WASD  move", COLORS.dim)
+	hud.hint2 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -348, "Z  shoot    X  bomb", COLORS.dim)
+	hud.hint3 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -366, "Shift  focus", COLORS.dim)
+	hud.hint4 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -384, "Esc / P  pause", COLORS.dim)
+
+	-- Boss health bar across the top of the playfield.
+	bossTrack = uiLayer:CreateTexture(nil, "ARTWORK")
+	bossTrack:SetColorTexture(0.06, 0.06, 0.09, 0.85)
+	bossTrack:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", PF_X + 36, -(PF_Y + 8))
+	bossTrack:SetSize(PF_W - 72, 6)
+	bossTrack:Hide()
+	bossFill = uiLayer:CreateTexture(nil, "OVERLAY")
+	bossFill:SetColorTexture(0.95, 0.35, 0.40, 1)
+	bossFill:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", PF_X + 36, -(PF_Y + 8))
+	bossFill:SetSize(1, 6)
+	bossFill:Hide()
+
+	-- Red hitbox dot above the playfield art.
+	hitboxDot = uiLayer:CreateTexture(nil, "OVERLAY")
+	hitboxDot:SetColorTexture(1.0, 0.25, 0.28, 0.95)
+	hitboxDot:SetSize(4, 4)
+	hitboxDot:Hide()
+
+	-- Dialogue box in the source 640x480 coordinates: x=80..368, y=384..432
+	-- (GuiImpl::DrawDialogue; the height animates in over the first 60 ticks).
+	-- Must stay on a lower sublevel than ARTWORK: pooled text/portraits are
+	-- ARTWORK textures, and an OVERLAY box would darken the text on top of it.
+	dialogueBox = uiLayer:CreateTexture(nil, "BACKGROUND")
+	dialogueBox:SetColorTexture(0.02, 0.02, 0.04, 0.80)
+	dialogueBox:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", 80, -384)
+	dialogueBox:SetSize(288, 48)
+	dialogueBox:Hide()
+	dialogueText = uiLayer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	dialogueText:SetPoint("CENTER", dialogueBox, "CENTER", 0, 0)
+	dialogueText:SetText("DIALOGUE  -  press Z or Enter to continue")
+	dialogueText:SetTextColor(1.0, 0.92, 0.70)
+	dialogueText:Hide()
+
+	-- Enemy spellcard declaration name bar (behind the pooled ARTWORK name text).
+	spellNameBar = uiLayer:CreateTexture(nil, "BACKGROUND")
+	spellNameBar:SetColorTexture(0.04, 0.07, 0.22, 0.78)
+	spellNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", 0, 0)
+	spellNameBar:SetSize(1, 16)
+	spellNameBar:Hide()
+
+	-- Card overlay (menu, pause, game over, stage clear).
+	local obg = overlay:CreateTexture(nil, "BACKGROUND")
+	obg:SetAllPoints(overlay)
+	obg:SetColorTexture(0.015, 0.018, 0.030, 0.86)
+	overlayTitle = label(overlay, "GameFontNormalLarge", "CENTER", 0, 118, "", COLORS.gold)
+	overlayDesc = label(overlay, "GameFontNormal", "CENTER", 0, 34, "", COLORS.text, 520)
+	overlayDesc:SetJustifyH("CENTER")
+	cardResume = makeButton(overlay, "Start Stage " .. sid, 230, 32, "primary", function()
+		if phase == "menu" or phase == "paused" then
+			Play.Resume()
+		else
+			Play.Restart()
+		end
+	end)
+	cardResume:SetPoint("CENTER", overlay, "CENTER", 0, -24)
+	cardRestart = makeButton(overlay, "Restart Stage " .. sid, 230, 30, "secondary", function()
+		Play.Restart()
+	end)
+	cardRestart:SetPoint("CENTER", overlay, "CENTER", 0, -64)
+	cardClose = makeButton(overlay, "Close", 230, 28, "secondary", function()
+		Play.Close()
+	end)
+	cardClose:SetPoint("CENTER", overlay, "CENTER", 0, -102)
+	-- Stage selector row (mouse): cycle through the imported stages.
+	stageSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -143, "", COLORS.dim)
+	stagePrevBtn = makeButton(overlay, "< Prev", 74, 26, "secondary", function() cycleStage(-1) end)
+	stagePrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -143)
+	stageNextBtn = makeButton(overlay, "Next >", 74, 26, "secondary", function() cycleStage(1) end)
+	stageNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -143)
+	overlay:Hide()
+
+	-- Footer.
+	statusText = label(frame, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
+	pauseBtn = makeButton(frame, "Pause", 92, 28, "primary", function()
+		if phase == "playing" then
+			Play.Pause("paused")
+		elseif phase == "paused" then
+			Play.Resume()
+		end
+	end)
+	pauseBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -540)
+	restartBtn = makeButton(frame, "Restart", 86, 28, "secondary", function()
+		if phase ~= "menu" then Play.Restart() end
+	end)
+	restartBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 107, -540)
+	closeBtn = makeButton(frame, "Close", 78, 28, "secondary", function()
+		Play.Close()
+	end)
+	closeBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 200, -540)
+
+	-- Texture pools are created lazily per layer/sheet by getPool().
+	pools = {}
+
+	frame:SetScript("OnUpdate", function(_, elapsed) Play.OnUpdate(elapsed) end)
+	frame:SetScript("OnKeyDown", function(_, key) Play.OnKeyDown(key) end)
+	frame:SetScript("OnKeyUp", function(_, key) Play.OnKeyUp(key) end)
+	frame:SetScript("OnHide", function()
+		Play.StopCapture()
+		stopMusicNow()
+		if phase ~= "hidden" then phase = "hidden" end
+	end)
+	return true
+end
+
+local function refreshStageLabels()
+	if not frame then return end
+	local sid, shortName = stageInfo()
+	if headerTitle then setText(headerTitle, "STAGE " .. sid .. "  -  " .. string.upper(shortName)) end
+	if hud.title then setText(hud.title, "STAGE " .. sid) end
+	refreshStageChoice()
+end
+
+------------------------------------------------------------------------ capture / phases
+function Play.StopCapture()
+	if frame then frame:EnableKeyboard(false) end
+	capturing = false
+	held = {}
+end
+
+function Play.StartCapture()
+	if not frame or not frame.SetPropagateKeyboardInput then return false end
+	local ok = pcall(function() frame:SetPropagateKeyboardInput(false) end)
+	if not ok then return false end
+	held = {}
+	frame:EnableKeyboard(true)
+	capturing = true
+	return true
+end
+
+local function summaryText()
+	if not sim then return "" end
+	local pl = sim.player
+	return string.format("Score %s   -   Lives %d   Bombs %d   -   Graze %d", formatScore(sim.score), pl.lives, pl.bombs, sim.graze or 0)
+end
+
+------------------------------------------------------------------------ music
+-- WoW's Music channel (PlayMusic) is the only looping, gapless playback path
+-- available to addons. It cannot resume mid-track, so pausing stops the music
+-- and resuming restarts the current stage/boss theme.
+local function stopMusicNow()
+	if currentMusic then
+		currentMusic = nil
+		if type(StopMusic) == "function" then pcall(StopMusic) end
+	end
+end
+
+local function desiredMusic()
+	local audio = stageAudio()
+	if phase ~= "playing" or not sim or not audio then return nil end
+	local track = sim.bossPresent and audio.boss or audio.stage
+	return track and track.path or nil
+end
+
+local function updateMusic()
+	local want = desiredMusic()
+	if want == currentMusic then return end
+	if currentMusic then stopMusicNow() end
+	if not want then return end
+	if type(PlayMusic) ~= "function" then return end
+	local ok, res = pcall(PlayMusic, want)
+	if ok and res ~= false then
+		currentMusic = want
+	elseif not musicWarned then
+		musicWarned = true
+		local sid = stageInfo()
+		T.Print("could not start Stage " .. sid .. " music; check the local data pack's snd files and your in-game Music volume.")
+	end
+end
+
+local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled)
+	local sid = stageInfo()
+	overlayTitle:SetText(title)
+	overlayDesc:SetText(desc)
+	cardResume:SetLabel(resumeLabel)
+	cardRestart:SetLabel("Restart Stage " .. sid)
+	cardResume:SetEnabled(resumeEnabled ~= false)
+	cardRestart:SetEnabled(true)
+	if showRestart then cardRestart:Show() else cardRestart:Hide() end
+	cardClose:Show()
+	refreshStageChoice()
+	overlay:Show()
+end
+
+local function refreshFooter()
+	if not pauseBtn then return end
+	local canPause = phase == "playing" or phase == "paused"
+	pauseBtn:SetEnabled(canPause)
+	pauseBtn:SetLabel(phase == "paused" and "Resume" or "Pause")
+	restartBtn:SetEnabled(sim ~= nil and phase ~= "menu")
+	closeBtn:SetEnabled(true)
+	local text
+	if phase == "playing" then
+		if sim and sim.msgActive then
+			text = "Dialogue  -  press Z or Enter to continue"
+		else
+			text = "Playing  -  Z shoot   X bomb   Shift focus   Esc pause"
+		end
+	elseif phase == "paused" then
+		text = "Paused  -  keyboard released"
+	elseif phase == "gameover" then
+		text = "Game over  -  " .. summaryText()
+	elseif phase == "clear" then
+		text = "Stage clear!  -  " .. summaryText()
+	elseif phase == "menu" then
+		local sid = stageInfo()
+		text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
+	elseif phase == "hidden" then
+		text = "Closed"
+	end
+	setText(statusText, text or "")
+	updateMusic()
+end
+
+local function hideDialogue()
+	if dialogueBox then dialogueBox:Hide(); dialogueText:Hide() end
+end
+
+function Play.Pause(reason)
+	if phase ~= "playing" then return end
+	phase = "paused"
+	Play.StopCapture()
+	accumulator = 0
+	local sid = stageInfo()
+	showCard("PAUSED",
+		"Stage " .. sid .. "  -  Normal  -  ReimuA\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
+		"Resume", true, true)
+	refreshFooter()
+end
+
+local function onGameOver()
+	phase = "gameover"
+	Play.StopCapture()
+	accumulator = 0
+	hideDialogue()
+	local sid = stageInfo()
+	showCard("GAME OVER",
+		string.format("Stage %d  -  Normal  -  ReimuA\n\n%s\n\nThe boss wins this time. Try again?", sid, summaryText()),
+		"Try Again", false, true)
+	refreshFooter()
+end
+
+local function onStageClear()
+	phase = "clear"
+	Play.StopCapture()
+	accumulator = 0
+	hideDialogue()
+	local sid, shortName = stageInfo()
+	showCard("STAGE " .. sid .. " CLEAR",
+		string.format("%s cleared on Normal!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
+			shortName, summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0),
+		"Play Again", false, true)
+	refreshFooter()
+end
+
+local function newSimulation()
+	local now = type(time) == "function" and (time() or 0) or 0
+	refreshStageData()
+	local sid = stageData.id or activeStageId
+	-- Source practice-start power quirk (GameManager::RegisterChain): stage 2
+	-- starts at 64 power, stage 3+ at 128 (stage 1 at 0).
+	local startPower = (sid == 2) and 64 or ((sid >= 3) and 128 or 0)
+	sim = Sim.New(stageData.ecl, {
+		difficulty = 1, seed = (now % 65536), autoAdvanceDialogue = false,
+		playerX = Combat.PLAYER_START_X, playerY = Combat.PLAYER_START_Y,
+		anmFiles = stageData.anmFiles,
+		playerPower = startPower,
+	})
+	combat = Combat.Attach(sim, { lives = 3, bombs = 3 })
+	sim.input = {}
+	visual = nil
+	lastRenderStats = {}
+	accumulator, clearTicks = 0, 0
+end
+
+function Play.Restart()
+	if not buildUI() then return end
+	refreshStageData()
+	refreshStageLabels()
+	newSimulation()
+	phase = "playing"
+	overlay:Hide()
+	hideDialogue()
+	if not Play.StartCapture() then
+		phase = "paused"
+		showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
+		refreshFooter()
+		return
+	end
+	refreshFooter()
+	Play.Render()
+end
+
+function Play.Resume()
+	if phase == "hidden" or phase == "menu" then
+		Play.Restart()
+		return
+	end
+	if phase == "paused" and sim then
+		phase = "playing"
+		overlay:Hide()
+		if not Play.StartCapture() then
+			phase = "paused"
+			showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
+		end
+		refreshFooter()
+	end
+end
+
+function Play.Open()
+	if not buildUI() then
+		T.Print("Data pack is not loaded. Build/install FlightpathTouhou_Data first.")
+		return false
+	end
+	refreshStageData()
+	refreshStageLabels()
+	if phase == "hidden" then
+		phase = "menu"
+		Play.StopCapture()
+		hideDialogue()
+		local sid, shortName = stageInfo()
+		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
+			"Normal difficulty  -  ReimuA\n\nPlaying Stage " .. sid .. " on the verified headless core.\n\nArrows/WASD move  -  Z shoot  -  X bomb  -  Shift focus  -  Esc pause\n\nPick another imported stage with the < Prev / Next > buttons below (or /fpttouhou stage N).",
+			"Start Stage " .. sid, false, true)
+		frame:Show()
+		refreshFooter()
+		Play.Render()
+	end
+	return true
+end
+
+-- Switch the active stage (persists until changed; pack must contain it).
+function Play.SetStage(id)
+	id = tonumber(id)
+	if not id then return false end
+	local d = ensureData()
+	if not d or not resolveStage(d, id) then return false end
+	if activeStageId == id and stageData then
+		refreshStageData()
+		refreshStageLabels()
+		return true
+	end
+	activeStageId = id
+	refreshStageData()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if type(db) == "table" and type(db.play) == "table" then db.play.stage = id end
+	if frame then
+		if phase ~= "hidden" then
+			Play.Close()
+			Play.Open()
+		else
+			refreshStageLabels()
+		end
+	end
+	return true
+end
+
+function Play.GetStage()
+	return activeStageId
+end
+
+function Play.ListStages()
+	local d = ensureData()
+	local out = {}
+	if d and type(d.stages) == "table" then
+		for id in pairs(d.stages) do out[#out + 1] = id end
+		table.sort(out)
+	end
+	return out
+end
+
+function Play.Close()
+	Play.StopCapture()
+	hideDialogue()
+	if overlay then overlay:Hide() end
+	if frame then frame:Hide() end
+	phase = "hidden"
+	sim, combat, visual = nil, nil, nil
+	held = {}
+	accumulator, clearTicks = 0, 0
+	stopMusicNow()
+end
+
+function Play.Toggle()
+	if Play.IsShown() then Play.Close() else Play.Open() end
+end
+
+------------------------------------------------------------------------ input
+function Play.OnKeyDown(key)
+	if not capturing or phase ~= "playing" then return end
+	if held[key] then return end
+	held[key] = true
+	if key == "ESCAPE" or key == "P" then
+		Play.Pause("paused")
+		return
+	end
+	if sim and sim.msgActive then
+		if key == "Z" or key == "ENTER" or key == "SPACE" then
+			sim.msgActive = false
+			sim.msgAdvances = (sim.msgAdvances or 0) + 1
+			held[key] = nil
+		end
+	end
+end
+
+function Play.OnKeyUp(key)
+	held[key] = nil
+end
+
+local function buildInput()
+	return {
+		left = held.LEFT or held.A or false,
+		right = held.RIGHT or held.D or false,
+		up = held.UP or held.W or false,
+		down = held.DOWN or held.S or false,
+		focus = held.LSHIFT or held.RSHIFT or false,
+		shoot = held.Z or false,
+		bomb = held.X or false,
+	}
+end
+
+------------------------------------------------------------------------ update loop
+function Play.OnUpdate(elapsed)
+	if phase ~= "playing" or not sim then return end
+	elapsed = tonumber(elapsed) or 0
+	if elapsed < 0 then elapsed = 0 end
+	-- A long gap means a loading screen, alt-tab or heavy hitch; pause instead
+	-- of letting the player get hit while the window was not being drawn/updated.
+	if elapsed > 0.5 then
+		Play.Pause("interrupted")
+		return
+	end
+	if sim.msgActive then
+		Play.Render()
+		refreshFooter()
+		return
+	end
+	accumulator = accumulator + elapsed
+	local steps = 0
+	while accumulator >= STEP and steps < 4 do
+		sim.input = buildInput()
+		local ok, err = pcall(sim.Step, sim)
+		if not ok then
+			phase = "paused"
+			Play.StopCapture()
+			T.Print("Stage 1 runtime error: " .. tostring(err))
+			showCard("PAUSED", "The stage hit a runtime error and was paused.\n\n" .. tostring(err), "Resume", true, true)
+			refreshFooter()
+			return
+		end
+		accumulator = accumulator - STEP
+		steps = steps + 1
+		if sim.player.gameOver then
+			onGameOver()
+			return
+		end
+		if combat and combat.StageClearReady and combat:StageClearReady() then
+			clearTicks = clearTicks + 1
+		else
+			clearTicks = 0
+		end
+		if clearTicks >= 30 then
+			onStageClear()
+			return
+		end
+		if sim.msgActive then
+			accumulator = 0
+			break
+		end
+	end
+	if steps >= 4 then accumulator = 0 end
+	Play.Render()
+	refreshFooter()
+end
+
+------------------------------------------------------------------------ presentation runtime (ANM/STD/effects/SFX)
+local function hasFlag(flags, bit)
+	if (tonumber(flags) or 0) < bit then return false end
+	return floor((tonumber(flags) or 0) / bit) % 2 == 1
+end
+
+local function visualRand(v)
+	v.rngState = (v.rngState * 1103515245 + 12345) % 2147483648
+	return floor(v.rngState / 65536) % 32768 / 32768
+end
+
+local function buildBulletTemplates()
+	local templates = {}
+	for i = 0, 9 do
+		local fileKey = (i == 9) and "bullet_fx" or "bullets"
+		local bulletScript = (i == 9) and 0 or i
+		local fast, normal, slow, donut
+		if i == 0 then
+			fast, normal, slow, donut = 14, 15, 16, 11
+		elseif i <= 5 then
+			fast, normal, slow, donut = 17, 18, 19, 12
+		elseif i <= 8 then
+			fast, normal, slow, donut = 20, 20, 20, 13
+		else
+			fast, normal, slow, donut = 2, 2, 2, 1
+		end
+		local vm = Anm.NewVM(fileKey, bulletScript)
+		local sp = vm.sprite
+		templates[i] = {
+			fileKey = fileKey,
+			bulletScript = bulletScript,
+			fast = fast, normal = normal, slow = slow, donut = donut,
+			baseSprite = vm.spriteId,
+			autoRotate = vm.autoRotate or 0,
+			bulletHeight = (sp and sp.h) or 16,
+		}
+	end
+	return templates
+end
+
+local function ensureVisual()
+	if not sim or not combat or not data or not stageData then return nil end
+	if visual and visual.sim == sim then return visual end
+	Anm.InitStage(stageData)
+	local v = {
+		sim = sim,
+		tick = 0,
+		bg = Bg.New(stageData.std, stageData.anmFiles),
+		bgQuads = {},
+		anmCursor = 1,
+		intCursor = 1,
+		particleCursor = 1,
+		soundCursor = 1,
+		sfxCursor = 1,
+		enemyVMs = {},
+		bulletVMs = {},
+		bombVMs = {},
+		fx = {},
+		orbits = {},
+		orbitCursor = 1,
+		templates = buildBulletTemplates(),
+		playerVM = Anm.NewVM("player", 0),
+		orbs = { Anm.NewVM("player", 128), Anm.NewVM("player", 129) },
+		playerDir = 0,
+		prevPlayerX = sim.player.x,
+		spellCount = 0,
+		spellVM = nil,
+		spellNameVM = nil,
+		spellNameCell = nil,
+		spellPortraitVM = nil,
+		spellEnded = false,
+		collisionCursor = 1,
+		collisions = {},
+		dialogue = nil,
+		laserSprites = {},
+		rngState = 0x9e3779b9,
+		sfxPlayed = 0,
+	}
+	visual = v
+	return v
+end
+
+local function applySpawnOffset(vm, tpl, color)
+	color = floor(tonumber(color) or 0)
+	local off
+	if tpl.bulletHeight <= 16 then
+		off = BULLET_OFF16[(color % 16) + 1]
+	elseif tpl.bulletHeight <= 32 then
+		if tpl.fileKey == "bullets" then
+			off = BULLET_OFF32[(color % 8) + 1]
+		else
+			off = 1
+		end
+	else
+		off = color
+	end
+	off = off or 0
+	if off ~= 0 and vm.spriteId then
+		local f = Anm.GetFile(vm.spriteFile)
+		local id = vm.spriteId + off
+		if f and f.sprites[id] then
+			vm.spriteId = id
+			vm.sprite = f.sprites[id]
+			vm.spriteSheet = f.sheet or vm.spriteFile
+		end
+	end
+end
+
+local function processSoundCue(v, id)
+	if id == nil or id < 0 or v._soundSeen[id] or v._soundCount >= 3 then return end
+	v._soundSeen[id] = true
+	v._soundCount = v._soundCount + 1
+	local audio = stageAudio()
+	local slot = audio and audio.sfx and audio.sfx[id]
+	if slot and slot.path and type(PlaySoundFile) == "function" then
+		local ok = pcall(PlaySoundFile, slot.path, "SFX")
+		if not ok then pcall(PlaySoundFile, slot.path) end
+		v.sfxPlayed = (v.sfxPlayed or 0) + 1
+	end
+end
+
+local function processSounds(v, t)
+	v._soundSeen = {}
+	v._soundCount = 0
+	while v.sfxCursor <= #sim.sfx and sim.sfx[v.sfxCursor].tick <= t do
+		processSoundCue(v, sim.sfx[v.sfxCursor].id)
+		v.sfxCursor = v.sfxCursor + 1
+	end
+	while v.soundCursor <= #sim.sounds and sim.sounds[v.soundCursor].tick <= t do
+		processSoundCue(v, sim.sounds[v.soundCursor].id)
+		v.soundCursor = v.soundCursor + 1
+	end
+end
+
+local function processAnmEvents(v, t)
+	while v.anmCursor <= #sim.anms and sim.anms[v.anmCursor].tick <= t do
+		local ev = sim.anms[v.anmCursor]
+		v.anmCursor = v.anmCursor + 1
+		local st = v.enemyVMs[ev.enemy]
+		if not st then
+			st = { slots = {} }
+			v.enemyVMs[ev.enemy] = st
+		end
+		local script = ev.script or 0
+		local fileKey = (script >= 100) and "enemies2" or "enemies"
+		if ev.slot == "main" or ev.slot == nil then
+			if st.main then
+				Anm.SetScript(st.main, fileKey, script)
+			else
+				st.main = Anm.NewVM(fileKey, script)
+			end
+		else
+			local key = ev.slot
+			if st.slots[key] then
+				Anm.SetScript(st.slots[key], fileKey, script)
+			else
+				st.slots[key] = Anm.NewVM(fileKey, script)
+			end
+		end
+	end
+	while v.intCursor <= #sim.anmInterrupts and sim.anmInterrupts[v.intCursor].tick <= t do
+		local ev = sim.anmInterrupts[v.intCursor]
+		v.intCursor = v.intCursor + 1
+		local st = v.enemyVMs[ev.enemy]
+		if st then
+			local vm = (ev.slot == "main" or ev.slot == nil) and st.main or st.slots[ev.slot]
+			if vm then Anm.Interrupt(vm, ev.interrupt) end
+		end
+	end
+end
+
+local function spawnParticleVisuals(v, t)
+	while v.particleCursor <= #sim.particles and sim.particles[v.particleCursor].tick <= t do
+		local ev = sim.particles[v.particleCursor]
+		v.particleCursor = v.particleCursor + 1
+		local kind = floor(ev.kind or 0)
+		local count = floor(ev.count or 1)
+		if count < 1 then count = 1 end
+		local script = PARTICLE_SCRIPTS[kind]
+		if script then
+			local fileKey = (kind == 16) and "effects" or "bullet_fx"
+			local packed = ev.color
+			if not packed or packed == 0 then packed = 0xffffffff end
+			for _ = 1, count do
+				local vm = Anm.NewVM(fileKey, script)
+				tintVM(vm, packed)
+				v.fx[#v.fx + 1] = {
+					kind = kind,
+					vm = vm,
+					timer = 0,
+					initialized = false,
+					pos1x = ev.x or 0,
+					pos1y = ev.y or 0,
+					vx = 0, vy = 0, ax = 0, ay = 0,
+					dirX = 0, dirY = 0,
+					baseX = ev.x or 0, baseY = ev.y or 0,
+				}
+			end
+		end
+	end
+end
+
+local function updateParticleVisuals(v)
+	local list = v.fx
+	local kept = {}
+	for i = 1, #list do
+		local e = list[i]
+		if not e.vm.finished then
+			local kind = e.kind
+			if kind == 3 or (kind >= 4 and kind <= 11) then
+				if e.timer == 0 and not e.initialized then
+					e.initialized = true
+					local mag = (kind == 3) and (4.0 / 33.0) or (1.0 / 12.0)
+					e.vx = (visualRand(v) * 256.0 - 128.0) * mag
+					e.vy = (visualRand(v) * 256.0 - 128.0) * mag
+					local div = (kind == 3) and 20.0 or 19.0
+					e.ax = -e.vx / div
+					e.ay = -e.vy / div
+				end
+				e.pos1x = e.pos1x + e.vx
+				e.pos1y = e.pos1y + e.vy
+				e.vx = e.vx + e.ax
+				e.vy = e.vy + e.ay
+			elseif kind == 17 or kind == 18 then
+				if e.timer == 0 and not e.initialized then
+					e.initialized = true
+					e.baseX = e.pos1x
+					e.baseY = e.pos1y
+					local angle = visualRand(v) * (2 * PI) - PI
+					e.dirX, e.dirY = cos(angle), sin(angle)
+				end
+				local angle
+				if kind == 17 then
+					angle = 256.0 - e.timer * 256.0 / 60.0
+				else
+					angle = 256.0 - e.timer * 256.0 / 240.0
+				end
+				e.pos1x = e.dirX * angle + e.baseX
+				e.pos1y = e.dirY * angle + e.baseY
+			end
+			Anm.Step(e.vm)
+			e.timer = e.timer + 1
+			if not e.vm.finished then kept[#kept + 1] = e end
+		end
+	end
+	v.fx = kept
+end
+
+local function spawnOrbitVisuals(v, t)
+	while v.orbitCursor <= #sim.orbitEffects and sim.orbitEffects[v.orbitCursor].tick <= t do
+		local ev = sim.orbitEffects[v.orbitCursor]
+		v.orbitCursor = v.orbitCursor + 1
+		local cid = floor(tonumber(ev.colorId) or 0)
+		local packed = EFFECT_COLORS[(cid % #EFFECT_COLORS) + 1] or 0xfff0f0f0
+		local vm = Anm.NewVM("bullet_fx", 18)
+		tintVM(vm, packed)
+		local a = floor(packed / 16777216) % 256
+		v.orbits[#v.orbits + 1] = {
+			enemy = ev.enemy,
+			pos2x = ev.direction.x or 0,
+			pos2y = ev.direction.y or 0,
+			pos2z = ev.direction.z or 0,
+			radius = ev.radius or 48,
+			curRadius = 0,
+			angleRelated = 0,
+			vm = vm,
+			colorA = a,
+			ex = ev.enemy.position.x,
+			ey = ev.enemy.position.y,
+			pos1x = ev.enemy.position.x,
+			pos1y = ev.enemy.position.y,
+			dying = false,
+			fade = 0,
+		}
+	end
+end
+
+local function updateOrbitVisuals(v)
+	local kept = {}
+	for i = 1, #v.orbits do
+		local o = v.orbits[i]
+		local enemy = o.enemy
+		local dead = enemy._dead or enemy._terminalDeath
+		if dead and not o.dying then o.dying = true; o.fade = 0 end
+		local vm = o.vm
+		if not o.dying and not dead then
+			o.ex, o.ey = enemy.position.x, enemy.position.y
+			if o.curRadius < o.radius then o.curRadius = o.curRadius + 0.3 end
+			o.angleRelated = o.angleRelated + PI / 100
+			if o.angleRelated > PI * 2 then o.angleRelated = o.angleRelated - PI * 2 end
+		end
+		-- EffectUpdateCallback4: quaternion orbit around the enemy position.
+		local px, py, pz = o.pos2x, o.pos2y, o.pos2z
+		local mag = math.sqrt(px * px + py * py + pz * pz)
+		if mag > 0 then px, py, pz = px / mag, py / mag, pz / mag end
+		local sinA, cosA = sin(o.angleRelated), cos(o.angleRelated)
+		local qx, qy, qz, qw = px * sinA, py * sinA, pz * sinA, cosA
+		local x2, y2, z2 = 2 * qx, 2 * qy, 2 * qz
+		local m00, m01, m02 = 1 - y2 * qy - z2 * qz, y2 * qx + z2 * qw, z2 * qx - y2 * qw
+		local m10, m11, m12 = y2 * qx - z2 * qw, 1 - x2 * qx - z2 * qz, z2 * qy + x2 * qw
+		local m20, m21, m22 = z2 * qx + y2 * qw, z2 * qy - x2 * qw, 1 - x2 * qx - y2 * qy
+		local ox, oy, oz = py, -px, 0
+		local omag = math.sqrt(ox * ox + oy * oy)
+		if omag > 0 then ox, oy, oz = ox / omag, oy / omag, 0 end
+		ox, oy, oz = ox * o.curRadius, oy * o.curRadius, oz * o.curRadius
+		local rx = m00 * ox + m10 * oy + m20 * oz
+		local ry = m01 * ox + m11 * oy + m21 * oz
+		local rz = m02 * ox + m12 * oy + m22 * oz
+		rz = rz * 6
+		o.pos1x = o.ex + rx
+		o.pos1y = o.ey + ry
+		if o.dying then
+			o.fade = o.fade + 1
+			if o.fade >= 16 then vm.finished = true end
+			local fa = 1 - o.fade / 16
+			if fa < 0 then fa = 0 end
+			vm.a = floor(o.colorA * fa + 0.5)
+			vm.scaleX = 2 - fa
+			vm.scaleY = 2 - fa
+		end
+		if not vm.finished then
+			Anm.Step(vm)
+			if not vm.finished then kept[#kept + 1] = o end
+		end
+	end
+	v.orbits = kept
+end
+
+local function stepVisualTick(v, t)
+	Bg.Step(v.bg)
+	processAnmEvents(v, t)
+	for _, st in pairs(v.enemyVMs) do
+		if st.main then Anm.Step(st.main) end
+		for _, vm in pairs(st.slots) do Anm.Step(vm) end
+	end
+	local pl = sim.player
+	local dx = pl.x - (v.prevPlayerX or pl.x)
+	local dir = dx > 0.0001 and 1 or (dx < -0.0001 and -1 or 0)
+	if dir ~= v.playerDir then
+		local script
+		if dir > 0 then script = 3
+		elseif dir < 0 then script = 1
+		elseif v.playerDir > 0 then script = 4
+		elseif v.playerDir < 0 then script = 2
+		else script = 0 end
+		Anm.SetScript(v.playerVM, "player", script)
+		v.playerDir = dir
+	end
+	v.prevPlayerX = pl.x
+	Anm.Step(v.playerVM)
+	Anm.Step(v.orbs[1])
+	Anm.Step(v.orbs[2])
+
+	-- ReimuA bomb projectile sprites (player00 scripts 133..136 per
+	-- projectile; state 2 interrupts to the explosion loop).
+	for i = 0, Combat.REIMU_A_PROJECTILES - 1 do
+		local p = combat.bomb and combat.bomb.projectiles[i]
+		local entry = v.bombVMs[i]
+		if p and p.state ~= 0 then
+			if not entry then
+				entry = { state = 0, vms = {} }
+				for b = 0, 3 do entry.vms[b + 1] = Anm.NewVM("player", 133 + b) end
+				v.bombVMs[i] = entry
+			end
+			if p.state == 2 and entry.state ~= 2 then
+				for b = 1, 4 do Anm.Interrupt(entry.vms[b], 1) end
+			end
+			entry.state = p.state
+			for b = 1, 4 do Anm.Step(entry.vms[b]) end
+		else
+			v.bombVMs[i] = nil
+		end
+	end
+
+	spawnOrbitVisuals(v, t)
+	updateOrbitVisuals(v)
+	spawnParticleVisuals(v, t)
+	updateParticleVisuals(v)
+
+	-- Enemy bullet spawn-effect / donut-fade VMs (one per active bullet while
+	-- it is not in the plain active state).
+	local pool = combat.enemyBullets
+	for i = 1, #pool do
+		local b = pool[i]
+		if b and b.active and b.state ~= 1 then
+			local entry = v.bulletVMs[b]
+			if not entry or entry.state ~= b.state then
+				local tpl = v.templates[b.sprite] or v.templates[0]
+				local scriptId
+				if b.state == 2 then scriptId = tpl.fast
+				elseif b.state == 3 then scriptId = tpl.normal
+				elseif b.state == 4 then scriptId = tpl.slow
+				else scriptId = tpl.donut end
+				local vm = Anm.NewVM(tpl.fileKey, scriptId)
+				applySpawnOffset(vm, tpl, b.color)
+				entry = { state = b.state, vm = vm }
+				v.bulletVMs[b] = entry
+			end
+			Anm.Step(entry.vm)
+		elseif b and v.bulletVMs[b] then
+			v.bulletVMs[b] = nil
+		end
+	end
+
+	-- Spellcard declaration background (eff01 cloud, UV scroll + 60-tick fade)
+	-- plus the source spellcard portrait and name banner (text.anm script 7,
+	-- face00a script 3 + stage face sprite; Gui::ShowSpellcard/EndEnemySpellcard).
+	if (sim.spellcardCount or 0) ~= v.spellCount then
+		v.spellCount = sim.spellcardCount or 0
+		if v.spellCount > 0 then
+			v.spellVM = Anm.NewVM("effects", 0)
+			startSpellcardVisuals(v)
+		end
+	end
+	if sim.spellcardActive and v.spellVM then
+		Anm.Step(v.spellVM)
+		if v.spellNameVM and not v.spellNameVM.finished then Anm.Step(v.spellNameVM) end
+		if v.spellPortraitVM and not v.spellPortraitVM.finished then Anm.Step(v.spellPortraitVM) end
+	else
+		if v.spellVM then v.spellVM = nil end
+		if v.spellNameVM and not v.spellEnded then
+			Anm.Interrupt(v.spellNameVM, 1)
+			v.spellEnded = true
+		end
+		if v.spellNameVM and not v.spellNameVM.finished then Anm.Step(v.spellNameVM) end
+		if v.spellPortraitVM and not v.spellPortraitVM.finished then Anm.Step(v.spellPortraitVM) end
+		if v.spellNameVM and v.spellNameVM.finished then v.spellNameVM = nil end
+		if v.spellPortraitVM and v.spellPortraitVM.finished then v.spellPortraitVM = nil end
+	end
+
+	-- Player bullet collision animations (player00 scripts 96/97).
+	if combat.collisionCues then
+		while v.collisionCursor <= #combat.collisionCues
+			and combat.collisionCues[v.collisionCursor].tick <= t do
+			local cue = combat.collisionCues[v.collisionCursor]
+			v.collisionCursor = v.collisionCursor + 1
+			v.collisions[#v.collisions + 1] = {
+				vm = Anm.NewVM("player", cue.script),
+				x = cue.x, y = cue.y, vx = cue.vx or 0, vy = cue.vy or 0,
+			}
+		end
+	end
+	local keptCollisions = {}
+	for i = 1, #v.collisions do
+		local c = v.collisions[i]
+		if not c.vm.finished then
+			Anm.Step(c.vm)
+			c.x = c.x + c.vx
+			c.y = c.y + c.vy
+			if not c.vm.finished then keptCollisions[#keptCollisions + 1] = c end
+		end
+	end
+	v.collisions = keptCollisions
+
+	processSounds(v, t)
+end
+
+local function advanceVisuals()
+	local v = ensureVisual()
+	if not v then return nil end
+	local target = sim.timelineTime or 0
+	local guard = 0
+	while v.tick < target and guard < 2000 do
+		stepVisualTick(v, v.tick)
+		v.tick = v.tick + 1
+		guard = guard + 1
+	end
+	if guard >= 2000 then v.tick = target end
+	return v
+end
+
+local function laserBaseSprite(v, spriteIdx)
+	spriteIdx = floor(tonumber(spriteIdx) or 0)
+	local got = v.laserSprites[spriteIdx]
+	if got == nil then
+		local script = 9 + spriteIdx
+		local vm = Anm.NewVM("bullets", script)
+		got = vm.spriteId or 146
+		v.laserSprites[spriteIdx] = got
+	end
+	return got
+end
+
+------------------------------------------------------------------------ rendering
+function Play.Render()
+	if not frame or not view then return end
+	if not sim or not combat then
+		-- Menu behind the overlay: blank scene.
+		hideTex(hitboxDot)
+		bossTrack:Hide(); bossFill:Hide()
+		bombDark:Hide()
+		if spellNameBar then spellNameBar:Hide() end
+		hideDialogue()
+		drawCounts = {}
+		finishDraws()
+		setText(hud.score, "0")
+		setText(hud.lives, "Lives 3   Bombs 3")
+		setText(hud.power, "Power 0 / 128")
+		setText(hud.graze, "Graze 0   Items 0")
+		setText(hud.boss, "")
+		setText(hud.spell, "")
+		return
+	end
+	local v = advanceVisuals()
+	if not v then return end
+	syncDialogueState(v)
+	stepDialogueState(v)
+	local pl = sim.player
+	local tick = sim.timelineTime
+	drawCounts = {}
+	local stats = {
+		items = 0, enemies = 0, player = false, playerBullets = 0, lasers = 0,
+		enemyBullets = 0, effects = 0, bgVisible = 0, bgDrawn = 0,
+		spellBackground = false, sfxPlayed = v.sfxPlayed or 0,
+		collisions = 0, spellName = false, spellPortrait = false,
+		dialogue = (sim.msgActive and v.dialogue and v.dialogue.active) and true or false,
+	}
+
+	-- Source clear colour is the stage sky/fog colour (dark indigo at start).
+	local fogPacked = v.bg.fogColor
+	if bgFill._fog ~= fogPacked then
+		bgFill._fog = fogPacked
+		bgFill:SetColorTexture(v.bg.fogR / 255, v.bg.fogG / 255, v.bg.fogB / 255, 1)
+	end
+
+	-- Stage 1 STD background (perspective-projected, axis-aligned quads).
+	local quads = Bg.CollectQuads(v.bg, v.bgQuads)
+	stats.bgVisible = #quads
+	table.sort(quads, function(a, b)
+		if a.z == b.z then return (a.zLevel or 0) < (b.zLevel or 0) end
+		return a.z < b.z
+	end)
+	for i = 1, #quads do
+		local q = quads[i]
+		if q.x < PF_W and q.x + q.w > 0 and q.y < PF_H and q.y + q.h > 0 then
+			drawClippedRect("bg", q.sheet, q.x, q.y, q.w, q.h,
+				q.u0, q.v0, q.u1, q.v1, q.r, q.g, q.b, q.a, 0, q.blendAdd,
+				0, 0, PF_W, PF_H)
+			stats.bgDrawn = stats.bgDrawn + 1
+		end
+	end
+
+	-- Spellcard declaration background (eff01 cloud tiled over the playfield).
+	if sim.spellcardActive and v.spellVM and v.spellVM.visible then
+		local vm = v.spellVM
+		local f = Anm.GetFile("effects")
+		local texW, texH = f and (f.width or SPRITE_SHEET) or SPRITE_SHEET, f and (f.height or SPRITE_SHEET) or SPRITE_SHEET
+		local alpha = vm.a / 255
+		if alpha > 0.001 then
+			drawTiled("bg", "fx_cloud", 0, 0, PF_W, PF_H,
+				vm.uvx * texW, vm.uvy * texH,
+				vm.r / 255, vm.g / 255, vm.b / 255, alpha, vm.blendAdd)
+			stats.spellBackground = true
+		end
+	end
+
+	-- Items (etama3 item sprites 0..6, off-screen indicators 7..13).
+	for i = 1, #combat.items do
+		local it = combat.items[i]
+		if it.active and it.type and it.type >= 0 then
+			local spriteId = it.type
+			local y = it.y
+			local alpha = 1
+			if y < -8 then
+				y = 8
+				spriteId = 7 + it.type
+				local ia = 255 - ((8 - it.y) * 255) / 128
+				if ia < 64 then ia = 64 end
+				alpha = ia / 255
+			end
+			if it.x > -32 and it.x < PF_W + 32 and y > -32 and y < PF_H + 32 then
+				drawSprite("bullet", "bullets", spriteId, it.x, y, { a = alpha })
+				stats.items = stats.items + 1
+			end
+		end
+	end
+
+	-- Enemies (ANM scripts driven by ECL ANM_SET_MAIN / slots).
+	for i = 1, #sim.enemies do
+		local e = sim.enemies[i]
+		if not e._dead then
+			local st = v.enemyVMs[e]
+			if st then
+				local x, y = e.position.x, e.position.y
+				if x > -96 and x < PF_W + 96 and y > -96 and y < PF_H + 96 then
+					local flash = (e.hitFlash or 0) > 0
+					local function drawSlot(vm)
+						if vm then
+							local o = { offsetX = vm.posOffsetX, offsetY = vm.posOffsetY, flash = flash, add = flash }
+							if e.flags.rotateAnm then o.rot = e.angle end
+							drawVM("entity", vm, x, y, o)
+						end
+					end
+					for s = 0, 3 do drawSlot(st.slots[s]) end
+					if st.main then drawSlot(st.main) end
+					for s = 4, 7 do drawSlot(st.slots[s]) end
+					stats.enemies = stats.enemies + 1
+				end
+			end
+		end
+	end
+
+	-- Player (ANM idle/move/stop scripts, spawn/death scale, invuln flash) and
+	-- focus option orbs.
+	if not pl.gameOver then
+		local opts
+		if pl.state == Combat.PLAYER_STATE_SPAWNING then
+			local f = clamp((pl.stateTimer or 0) / 30, 0, 1)
+			opts = { scaleX = f, scaleY = 2 * (1 - f) + 1, alpha = f, add = true }
+		elseif pl.state == Combat.PLAYER_STATE_DEAD then
+			local f = clamp((pl.stateTimer or 0) / 30, 0, 1)
+			opts = { scaleX = 1 - f, scaleY = 3 * f + 1, alpha = 1 - f, add = true }
+		elseif pl.state == Combat.PLAYER_STATE_INVULNERABLE then
+			local t = pl.stateTimer or 0
+			if t > 0 and (t % 8) < 2 then
+				opts = { flash = true, add = true }
+			end
+		end
+		drawVM("entity", v.playerVM, pl.x, pl.y, opts)
+		stats.player = true
+		if pl.optionState ~= Combat.OPTION_HIDDEN
+			and (pl.state == Combat.PLAYER_STATE_ALIVE or pl.state == Combat.PLAYER_STATE_INVULNERABLE) then
+			local o1, o2 = pl.optionPosition[1], pl.optionPosition[2]
+			drawVM("entity", v.orbs[1], o1.x, o1.y, nil)
+			drawVM("entity", v.orbs[2], o2.x, o2.y, nil)
+		end
+	end
+
+	-- Player shots (player00 script 64 talisman / script 65 orb amulet).
+	for i = 1, #combat.playerBullets do
+		local b = combat.playerBullets[i]
+		if b.active then
+			local main = (b.spawnIdx == 0)
+			local spriteId = main and 64 or 65
+			local age = (b.lifetime or b.age or 0) + 1
+			local rot = (main and 0.1 or -0.15) * age
+			drawSprite("entity", "player", spriteId, b.x, b.y, {
+				scale = 1.5, a = main and (128 / 255) or (96 / 255), rot = rot,
+			})
+			stats.playerBullets = stats.playerBullets + 1
+		end
+	end
+
+	-- Lasers (etama3 scripts 9.. + color sprite offset, additive beam + origin
+	-- big-ball glow from BulletManager::OnDraw).
+	for i = 1, #combat.lasers do
+		local l = combat.lasers[i]
+		if l and l.inUse then
+			local base = laserBaseSprite(v, l.sprite)
+			local color = floor(tonumber(l.color) or 0)
+			local spriteId = base + color
+			local f = Anm.GetFile("bullets")
+			if not f or not f.sprites[spriteId] then spriteId = base end
+			local sp = f and f.sprites[spriteId]
+			local length = (l.endOffset or 0) - (l.startOffset or 0)
+			if sp and length > 0 and l.width and l.width > 0 then
+				local visWidth = l.width
+				local flagsBit1 = hasFlag(l.flags, 1)
+				if l.state == 0 and not flagsBit1 then
+					local st = l.startTime or 0
+					local res = min(st, 30)
+					local local14
+					if st > 0 and (st - res) < (l.timer or 0) then
+						local14 = (l.timer or 0) * l.width / st
+					else
+						local14 = 1.2
+					end
+					visWidth = local14
+				elseif l.state == 2 and not flagsBit1 and (l.endTime or 0) > 0 then
+					visWidth = l.width - ((l.timer or 0) * l.width) / l.endTime
+				end
+				local ca, sa = cos(l.angle or 0), sin(l.angle or 0)
+				local midOff = ((l.startOffset or 0) + (l.endOffset or 0)) / 2
+				local alpha = 1
+				if flagsBit1 and ((l.state == 0 and (l.startTime or 0) > 0) or
+						(l.state == 2 and (l.startTime or 0) > 0)) then
+					alpha = clamp((l.timer or 0) / l.startTime, 0, 1)
+				end
+				if visWidth > 0 then
+					drawSprite("bullet", "bullets", spriteId,
+						l.pos.x + ca * midOff, l.pos.y + sa * midOff, {
+							scaleX = visWidth / sp.w, scaleY = length / sp.h,
+							rot = PI / 2 - (l.angle or 0),
+							add = true, a = alpha,
+						})
+					stats.lasers = stats.lasers + 1
+				end
+				if (l.startOffset or 0) < 16 or (l.speed or 0) == 0 then
+					local off = BULLET_OFF16[(color % 16) + 1] or 0
+					local orbSprite = 140 + off
+					local sc = ((l.width or 0) / 10) * ((16 - (l.startOffset or 0)) / 16)
+					if sc < 0 then sc = (l.width or 0) / 10 end
+					if sc > 0 then
+						drawSprite("bullet", "bullets", orbSprite,
+							l.pos.x + ca * (l.startOffset or 0),
+							l.pos.y + sa * (l.startOffset or 0), {
+								scale = sc, add = true, a = 1,
+							})
+					end
+				end
+			end
+		end
+	end
+
+	-- Enemy bullets (template scripts/sprites, spawn-effect states 2..4 and
+	-- donut fade state 5 driven by per-bullet ANM VMs).
+	local pool = combat.enemyBullets
+	for i = 1, #pool do
+		local b = pool[i]
+		if b and b.active then
+			if b.x > -64 and b.x < PF_W + 64 and b.y > -64 and b.y < PF_H + 64 then
+				if b.state == 1 then
+					local tpl = v.templates[b.sprite] or v.templates[0]
+					local color = floor(tonumber(b.color) or 0)
+					local f = Anm.GetFile(tpl.fileKey)
+					local spriteId
+					if b.sprite == 7 then
+						if (b.age or 0) < 5 and color > 0 and f.sprites[tpl.baseSprite + color] then
+							spriteId = tpl.baseSprite + color
+						else
+							spriteId = tpl.baseSprite + floor(((b.age or 0) % 20) / 5)
+						end
+					else
+						spriteId = tpl.baseSprite + color
+						if not f.sprites[spriteId] then spriteId = tpl.baseSprite end
+					end
+					local rot = 0
+					if tpl.autoRotate ~= 0 then rot = PI / 2 - (b.angle or 0) end
+					drawSprite("bullet", tpl.fileKey, spriteId, b.x, b.y, { rot = rot })
+				else
+					local entry = v.bulletVMs[b]
+					if entry and entry.vm and not entry.vm.finished then
+						drawVM("bullet", entry.vm, b.x, b.y)
+					end
+				end
+				stats.enemyBullets = stats.enemyBullets + 1
+			end
+		end
+	end
+
+	-- ReimuA bomb viewport darkening + projectile sprites.
+	if combat.bomb and combat.bomb.active then
+		local t = combat.bomb.timer or 0
+		local dur = combat.bomb.duration or 300
+		local dark
+		if t < 60 then
+			dark = floor((t * 176) / 60)
+		elseif t >= dur - 60 then
+			dark = floor(((dur - t) * 176) / 60)
+			if dark < 0 then dark = 0 end
+		else
+			dark = 176
+		end
+		if dark > 0 then
+			bombDark:SetAlpha(dark / 255)
+			bombDark:Show()
+		else
+			bombDark:Hide()
+		end
+		for i = 0, Combat.REIMU_A_PROJECTILES - 1 do
+			local p = combat.bomb.projectiles[i]
+			local entry = v.bombVMs[i]
+			if p and p.state ~= 0 and entry then
+				for b = 1, 4 do
+					local vm = entry.vms[b]
+					if vm and not vm.finished then
+						drawVM("fx", vm, p.x + vm.posOffsetX, p.y + vm.posOffsetY)
+					end
+				end
+			end
+		end
+	else
+		bombDark:Hide()
+	end
+
+	-- Spellcard orbit effects (ECL SPELLCARDEFFECT / Enemy::UpdateEffects).
+	for i = 1, #v.orbits do
+		local o = v.orbits[i]
+		if not o.vm.finished then
+			drawVM("fx", o.vm, o.pos1x, o.pos1y)
+			stats.effects = stats.effects + 1
+		end
+	end
+	-- Particles / effects (etama4 scripts + EffectManager callbacks).
+	for i = 1, #v.fx do
+		local e = v.fx[i]
+		if not e.vm.finished then
+			drawVM("fx", e.vm, e.pos1x, e.pos1y)
+			stats.effects = stats.effects + 1
+		end
+	end
+
+	-- Player bullet collision animations (player00 script 96/97, source
+	-- Player::DrawBulletExplosions; additive 30/20-tick fade).
+	if v.collisions then
+		for i = 1, #v.collisions do
+			local c = v.collisions[i]
+			if not c.vm.finished then
+				drawVM("fx", c.vm, c.x, c.y, nil)
+				stats.collisions = stats.collisions + 1
+			end
+		end
+	end
+
+	-- Enemy spellcard portrait + declaration name banner.
+	local spellNameDrawn = false
+	if v.spellNameVM and v.spellNameVM.visible and v.spellNameCell then
+		local vm = v.spellNameVM
+		local cell = v.spellNameCell
+		local a = vm.a / 255
+		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
+			local sheets = stageSheets()
+			local sheet, sheetKey = textSheetForCell(sheets, cell)
+			local texW = sheet and sheet.width or SPRITE_SHEET
+			local texH = sheet and sheet.height or SPRITE_SHEET
+			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
+			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
+			if w > 0 and h > 0 then
+				drawRect("ui", sheetKey, cx - w / 2, cy - h / 2, w, h,
+					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
+					1, 1, 1, a)
+				spellNameDrawn = true
+				stats.spellName = true
+				if spellNameBar then
+					spellNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", vm.posX, -vm.posY)
+					spellNameBar:SetSize(max(1, w + 24), max(8, h + 2))
+					spellNameBar:SetAlpha(min(0.85, a * 0.85))
+					spellNameBar:Show()
+				end
+			end
+		end
+	end
+	if not spellNameDrawn and spellNameBar then spellNameBar:Hide() end
+	if v.spellPortraitVM and v.spellPortraitVM.visible then
+		drawVM("ui", v.spellPortraitVM, v.spellPortraitVM.posX - PF_X,
+			v.spellPortraitVM.posY - PF_Y, nil)
+		stats.spellPortrait = true
+	end
+
+	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
+	drawDialogueState(v)
+
+	finishDraws()
+	lastRenderStats = stats
+
+	-- Hitbox dot.
+	hitboxDot:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", PF_X + pl.x - 2, -(PF_Y + pl.y - 2))
+	hitboxDot:Show()
+
+	-- Boss health bar and labels.
+	local boss
+	for _, b in pairs(sim.bosses) do
+		if not b._dead then boss = b; break end
+	end
+	if boss and (boss.maxLife or 0) > 0 then
+		local frac = clamp((boss.life or 0) / boss.maxLife, 0, 1)
+		bossTrack:Show()
+		bossFill:Show()
+		bossFill:SetWidth(math.max(1, (PF_W - 72) * frac))
+		setText(hud.boss, string.format("BOSS  %d%%", math.floor(frac * 100 + 0.5)))
+	else
+		bossTrack:Hide(); bossFill:Hide()
+		setText(hud.boss, "")
+	end
+	local spell = ""
+	if sim.spellcardActive then
+		spell = string.format("SPELL CARD  %ds", sim.spellcardSecondsRemaining or 0)
+	elseif sim.msgActive then spell = "DIALOGUE"
+	elseif sim.timelineIndex > #sim.timeline and #sim.enemies > 0 then spell = "FINAL BOSS"
+	end
+	setText(hud.spell, spell)
+
+	-- HUD values (only update changed strings).
+	setText(hud.score, formatScore(sim.score))
+	setText(hud.lives, string.format("Lives %d   Bombs %d", pl.lives, pl.bombs))
+	setText(hud.power, string.format("Power %d / 128", sim.power or 0))
+	setText(hud.graze, string.format("Graze %d   Items %d", sim.graze or 0, sim.itemsCollected or 0))
+end
+
+------------------------------------------------------------------------ inspection (tests)
+function Play.IsShown()
+	return frame ~= nil and frame:IsShown()
+end
+
+function Play._GetFrame() return frame end
+function Play._GetPhase() return phase end
+function Play._GetSim() return sim end
+function Play._GetCombat() return combat end
+function Play._GetButtons()
+	return {
+		resume = cardResume, restart = cardRestart, close = cardClose,
+		stagePrev = stagePrevBtn, stageNext = stageNextBtn,
+		pause = pauseBtn, restartFooter = restartBtn, closeFooter = closeBtn,
+	}
+end
+function Play._GetStageLabel() return stageSelectLabel and stageSelectLabel:GetText() or "" end
+function Play._GetTextBackdrops() return { dialogueBox = dialogueBox, spellNameBar = spellNameBar } end
+function Play._IsCapturing() return capturing end
+function Play._GetHeld() return held end
+function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end
+function Play._GetStatusText() return statusText and statusText:GetText() or "" end
+function Play._GetHud() return hud end
+function Play._GetDialogueShown() return dialogueBox ~= nil and dialogueBox:IsShown() end
+function Play._GetVisual() return visual end
+function Play._GetStageId() return activeStageId end
+function Play._GetStage() return stageData end
+function Play._GetRenderStats() return lastRenderStats end
+
+return Play

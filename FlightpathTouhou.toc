@@ -1,0 +1,22 @@
+## Interface: 16001
+## Title: Flightpath Touhou
+## Notes: Touhou 6 on a taxi flight. v0.19.0: data pack 0.8.0 with Stages 1-5 playable (/fpttouhou stage 1..5, /fptplay); paginated text atlas (text.tga + text2.tga); Stage 5 EX instructions + oracle parity + mock play window; periodic subrank timer, f32 item interpolation, f32 angle constants; Stage 4 EX/f32/slot fidelity; in-window stage selector, readable outlined text, per-stage BGM/ANM/STD/SFX, dialogue/spellcard rendering, shot collisions, ReimuA/bomb/death, taxi flights and boss BGM.
+## Author: Flightpath Touhou contributors
+## Version: 0.19.0
+## SavedVariables: FlightpathTouhouDB
+## IconTexture: Interface\AddOns\FlightpathTouhou\tex\icon
+## X-License: GPL-2.0-or-later
+## X-Category: Miscellaneous
+## X-Compatible-With: forever
+
+src\core.lua
+src\bench.lua
+src\stage1.lua
+src\anm.lua
+src\stage1_bg.lua
+src\ecl.lua
+src\stage1_sim.lua
+src\stage1_combat.lua
+src\stage1_play.lua
+src\flight.lua
+src\main.lua
