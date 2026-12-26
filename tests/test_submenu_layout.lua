@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play = env.T, env.T.Play
-H.eq(T.VERSION, "0.60.0", "addon version")
+H.eq(T.VERSION, "0.61.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local MAIN_KEYS = {
@@ -126,7 +126,7 @@ assertMainHidden("settings")
 H.check(not Play.IsReplaysOpen() and not Play.IsMusicRoomOpen() and not Play.IsEndingOpen(),
 	"opening settings closes other submenus")
 checkPanel("settings", panels.settings,
-	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.showFps, sb.resetKeys, sb.back },
+	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.openOnLogin, sb.showFps, sb.resetKeys, sb.back },
 	{
 		function() return centeredRect(sb.keyPrev("up"), 20) end,
 		function() return centeredRect(sb.keyNext("pause"), 20) end,

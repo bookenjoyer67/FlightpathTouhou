@@ -2805,6 +2805,7 @@ SU.SETTING_TOGGLES = {
 	{ key = "sfx", label = "SFX" },
 	{ key = "autoOpen", label = "Auto-open" },
 	{ key = "autoClose", label = "Auto-close" },
+	{ key = "openOnLogin", label = "Open on login" },
 	{ key = "showFps", label = "FPS counter", flag = true },
 }
 
@@ -2928,7 +2929,7 @@ function SU.buildSettingsWidgets(parent)
 	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
 	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 205, "SETTINGS", COLORS.gold)
 
-	local y = 162
+	local y = 168
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
@@ -2937,11 +2938,11 @@ function SU.buildSettingsWidgets(parent)
 		end)
 		btn:SetPoint("CENTER", settingsUI.panel, "CENTER", 0, y)
 		settingsUI.buttons[def.key] = btn
-		y = y - 28
+		y = y - 26
 	end
 
 	local keyOrder = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
-	y = y - 8
+	y = y - 6
 	for i = 1, #keyOrder do
 		local action = keyOrder[i]
 		local title = (T.Settings and T.Settings.KEY_TITLES and T.Settings.KEY_TITLES[action]) or action
@@ -2962,7 +2963,7 @@ function SU.buildSettingsWidgets(parent)
 		end)
 		nextBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, y)
 		settingsUI.keyRows[action] = { prev = prev, next = nextBtn, value = value, title = title }
-		y = y - 25
+		y = y - 24
 	end
 
 	settingsUI.resetBtn = makeButton(settingsUI.panel, "Reset Keys", 140, 26, "secondary", function()
@@ -7733,6 +7734,7 @@ function Play._GetSettingsButtons()
 		title = settingsUI.title,
 		music = settingsUI.buttons.music, sfx = settingsUI.buttons.sfx,
 		autoOpen = settingsUI.buttons.autoOpen, autoClose = settingsUI.buttons.autoClose,
+		openOnLogin = settingsUI.buttons.openOnLogin,
 		showFps = settingsUI.buttons.showFps,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
 		keyPrev = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].prev end,

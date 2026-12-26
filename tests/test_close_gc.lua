@@ -17,7 +17,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings, Save, Replay, Anm, Bg = T.Settings, T.Save, T.Replay, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.60.0", "addon version")
+H.eq(T.VERSION, "0.61.0", "addon version")
 H.check(Play ~= nil and Settings ~= nil and Replay ~= nil, "modules loaded")
 H.eq(Play.DEFAULT_GC_DELAY, 0, "default closed-window release is immediate (delay 0)")
 H.eq(Settings.DEFAULT_GC_DELAY, 0, "settings default GC delay 0")

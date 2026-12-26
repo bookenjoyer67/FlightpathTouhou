@@ -896,10 +896,23 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou fps [on|off|toggle]")
 		end
+	elseif cmd == "loginopen" or cmd == "openonlogin" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local sub = (arg or ""):lower()
+		if sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.ToggleOpenOnLogin() else value = T.Settings.SetOpenOnLogin(sub == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("loginopen: " .. (value and "on" or "off"))
+		elseif sub == "" or sub == "status" then
+			T.Print("loginopen: " .. (T.Settings.GetOpenOnLogin() and "on" or "off"))
+		else
+			T.Print("usage: /fpttouhou loginopen [on|off|toggle]")
+		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close, FPS counter and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1134,6 +1147,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou extra [unlock|lock|status] - Stage 7 (Extra) unlock state")
 		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
 		T.Print("/fpttouhou autoclose on|off - close on landing (off leaves the paused card open)")
+		T.Print("/fpttouhou loginopen [on|off|toggle] - open the play window automatically at game start/login (default on)")
 		T.Print("/fpttouhou music on|off - toggle stage/boss BGM (also in the Settings panel)")
 		T.Print("/fpttouhou musicroom [list|play N|stop] - open the music room or play one of the 14 stage/boss tracks (also /fpttouhou music room)")
 		T.Print("/fpttouhou ending [stage6|extra|list|next|prev|close] - list/open endings (unlocked by Stage 6 and Stage 7/Extra clears)")
@@ -1162,6 +1176,9 @@ end
 
 local function maybeAutoShow()
 	if shownOnce or not initialized then return end
+	if T.Settings and T.Settings.GetOpenOnLogin and not T.Settings.GetOpenOnLogin() then
+		return
+	end
 	shownOnce = true
 	-- The default window is the play stage-select menu. The Stage 1 data/time
 	-- import-check window remains available through /fpttouhou.

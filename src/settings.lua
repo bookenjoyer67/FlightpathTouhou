@@ -36,7 +36,7 @@ Settings.KEY_TITLES = {
 	shoot = "Shoot", bomb = "Bomb", focus = "Focus", pause = "Pause",
 }
 
-local TOGGLE_NAMES = { "autoOpen", "autoClose", "music", "sfx" }
+local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
@@ -185,6 +185,9 @@ function Settings.SetPractice(value) return Settings.SetFlag("practice", value) 
 function Settings.GetShowFps() return Settings.GetFlag("showFps") end
 function Settings.SetShowFps(value) return Settings.SetFlag("showFps", value) end
 function Settings.ToggleShowFps() return Settings.SetShowFps(not Settings.GetShowFps()) end
+function Settings.GetOpenOnLogin() return Settings.GetBool("openOnLogin") end
+function Settings.SetOpenOnLogin(value) return Settings.SetBool("openOnLogin", value) end
+function Settings.ToggleOpenOnLogin() return Settings.ToggleBool("openOnLogin") end
 
 function Settings.GetGCDelay()
 	local db = rawget(_G, "FlightpathTouhouDB")
@@ -322,7 +325,7 @@ end
 function Settings.SummaryLines()
 	local keys = Settings.Keys()
 	local out = {}
-	for _, name in ipairs({ "music", "sfx", "autoOpen", "autoClose" }) do
+	for _, name in ipairs({ "music", "sfx", "autoOpen", "autoClose", "openOnLogin" }) do
 		out[#out + 1] = name .. ": " .. (Settings.GetBool(name) and "on" or "off")
 	end
 	for i = 1, #Settings.KEY_ACTIONS do
