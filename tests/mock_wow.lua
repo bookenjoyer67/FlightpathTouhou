@@ -179,6 +179,20 @@ function Frame:Click(button)
 	if fn then fn(self, button or "LeftButton") end
 end
 function Frame:IsMouseOver() return true end
+-- Minimal EditBox surface used by the replay rename field (real WoW frames
+-- also expose these; non-EditBox frames simply ignore them in the mock).
+function Frame:SetFont() end
+function Frame:SetAutoFocus(v) self.autoFocus = v and true or false end
+function Frame:SetMaxLetters(n) self.maxLetters = n end
+function Frame:SetText(t) self.text = tostring(t or "") end
+function Frame:GetText() return self.text or "" end
+function Frame:SetTextInsets() end
+function Frame:SetCursorPosition(pos) self.cursorPos = pos end
+function Frame:HighlightText() self.highlighted = true end
+function Frame:ClearFocus() self.focused = false end
+function Frame:SetFocus() self.focused = true end
+function Frame:SetMultiLine(v) self.multiLine = v and true or false end
+function Frame:SetDrawsBackground(v) self.drawsBackground = v and true or false end
 
 function CreateFrame(kind, name, parent)
 	creation = creation + 1

@@ -702,8 +702,44 @@ local function stage1Command(message)
 				T.Print("No replay #" .. tostring(idx or 1) .. ".")
 			else
 				T.Print("Replay " .. idx .. ": " .. T.Replay.Describe(rec))
+				local slotName = T.Replay.NormalizeName(rec.name)
+				T.Print("Slot name: " .. (slotName ~= "" and slotName or "(unnamed)") ..
+					"   Saved: " .. T.FormatTimestamp(rec.savedAt))
 				T.Print("Input runs: " .. #rec.runs .. "   Dialogue advances: " .. #rec.advances ..
-					"   Seed: " .. tostring(rec.seed) .. "   Saved: " .. T.FormatTimestamp(rec.savedAt))
+					"   Seed: " .. tostring(rec.seed))
+			end
+		elseif sub == "rename" or sub == "name" or sub == "label" or sub == "slot" then
+			local first, tail = rest:match("^%s*(%S+)%s*(.-)%s*$")
+			local idx, newName
+			local numeric = tonumber(first)
+			if numeric ~= nil then
+				idx = math.floor(numeric)
+				newName = tail or ""
+			else
+				idx = 1
+				newName = rest or ""
+			end
+			local rec = idx and idx >= 1 and T.Replay.Get(db, idx) or nil
+			if not rec then
+				T.Print("No replay #" .. tostring(idx or 1) .. ".")
+			else
+				local renamed = T.Replay.Rename(db, idx, newName)
+				if T.Play and T.Play.RefreshReplays then T.Play.RefreshReplays() end
+				local clean = renamed and T.Replay.NormalizeName(renamed.name) or ""
+				if clean == "" then
+					T.Print("Replay " .. idx .. " slot name cleared.")
+				else
+					T.Print("Replay " .. idx .. " renamed to [" .. clean .. "].")
+				end
+			end
+		elseif sub == "delete" or sub == "remove" or sub == "del" then
+			local idx = replayIndex(1)
+			local removed = idx and T.Replay.Remove(db, idx) or nil
+			if not removed then
+				T.Print("No replay #" .. tostring(idx or 1) .. ".")
+			else
+				if T.Play and T.Play.RefreshReplays then T.Play.RefreshReplays() end
+				T.Print("Replay " .. idx .. " deleted (" .. T.Replay.Describe(removed) .. ").")
 			end
 		elseif sub == "play" then
 			if not T.Play then T.Print("Play window module is not loaded.") return end
@@ -727,7 +763,7 @@ local function stage1Command(message)
 			if T.Play and T.Play.RefreshReplays then T.Play.RefreshReplays() end
 			T.Print("Saved replays cleared.")
 		else
-			T.Print("usage: /fpttouhou replay [list|play [N]|info [N]|stop|clear]  (also /fpttouhou replays for the panel)")
+			T.Print("usage: /fpttouhou replay [list|play [N]|info [N]|rename N [name]|delete N|stop|clear]  (also /fpttouhou replays for the panel)")
 		end
 	elseif cmd == "musicroom" then
 		if not T.Play or not T.Play.OpenMusicRoom then T.Print("Play window module is not loaded.") return end
@@ -938,7 +974,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou resume - resume the saved run from its saved point")
 		T.Print("/fpttouhou scores [shot] [difficulty|clear] - show high scores + practice bests, or clear them")
 		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
-		T.Print("/fpttouhou replay [list|play [N]|info [N]|stop|clear] - inspect or play recorded deterministic replays (also /fpttouhou replays for the panel)")
+		T.Print("/fpttouhou replay [list|play [N]|info [N]|rename N [name]|delete N|stop|clear] - inspect, name, delete or play recorded replays (also /fpttouhou replays for the panel)")
 		T.Print("/fpttouhou perf [reset] - print or reset deterministic render performance counters")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")

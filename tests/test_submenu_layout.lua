@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play = env.T, env.T.Play
-H.eq(T.VERSION, "0.39.0", "addon version")
+H.eq(T.VERSION, "0.40.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local MAIN_KEYS = {
@@ -142,10 +142,11 @@ H.check(Play.OpenReplays(), "open replays")
 local rb = Play._GetReplayButtons()
 assertMainHidden("replays")
 checkPanel("replays", panels.replays,
-	{ rb.prev, rb.next, rb.play, rb.clear, rb.back },
+	{ rb.prev, rb.next, rb.play, rb.clear, rb.delete, rb.rename, rb.back, rb.nameInput },
 	{
 		function() return centeredRect(rb.title, 22) end,
-		function() return centeredRect(rb.desc, 100) end,
+		function() return centeredRect(rb.nameLabel, 18) end,
+		function() return centeredRect(rb.desc, 110) end,
 		function() return centeredRect(rb.count, 18) end,
 	})
 Play.CloseReplays()

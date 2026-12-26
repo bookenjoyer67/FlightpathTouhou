@@ -23,6 +23,7 @@ Replay.MAX_TICKS = 2000000
 Replay.MAX_RUNS = 250000
 Replay.MAX_ADVANCES = 20000
 Replay.MAX_SCORE = 1e12
+Replay.MAX_NAME = 24
 
 local INPUT_ORDER = { "left", "right", "up", "down", "focus", "shoot", "bomb" }
 local INPUT_BITS = { left = 1, right = 2, up = 4, down = 8, focus = 16, shoot = 32, bomb = 64 }
@@ -80,6 +81,21 @@ local function now()
 	return 0
 end
 
+-- User-facing replay slot names are plain optional metadata: strip control
+-- characters, collapse whitespace, trim and cap at MAX_NAME characters. An
+-- empty name means "unnamed" (the record stays playable and Describe falls
+-- back to the original auto summary).
+function Replay.NormalizeName(raw)
+	if type(raw) ~= "string" then return "" end
+	local s = raw:gsub("[%c]", " ")
+	s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+	if #s > Replay.MAX_NAME then
+		s = s:sub(1, Replay.MAX_NAME)
+		s = s:gsub("%s+$", "")
+	end
+	return s
+end
+
 function Replay.EncodeInput(input)
 	if type(input) ~= "table" then return 0 end
 	local mask = 0
@@ -125,6 +141,7 @@ function Replay.NewRecorder(meta)
 		shot = floor(tonumber(meta.shot) or 0),
 		seed = floor(tonumber(meta.seed) or 0) % 65536,
 		practice = meta.practice == true,
+		name = Replay.NormalizeName(meta.name),
 		restore = recRestore,
 		runs = {},
 		advances = {},
@@ -258,6 +275,9 @@ function Replay.Validate(raw, stageExists)
 	if not isFinite(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end
 	local reason = raw.reason
 	if type(reason) ~= "string" or not VALID_REASONS[reason] then reason = "unknown" end
+	-- Optional slot name metadata: missing/corrupt names degrade to "" so old
+	-- records keep playing instead of being dropped.
+	local name = Replay.NormalizeName(raw.name)
 
 	local out = {
 		version = Replay.VERSION,
@@ -267,6 +287,7 @@ function Replay.Validate(raw, stageExists)
 		shot = shot,
 		seed = seed,
 		practice = practice,
+		name = name,
 		ticks = ticks,
 		runs = runs,
 		advances = advances,
@@ -290,6 +311,7 @@ function Replay.Finish(rec, ticks, meta)
 		shot = rec.shot,
 		seed = rec.seed,
 		practice = rec.practice == true,
+		name = meta.name ~= nil and meta.name or rec.name,
 		ticks = floor(tonumber(ticks) or 0),
 		runs = rec.runs,
 		advances = rec.advances,
@@ -413,6 +435,28 @@ function Replay.GetLatest(db)
 	return records[#records]
 end
 
+-- Rename a recorded slot by newest-first index (1 = newest, same index used
+-- by the panel and commands). Returns the updated record or nil on bad index.
+function Replay.Rename(db, index, name)
+	local state = Replay.Ensure(db)
+	local records = state.records
+	index = floor(tonumber(index) or 0)
+	if index < 1 or index > #records then return nil end
+	local rec = records[#records - index + 1]
+	rec.name = Replay.NormalizeName(name)
+	return rec
+end
+
+-- Delete one recorded slot by newest-first index. Returns the removed record
+-- or nil on bad index. Other slots keep their relative order/names.
+function Replay.Remove(db, index)
+	local state = Replay.Ensure(db)
+	local records = state.records
+	index = floor(tonumber(index) or 0)
+	if index < 1 or index > #records then return nil end
+	return table.remove(records, #records - index + 1)
+end
+
 function Replay.Clear(db)
 	db = db or rawget(_G, "FlightpathTouhouDB")
 	if type(db) ~= "table" then db = dataDB() end
@@ -444,11 +488,14 @@ end
 function Replay.Describe(rec)
 	if type(rec) ~= "table" then return "No replay." end
 	local reason = REASON_LABELS[rec.reason] or "Unknown"
-	return string.format("Stage %d - %s - %s - seed %d - %d ticks - %s - score %s%s",
+	local text = string.format("Stage %d - %s - %s - seed %d - %d ticks - %s - score %s%s",
 		floor(tonumber(rec.stage) or 1), Replay.StageName(rec), Replay.ShotName(rec),
 		floor(tonumber(rec.seed) or 0), floor(tonumber(rec.ticks) or 0),
 		reason, Replay.FormatScore(rec.score or 0),
 		rec.practice and " (Practice)" or "")
+	local name = Replay.NormalizeName(rec.name)
+	if name ~= "" then return "[" .. name .. "] " .. text end
+	return text
 end
 
 return Replay

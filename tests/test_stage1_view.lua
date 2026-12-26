@@ -12,7 +12,7 @@ probe:close()
 local env = H.boot({ dataPack = true })
 local M, T, UI, S1, Bench, Play = env.M, env.T, env.UI, env.T.Stage1, env.Bench, env.T.Play
 
-H.eq(T.VERSION, "0.39.0", "addon version")
+H.eq(T.VERSION, "0.40.0", "addon version")
 H.check(S1 ~= nil, "stage1 module loaded")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "level-select menu auto-shows when the data pack is present")
 H.check(not S1.IsShown(), "Stage 1 import check is not auto-shown at login")

@@ -1611,7 +1611,7 @@ end
 -- toggle) restores the main card in its previous state.
 SU.SUBMENU_LAYOUT = {
 	settings = { w = 520, h = 460 },
-	replays = { w = 620, h = 456 },
+	replays = { w = 620, h = 478 },
 	music = { w = 620, h = 456 },
 	ending = { w = 620, h = 468 },
 }
@@ -1872,7 +1872,8 @@ function SU.buildSettingsWidgets(parent)
 	settingsUI.panel:Hide()
 end
 
--- Replay panel: browse recent recorded runs and start deterministic playback.
+-- Replay panel: browse recent recorded runs, rename/delete slots and start
+-- deterministic playback.
 function SU.refreshReplayPanel()
 	if not replayUI.panel then return end
 	if T.Replay and T.Replay.Ensure then T.Replay.Ensure(rawget(_G, "FlightpathTouhouDB")) end
@@ -1886,29 +1887,77 @@ function SU.refreshReplayPanel()
 	end
 	local rec = count > 0 and T.Replay.Get(db, replayUI.index) or nil
 	setText(replayUI.title, "REPLAYS")
+	local slotName = rec and T.Replay.NormalizeName(rec.name) or ""
 	if rec then
-		setText(replayUI.desc, "Replay " .. replayUI.index .. " of " .. count .. "\n" .. T.Replay.Describe(rec) ..
-			"\n\nInput runs: " .. #rec.runs .. "   Dialogue advances: " .. #rec.advances ..
-			"\nSeed " .. tostring(rec.seed) .. "   Saved " .. T.FormatTimestamp(rec.savedAt))
+		setText(replayUI.desc, "Replay " .. replayUI.index .. " of " .. count ..
+			"  -  " .. (slotName ~= "" and slotName or "(unnamed)") .. "\n" ..
+			T.Replay.Describe(rec) ..
+			"\nInput runs: " .. #rec.runs .. "   Dialogue advances: " .. #rec.advances ..
+			"\nSeed " .. tostring(rec.seed) .. "   Saved " .. T.FormatTimestamp(rec.savedAt) ..
+			"\nRename above or /fpttouhou replay rename N <name>")
 		setText(replayUI.countLabel, "Replay " .. replayUI.index .. " of " .. count)
 	else
 		setText(replayUI.desc, "No replays recorded yet.\nFinish or close a stage run to record one.")
 		setText(replayUI.countLabel, "0 replays")
 	end
-	if replayUI.buttons.play then replayUI.buttons.play:SetEnabled(count > 0) end
-	if replayUI.buttons.clear then replayUI.buttons.clear:SetEnabled(count > 0) end
-	if replayUI.buttons.prev then replayUI.buttons.prev:SetEnabled(count > 1) end
-	if replayUI.buttons.next then replayUI.buttons.next:SetEnabled(count > 1) end
+	if replayUI.nameInput and replayUI.nameInput.SetText then
+		replayUI.nameInput:SetText(rec and slotName or "")
+	end
+	local b = replayUI.buttons
+	if b.play then b.play:SetEnabled(count > 0) end
+	if b.clear then b.clear:SetEnabled(count > 0) end
+	if b.delete then b.delete:SetEnabled(count > 0) end
+	if b.rename then b.rename:SetEnabled(count > 0) end
+	if b.prev then b.prev:SetEnabled(count > 1) end
+	if b.next then b.next:SetEnabled(count > 1) end
 end
 
 function SU.buildReplayWidgets(parent)
+	local function renameReplaySlot()
+		if not (T.Replay and replayUI.nameInput) then return end
+		local db = rawget(_G, "FlightpathTouhouDB")
+		local rec = T.Replay.Get(db, replayUI.index)
+		if not rec then return end
+		local text = replayUI.nameInput.GetText and replayUI.nameInput:GetText() or ""
+		local renamed = T.Replay.Rename(db, replayUI.index, text)
+		SU.refreshReplayPanel()
+		if renamed then
+			local clean = T.Replay.NormalizeName(renamed.name)
+			if clean == "" then
+				T.Print("Replay " .. replayUI.index .. " slot name cleared.")
+			else
+				T.Print("Replay " .. replayUI.index .. " renamed to [" .. clean .. "].")
+			end
+		end
+	end
+	local function deleteReplaySlot()
+		if not T.Replay then return end
+		local db = rawget(_G, "FlightpathTouhouDB")
+		local idx = replayUI.index
+		local removed = T.Replay.Remove(db, idx)
+		if not removed then return end
+		if replayUI.index > 1 then replayUI.index = replayUI.index - 1 end
+		SU.refreshReplayPanel()
+		T.Print("Replay " .. idx .. " deleted.")
+	end
 	replayUI.panel = CreateFrame("Frame", nil, parent)
 	local bg = replayUI.panel:CreateTexture(nil, "BACKGROUND")
 	SU.configureSubmenuPanel(replayUI.panel, bg, SU.SUBMENU_LAYOUT.replays.w, SU.SUBMENU_LAYOUT.replays.h, parent)
-	replayUI.title = label(replayUI.panel, "GameFontNormalLarge", "CENTER", 0, 190, "REPLAYS", COLORS.gold)
-	replayUI.desc = label(replayUI.panel, "GameFontNormal", "CENTER", 0, 70, "", COLORS.text, 540)
+	replayUI.title = label(replayUI.panel, "GameFontNormalLarge", "CENTER", 0, 212, "REPLAYS", COLORS.gold)
+	replayUI.nameLabel = label(replayUI.panel, "GameFontNormal", "CENTER", -210, 168, "Slot name", COLORS.dim, 70)
+	local input = CreateFrame("EditBox", nil, replayUI.panel)
+	input:SetSize(200, 26)
+	input:SetPoint("CENTER", replayUI.panel, "CENTER", -35, 168)
+	if input.SetAutoFocus then input:SetAutoFocus(false) end
+	if input.SetMaxLetters and T.Replay then input:SetMaxLetters(T.Replay.MAX_NAME or 24) end
+	if input.SetFont then pcall(input.SetFont, input, "GameFontNormal") end
+	if input.SetTextInsets then pcall(input.SetTextInsets, input, 6, 4, 6, 4) end
+	if input.EnableMouse then input:EnableMouse(true) end
+	if input.SetText then input:SetText("") end
+	replayUI.nameInput = input
+	replayUI.desc = label(replayUI.panel, "GameFontNormal", "CENTER", 0, 86, "", COLORS.text, 540)
 	replayUI.desc:SetJustifyH("CENTER")
-	replayUI.countLabel = label(replayUI.panel, "GameFontNormal", "CENTER", 0, -90, "0 replays", COLORS.gold)
+	replayUI.countLabel = label(replayUI.panel, "GameFontNormal", "CENTER", 0, -82, "0 replays", COLORS.gold)
 
 	local prev = makeButton(replayUI.panel, "<", 40, 24, "secondary", function()
 		local count = T.Replay and #T.Replay.List(rawget(_G, "FlightpathTouhouDB")) or 0
@@ -1916,14 +1965,21 @@ function SU.buildReplayWidgets(parent)
 		replayUI.index = ((replayUI.index - 2) % count) + 1
 		SU.refreshReplayPanel()
 	end)
-	prev:SetPoint("CENTER", replayUI.panel, "CENTER", -150, -90)
+	prev:SetPoint("CENTER", replayUI.panel, "CENTER", -150, -82)
 	local nextBtn = makeButton(replayUI.panel, ">", 40, 24, "secondary", function()
 		local count = T.Replay and #T.Replay.List(rawget(_G, "FlightpathTouhouDB")) or 0
 		if count <= 0 then return end
 		replayUI.index = (replayUI.index % count) + 1
 		SU.refreshReplayPanel()
 	end)
-	nextBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 150, -90)
+	nextBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 150, -82)
+
+	local renameBtn = makeButton(replayUI.panel, "Rename", 100, 26, "secondary", renameReplaySlot)
+	renameBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 125, 168)
+	if input.SetScript then
+		input:SetScript("OnEnterPressed", function() renameReplaySlot() end)
+		input:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+	end
 
 	local playBtn = makeButton(replayUI.panel, "Play Replay", 170, 30, "primary", function()
 		local db = rawget(_G, "FlightpathTouhouDB")
@@ -1933,19 +1989,24 @@ function SU.buildReplayWidgets(parent)
 			T.Print("Could not start replay.")
 		end
 	end)
-	playBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -132)
+	playBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -120)
 	local clearBtn = makeButton(replayUI.panel, "Clear All", 130, 24, "secondary", function()
 		T.Replay.Clear(rawget(_G, "FlightpathTouhouDB"))
 		replayUI.index = 0
 		SU.refreshReplayPanel()
 		SU.refreshFooterSafe()
 	end)
-	clearBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -170)
+	clearBtn:SetPoint("CENTER", replayUI.panel, "CENTER", -110, -164)
+	local deleteBtn = makeButton(replayUI.panel, "Delete Slot", 130, 24, "secondary", deleteReplaySlot)
+	deleteBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 110, -164)
 	local backBtn = makeButton(replayUI.panel, "Back", 130, 26, "primary", function()
 		Play.CloseReplays()
 	end)
-	backBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -204)
-	replayUI.buttons = { play = playBtn, clear = clearBtn, prev = prev, next = nextBtn, back = backBtn }
+	backBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -208)
+	replayUI.buttons = {
+		play = playBtn, clear = clearBtn, delete = deleteBtn, rename = renameBtn,
+		prev = prev, next = nextBtn, back = backBtn,
+	}
 	replayUI.panel:Hide()
 end
 
@@ -5104,10 +5165,14 @@ function Play._GetReplayButtons()
 		footer = replayUI.footerBtn,
 		panel = replayUI.panel,
 		title = replayUI.title,
+		nameLabel = replayUI.nameLabel,
+		nameInput = replayUI.nameInput,
 		desc = replayUI.desc,
 		count = replayUI.countLabel,
 		play = replayUI.buttons.play,
 		clear = replayUI.buttons.clear,
+		delete = replayUI.buttons.delete,
+		rename = replayUI.buttons.rename,
 		prev = replayUI.buttons.prev,
 		next = replayUI.buttons.next,
 		back = replayUI.buttons.back,
