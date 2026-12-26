@@ -867,20 +867,8 @@ function Bg.CollectQuads(bg, out)
 	local coarsened, dropped, refined, culled, instCulled = 0, 0, 0, 0, 0
 	local positionCull = Bg.QUAD_CULL ~= false
 	local instanceCull = Bg.INSTANCE_CULL ~= false
-	local cam = buildCamera(bg)
-	-- Localized camera basis for the hot projection/cell loops: inlining the
-	-- toCam/projWorld math avoids ~1500 Lua function calls and repeated
-	-- global table lookups per dense background frame (0.46.0).
-	local camAx, camAy, camAz = cam.ax, cam.ay, cam.az
-	local camYx, camYy, camYz = cam.yx, cam.yy, cam.yz
-	local camFx, camFy, camFz = cam.fwdx, cam.fwdy, cam.fwdz
-	local camEz = cam.ez
-	local flatYaw = cam.flatYaw
 	local fogNear = tonumber(bg.fogNear) or 200
 	local fogFar = tonumber(bg.fogFar) or 500
-	local fogSpan = fogFar - fogNear
-	local invFogSpan = fogSpan > 0 and (1 / fogSpan) or 0
-	local usedBase = 0
 	jobCountL = 0
 	refineCountL = 0
 	-- Unchanged-frame cache (0.57.0): Play passes the same persistent output
@@ -888,15 +876,14 @@ function Bg.CollectQuads(bg, out)
 	-- state are all unchanged, the previous cells and stats are still exact, so
 	-- skip re-projecting/emitting the whole background. Any change misses and
 	-- rebuilds normally (including cull toggles, instance moves, statics rebuilds
-	-- and Bg.Step object animation).
+	-- and Bg.Step object animation). The facing inputs are compared directly so
+	-- a cache hit skips buildCamera's sqrt/normalization work as well (0.58.0).
 	local cacheData = bg._cacheData
 	local cacheHit = out._bgOwner == bg and bg._cacheOut == out and cacheData ~= nil
 	if cacheHit then
 		if bg._cachePosX ~= bg.posX or bg._cachePosY ~= bg.posY or bg._cachePosZ ~= bg.posZ
-			or bg._cacheCamAx ~= camAx or bg._cacheCamAy ~= camAy
-			or bg._cacheCamAz ~= camAz or bg._cacheCamYx ~= camYx or bg._cacheCamYy ~= camYy
-			or bg._cacheCamYz ~= camYz or bg._cacheCamFx ~= camFx or bg._cacheCamFy ~= camFy
-			or bg._cacheCamFz ~= camFz or bg._cacheCamEz ~= camEz
+			or bg._cacheFacingX ~= bg.facingX or bg._cacheFacingY ~= bg.facingY
+			or bg._cacheFacingZ ~= bg.facingZ
 			or bg._cacheFogNear ~= fogNear or bg._cacheFogFar ~= fogFar
 			or bg._cacheBudget ~= budget or bg._cacheTolerance ~= tolerance
 			or bg._cacheSubstep ~= substepTolerance or bg._cacheMaxSubGrid ~= maxSubGrid
@@ -955,6 +942,18 @@ function Bg.CollectQuads(bg, out)
 		st.substepTolerance = cs.substepTolerance
 		return out
 	end
+	local cam = buildCamera(bg)
+	-- Localized camera basis for the hot projection/cell loops: inlining the
+	-- toCam/projWorld math avoids ~1500 Lua function calls and repeated
+	-- global table lookups per dense background frame (0.46.0).
+	local camAx, camAy, camAz = cam.ax, cam.ay, cam.az
+	local camYx, camYy, camYz = cam.yx, cam.yy, cam.yz
+	local camFx, camFy, camFz = cam.fwdx, cam.fwdy, cam.fwdz
+	local camEz = cam.ez
+	local flatYaw = cam.flatYaw
+	local fogSpan = fogFar - fogNear
+	local invFogSpan = fogSpan > 0 and (1 / fogSpan) or 0
+	local usedBase = 0
 	collectStamp = collectStamp + 1
 	local stamp = collectStamp
 	for _, inst in ipairs(bg.std.instances or {}) do
@@ -2605,10 +2604,7 @@ end
 	bg._cacheOut = out
 	out._bgOwner = bg
 	bg._cachePosX, bg._cachePosY, bg._cachePosZ = bg.posX, bg.posY, bg.posZ
-	bg._cacheCamAx, bg._cacheCamAy, bg._cacheCamAz = camAx, camAy, camAz
-	bg._cacheCamYx, bg._cacheCamYy, bg._cacheCamYz = camYx, camYy, camYz
-	bg._cacheCamFx, bg._cacheCamFy, bg._cacheCamFz = camFx, camFy, camFz
-	bg._cacheCamEz = camEz
+	bg._cacheFacingX, bg._cacheFacingY, bg._cacheFacingZ = bg.facingX, bg.facingY, bg.facingZ
 	bg._cacheFogNear, bg._cacheFogFar = fogNear, fogFar
 	bg._cacheBudget, bg._cacheTolerance, bg._cacheSubstep = budget, tolerance, substepTolerance
 	bg._cacheMaxSubGrid, bg._cacheMaxSubStrips = maxSubGrid, maxSubStrips
