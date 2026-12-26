@@ -1877,56 +1877,62 @@ local function tintVM(vm, packed)
 end
 
 local function drawVM(layerKey, vm, wx, wy, opts)
-	opts = opts or SU.emptyOpts
-	if not vm or not vm.visible or not vm.sprite or not vm.spriteFile then return end
-	local sheetKey = vm.spriteSheet or vm.spriteFile
-	local f = vm.file or Anm.GetFile(vm.spriteFile)
-	if not f or not sheetKey then return end
+	if not vm or not vm.visible then return end
 	local sp = vm.sprite
-	local texW, texH = f.width or SPRITE_SHEET, f.height or SPRITE_SHEET
-	if sp.w > texW or sp.h > texH then return end
+	local sf = vm.spriteFile
+	if not sp or not sf then return end
+	opts = opts or SU.emptyOpts
 	local isDef = opts == SU.emptyOpts
-	local sx, sy, px, py, rot, add
-	if isDef then
-		sx, sy = vm.scaleX, vm.scaleY
-		px, py = wx, wy
-		rot = vm.rotationZ
-		add = vm.blendAdd
-	else
-		sx = vm.scaleX * (opts.scaleX or 1)
-		sy = vm.scaleY * (opts.scaleY or 1)
-		px = wx + (opts.offsetX or 0)
-		py = wy + (opts.offsetY or 0)
-		rot = vm.rotationZ
-		if opts.rot ~= nil then rot = opts.rot end
-		add = opts.add or vm.blendAdd
-	end
 	local epoch = SU.sheetEpoch
-	-- Per-VM draw-state cache (0.58.0): effect/player/enemy VMs usually keep
-	-- the same sprite/scale/tint/UV/pool inputs across frames, so cache the
-	-- computed geometry/tint and a texture state token proving all pooled
-	-- texture properties; on hit only the position guard and token compare run.
-	local d = vm._drawCache
-	if d and d.def == isDef and d.sp == sp and d.f == f and d.tw == texW and d.th == texH
-		and d.sx == sx and d.sy == sy and d.al == vm.anchorLeft and d.at == vm.anchorTop
+	-- Per-VM draw-state cache (0.58.0, lean raw-input hit path 0.63.0): effect/
+	-- player/enemy VMs usually keep the same sprite/scale/tint/UV/pool inputs
+	-- across frames, so cache the computed geometry/tint and a texture state
+	-- token proving all pooled texture properties; on hit validate the raw
+	-- VM inputs directly (skipping file/sheet lookup, sprite bounds and scale
+	-- math) and only run the position guard + token compare.
+	local d = isDef and vm._defCache or vm._drawCache
+	local sx, sy, px, py, rot, add
+	local hit = false
+	if d and d.sp == sp and d.sf == sf
+		and d.ss == vm.spriteSheet and d.vf == vm.file
+		and d.al == vm.anchorLeft and d.at == vm.anchorTop
 		and d.rIn == vm.r and d.gIn == vm.g and d.bIn == vm.b and d.aIn == vm.a
-		and (isDef or (d.alphaIn == opts.alpha and d.flash == opts.flash))
-		and d.rotIn == rot and d.addIn == add
-		and d.layerKey == layerKey and d.sheetKey == sheetKey and d.epoch == epoch
-		and d.valid then
-		if not SU.drawSheetValid[sheetKey] then return end
+		and d.rotIn == vm.rotationZ and d.addIn == vm.blendAdd
+		and d.layerKey == layerKey and d.epoch == epoch then
+		if isDef then
+			if d.sx == vm.scaleX and d.sy == vm.scaleY then
+				hit = true
+				px, py = wx, wy
+			end
+		else
+			sx = vm.scaleX * (opts.scaleX or 1)
+			sy = vm.scaleY * (opts.scaleY or 1)
+			px = wx + (opts.offsetX or 0)
+			py = wy + (opts.offsetY or 0)
+			rot = vm.rotationZ
+			if opts.rot ~= nil then rot = opts.rot end
+			add = opts.add or vm.blendAdd
+			if d.sx == sx and d.sy == sy and d.alphaIn == opts.alpha
+				and d.flash == opts.flash and d.addIn == add and d.rotIn == rot then
+				hit = true
+			end
+		end
+	end
+	if hit then
+		-- d.epoch == SU.sheetEpoch implies the sheet-validity table is the
+		-- one the valid cache was built against (epoch bumps on every refresh).
 		local pool = d.pool
-		local poolLayer = d.layer
-		local n = drawCounts[pool.id] + 1
-		drawCounts[pool.id] = n
-		local tex = pool.items[n]
+		local pid = d.pid
+		local n = drawCounts[pid] + 1
+		drawCounts[pid] = n
+		local tex = d.items[n]
 		if not tex then tex = poolTake(pool, n) end
 		if not tex then return end
 		local x = px + d.xOff
 		local y = py + d.yOff
 		if tex._px ~= x or tex._py ~= y then
 			tex._px, tex._py = x, y
-			tex:SetPoint("TOPLEFT", poolLayer, "TOPLEFT", x, -y)
+			tex:SetPoint("TOPLEFT", d.layer, "TOPLEFT", x, -y)
 			SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 		end
 		local token = d.token
@@ -1958,7 +1964,7 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 				SU.perf.blendUpdates = SU.perf.blendUpdates + 1
 				if tex.SetBlendMode then
 					local ok = pcall(tex.SetBlendMode, tex, wantBlend)
-					if not ok and add then
+					if not ok and d.addIn then
 						pcall(tex.SetBlendMode, tex, "BLEND")
 						tex._wantBlend = "BLEND"
 					end
@@ -1982,9 +1988,29 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 		end
 		return
 	end
+	-- Cache miss: compute the full draw inputs.
+	local sheetKey = vm.spriteSheet or sf
+	local f = vm.file or Anm.GetFile(sf)
+	if not f or not sheetKey then return end
+	local texW, texH = f.width or SPRITE_SHEET, f.height or SPRITE_SHEET
+	if sp.w > texW or sp.h > texH then return end
+	if isDef then
+		sx, sy = vm.scaleX, vm.scaleY
+		px, py = wx, wy
+		rot = vm.rotationZ
+		add = vm.blendAdd
+	elseif sx == nil then
+		sx = vm.scaleX * (opts.scaleX or 1)
+		sy = vm.scaleY * (opts.scaleY or 1)
+		px = wx + (opts.offsetX or 0)
+		py = wy + (opts.offsetY or 0)
+		rot = vm.rotationZ
+		if opts.rot ~= nil then rot = opts.rot end
+		add = opts.add or vm.blendAdd
+	end
 	local aw, ah = abs(sp.w * sx), abs(sp.h * sy)
 	if aw <= 0.01 or ah <= 0.01 then
-		if d then d.valid = false end
+		if d then if isDef then vm._defCache = nil else vm._drawCache = nil end end
 		return
 	end
 	local leftOff, topOff
@@ -2009,7 +2035,7 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 		if a < 0.85 then a = 0.85 end
 	end
 	if a <= 0.001 then
-		if d then d.valid = false end
+		if d then if isDef then vm._defCache = nil else vm._drawCache = nil end end
 		return
 	end
 	-- Inlined drawRect/placeOnPool (0.58.0): drawVM is the hot non-bullet
@@ -2017,11 +2043,11 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 	-- avoid the extra getPool/placeOnPool call chain while keeping the exact
 	-- property guard order, _fastInfo/_fastTint invalidation and counters.
 	if not SU.drawSheetValid[sheetKey] then
-		if d then d.valid = false end
+		if d then if isDef then vm._defCache = nil else vm._drawCache = nil end end
 		return
 	end
 	if aw <= 0 or ah <= 0 or a <= 0 then
-		if d then d.valid = false end
+		if d then if isDef then vm._defCache = nil else vm._drawCache = nil end end
 		return
 	end
 	local byLayer = SU.poolLookup[layerKey]
@@ -2089,15 +2115,19 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 	SU.bulletTokenSeq = (SU.bulletTokenSeq or 0) + 1
 	local token = SU.bulletTokenSeq
 	tex._bToken = token
-	if not d then d = {}; vm._drawCache = d end
-	d.valid = true
+	if not d then
+		d = {}
+		if isDef then vm._defCache = d else vm._drawCache = d end
+	end
 	d.sp, d.f, d.tw, d.th = sp, f, texW, texH
+	d.sf, d.ss, d.vf = sf, vm.spriteSheet, vm.file
+	d.pid = pool.id
+	d.items = pool.items
 	d.sx, d.sy = sx, sy
 	d.al, d.at = vm.anchorLeft, vm.anchorTop
 	d.rIn, d.gIn, d.bIn, d.aIn = vm.r, vm.g, vm.b, vm.a
 	d.alphaIn, d.flash = opts.alpha, opts.flash
 	d.rotIn, d.addIn = rot, add
-	d.def = isDef
 	d.layerKey, d.sheetKey, d.epoch = layerKey, sheetKey, epoch
 	d.pool, d.layer = pool, pool.layer
 	d.aw, d.ah = aw, ah
@@ -2109,6 +2139,94 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 	d.angle = angle
 	d.token = token
 end
+-- Default-opts drawVM fast path (0.63.0): hot entity/effect/player calls use
+-- the default-opts cache table directly, skipping the opts/isDef prologue and
+-- generic cache-selection branches; a miss falls back to drawVM which fills
+-- vm._defCache for the next hit.
+local function drawVMDef(layerKey, vm, wx, wy)
+	if not vm or not vm.visible then return end
+	local sp = vm.sprite
+	local sf = vm.spriteFile
+	if not sp or not sf then return end
+	local epoch = SU.sheetEpoch
+	local d = vm._defCache
+	if d and d.sp == sp and d.sf == sf
+		and d.ss == vm.spriteSheet and d.vf == vm.file
+		and d.al == vm.anchorLeft and d.at == vm.anchorTop
+		and d.rIn == vm.r and d.gIn == vm.g and d.bIn == vm.b and d.aIn == vm.a
+		and d.rotIn == vm.rotationZ and d.addIn == vm.blendAdd
+		and d.layerKey == layerKey and d.epoch == epoch
+		and d.sx == vm.scaleX and d.sy == vm.scaleY then
+		local pool = d.pool
+		local pid = d.pid
+		local n = drawCounts[pid] + 1
+		drawCounts[pid] = n
+		local tex = d.items[n]
+		if not tex then tex = poolTake(pool, n) end
+		if not tex then return end
+		local x = wx + d.xOff
+		local y = wy + d.yOff
+		if tex._px ~= x or tex._py ~= y then
+			tex._px, tex._py = x, y
+			tex:SetPoint("TOPLEFT", d.layer, "TOPLEFT", x, -y)
+			SU.perf.pointUpdates = SU.perf.pointUpdates + 1
+		end
+		local token = d.token
+		if tex._bToken ~= token then
+			local aw, ah = d.aw, d.ah
+			if tex._w ~= aw or tex._h ~= ah then
+				tex._w, tex._h = aw, ah
+				tex._fastInfo = nil
+				tex:SetSize(aw, ah)
+				SU.perf.sizeUpdates = SU.perf.sizeUpdates + 1
+			end
+			local u0, v0, u1, v1 = d.u0, d.v0, d.u1, d.v1
+			if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
+				tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
+				tex._fastInfo = nil
+				tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+				SU.perf.texcoordUpdates = SU.perf.texcoordUpdates + 1
+			end
+			local r, g, b, a = d.r, d.g, d.b, d.a
+			if tex._cr ~= r or tex._cg ~= g or tex._cb ~= b or tex._ca ~= a then
+				tex._cr, tex._cg, tex._cb, tex._ca = r, g, b, a
+				tex._fastTint = nil
+				tex:SetVertexColor(r, g, b, a)
+				SU.perf.colorUpdates = SU.perf.colorUpdates + 1
+			end
+			local wantBlend = d.wantBlend
+			if tex._wantBlend ~= wantBlend then
+				tex._wantBlend = wantBlend
+				SU.perf.blendUpdates = SU.perf.blendUpdates + 1
+				if tex.SetBlendMode then
+					local ok = pcall(tex.SetBlendMode, tex, wantBlend)
+					if not ok and d.addIn then
+						pcall(tex.SetBlendMode, tex, "BLEND")
+						tex._wantBlend = "BLEND"
+					end
+				end
+			end
+			local angle = d.angle
+			if tex._rot ~= angle then
+				tex._rot = angle
+				SU.perf.rotationUpdates = SU.perf.rotationUpdates + 1
+				if rotationSupported and tex.SetRotation then
+					local ok = pcall(tex.SetRotation, tex, angle)
+					if not ok then rotationSupported = false end
+				end
+			end
+			if not tex._shown then
+				tex._shown = true
+				tex:Show()
+				SU.perf.showUpdates = SU.perf.showUpdates + 1
+			end
+			tex._bToken = token
+		end
+		return
+	end
+	drawVM(layerKey, vm, wx, wy, nil)
+end
+
 local function finishDraws()
 	-- Batch the per-frame draw-call counter here (0.52.0): every draw path
 	-- increments drawCounts[pool.id], so the sum over pools equals the old
@@ -6317,6 +6435,8 @@ local function newBulletFrame()
 	return {
 		valid = false,
 		snaps = {}, snapN = 0,
+		cat1 = {}, cat2 = {}, cat3 = {},
+		n1 = 0, n2 = 0, n3 = 0,
 		inactive = {}, inactiveN = 0,
 		probeRef = nil, pRef = nil, pSprite = nil, pCol = nil, pAngle = nil, pAge = nil,
 		mainId = nil, fxId = nil, mainPool = nil, fxPool = nil, epoch = nil,
@@ -6340,7 +6460,6 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 		and fc.mainPool == mainPool and fc.fxPool == fxPool
 		and fc.epoch == sheetEpoch and fc.mainStart == mainCount
 		and fc.fxStart == fxCount and fc.poolN == poolN and fc.pool == pool then
-		local snaps, n = fc.snaps, fc.snapN
 		local hit = true
 		local moved = false
 		local perf = SU.perf
@@ -6354,44 +6473,92 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 				if ib and ib.active then hit = false; fc.probeRef = ib; break end
 			end
 		end
+		-- Single-pass validation + position-only fast path (0.62.0), split
+		-- into non-rotating / rotating / sprite-7 age lists (0.63.0) so plain
+		-- bullets skip the angle and age reads/compares entirely.
 		if hit then
-			-- Single-pass validation + position-only fast path (0.62.0): all
-			-- non-position fields and visibility match the snapshot, so pooled
-			-- textures/pool order stay identical and only moved bullets need
-			-- SetPoint updates. If a later bullet invalidates the snapshot, any
-			-- already-applied positions are current-frame correct and counted;
-			-- the full redraw's position guards then skip them (no double count).
 			local maxX, maxY = PF_W + 64, PF_H + 64
-			for i = 1, n do
-				local s = snaps[i]
-				local b = pool[s[1]]
-				if b ~= s[2] or not b or not b.active or b.state ~= 1
-					or b.sprite ~= s[5] or (b.spriteOffset or b.color or 0) ~= s[6]
-					or (b.angle or 0) ~= s[7] then
-					hit = false; fc.probeRef = b or s[2]; break
-				end
-				if s[8] ~= nil and (b.age or 0) ~= s[8] then
+			local c1, n1 = fc.cat1, fc.n1
+			for i = 1, n1 do
+				local s = c1[i]
+				local b = s[2]
+				if not b.active or b.state ~= 1 or b.sprite ~= s[5]
+					or b.spriteOffset ~= s[6] then
 					hit = false; fc.probeRef = b; break
 				end
 				local bx, by = b.x, b.y
 				if bx ~= s[3] or by ~= s[4] then
 					moved = true
-					local vis = bx > -64 and bx < maxX and by > -64 and by < maxY
-					if vis ~= s[9] then
+					local tex = s[10]
+					if tex then
+						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+							hit = false; fc.probeRef = b; break
+						end
+						local px, py = s[12] + bx, s[13] + by
+						tex._px, tex._py = px, py
+						tex:SetPoint("TOPLEFT", s[11], "TOPLEFT", px, -py)
+						pu = pu + 1
+					elseif (bx > -64 and bx < maxX and by > -64 and by < maxY) ~= s[9] then
 						hit = false; fc.probeRef = b; break
 					end
-					if vis then
+					s[3], s[4] = bx, by
+				end
+			end
+			if hit then
+				local c2, n2 = fc.cat2, fc.n2
+				for i = 1, n2 do
+					local s = c2[i]
+					local b = s[2]
+					if not b.active or b.state ~= 1 or b.sprite ~= s[5]
+						or b.spriteOffset ~= s[6] or b.angle ~= s[7] then
+						hit = false; fc.probeRef = b; break
+					end
+					local bx, by = b.x, b.y
+					if bx ~= s[3] or by ~= s[4] then
+						moved = true
 						local tex = s[10]
 						if tex then
-							local px, py = s[12] + bx, s[13] + by
-							if tex._px ~= px or tex._py ~= py then
-								tex._px, tex._py = px, py
-								tex:SetPoint("TOPLEFT", s[11], "TOPLEFT", px, -py)
-								pu = pu + 1
+							if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+								hit = false; fc.probeRef = b; break
 							end
+							local px, py = s[12] + bx, s[13] + by
+							tex._px, tex._py = px, py
+							tex:SetPoint("TOPLEFT", s[11], "TOPLEFT", px, -py)
+							pu = pu + 1
+						elseif (bx > -64 and bx < maxX and by > -64 and by < maxY) ~= s[9] then
+							hit = false; fc.probeRef = b; break
 						end
+						s[3], s[4] = bx, by
 					end
-					s[3], s[4] = bx, by
+				end
+			end
+			if hit then
+				local c3, n3 = fc.cat3, fc.n3
+				for i = 1, n3 do
+					local s = c3[i]
+					local b = s[2]
+					if not b.active or b.state ~= 1 or b.sprite ~= s[5]
+						or b.spriteOffset ~= s[6] or b.age ~= s[8]
+						or (s[7] and b.angle ~= s[7]) then
+						hit = false; fc.probeRef = b; break
+					end
+					local bx, by = b.x, b.y
+					if bx ~= s[3] or by ~= s[4] then
+						moved = true
+						local tex = s[10]
+						if tex then
+							if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+								hit = false; fc.probeRef = b; break
+							end
+							local px, py = s[12] + bx, s[13] + by
+							tex._px, tex._py = px, py
+							tex:SetPoint("TOPLEFT", s[11], "TOPLEFT", px, -py)
+							pu = pu + 1
+						elseif (bx > -64 and bx < maxX and by > -64 and by < maxY) ~= s[9] then
+							hit = false; fc.probeRef = b; break
+						end
+						s[3], s[4] = bx, by
+					end
 				end
 			end
 		end
@@ -6445,7 +6612,8 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 		return
 	end
 	local snaps, inactive = fc.snaps, fc.inactive
-	local nSnap, nInactive = 0, 0
+	local c1, c2, c3 = fc.cat1, fc.cat2, fc.cat3
+	local nSnap, nInactive, n1, n2, n3 = 0, 0, 0, 0, 0
 	local mainC, fxC = startMain, startFx
 	local mainItems = mainPool and mainPool.items
 	local fxItems = fxPool and fxPool.items
@@ -6457,10 +6625,12 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 		if bk and bk.active then
 			if bk.state ~= 1 then okSnap = false; break end
 			local spr = bk.sprite
-			local col = bk.spriteOffset or bk.color or 0
+			local col = bk.spriteOffset
+			if col == nil then col = bk.color or 0 end
 			local bx, by = bk.x, bk.y
 			local inb = bx > -64 and bx < maxX and by > -64 and by < maxY
 			local tex, layer, xOff, yOff = false, nil, nil, nil
+			local rot = false
 			if inb then
 				local rc = rcache and rcache[k]
 				if rc and rc[4] then
@@ -6475,6 +6645,7 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 						okSnap = false; break
 					end
 					layer, xOff, yOff = rc[11], rc[12], rc[13]
+					rot = rc[5] and true or false
 				end
 			end
 			nSnap = nSnap + 1
@@ -6485,13 +6656,21 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 			s[3], s[4] = bx, by
 			s[5] = spr
 			s[6] = col
-			s[7] = bk.angle or 0
-			s[8] = (spr == 7) and (bk.age or 0) or nil
+			local age = (spr == 7) and (bk.age or 0) or nil
+			if rot then s[7] = bk.angle or 0 else s[7] = false end
+			s[8] = age
 			s[9] = inb
 			if tex then
 				s[10], s[11], s[12], s[13] = tex, layer, xOff, yOff
 			else
 				s[10], s[11], s[12], s[13] = false, nil, nil, nil
+			end
+			if age ~= nil then
+				n3 = n3 + 1; c3[n3] = s
+			elseif rot then
+				n2 = n2 + 1; c2[n2] = s
+			else
+				n1 = n1 + 1; c1[n1] = s
 			end
 		else
 			nInactive = nInactive + 1
@@ -6503,6 +6682,7 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 		return
 	end
 	fc.snapN, fc.inactiveN = nSnap, nInactive
+	fc.n1, fc.n2, fc.n3 = n1, n2, n3
 	fc.valid = true
 	fc.mainId, fc.fxId = mainId, fxId
 	fc.mainPool, fc.fxPool = mainPool, fxPool
@@ -6716,10 +6896,10 @@ function SU.itemFrameHit(v, combat, stats, dc, poolId, itemStart, itemsLen)
 		local hit = true
 		for i = 1, n do
 			local s = snaps[i]
-			local it = items[s[1]]
-			if it ~= s[2] or not it.active or it.type ~= s[3]
+			local it = s[2]
+			if not it.active or it.type ~= s[3]
 				or it.x ~= s[4] or it.y ~= s[5] then
-				hit = false; fc.probeRef = it or s[2]; break
+				hit = false; fc.probeRef = it; break
 			end
 		end
 		if hit and fc.inactiveN > 0 then
@@ -7083,13 +7263,17 @@ function Play.Render()
 				opts = { flash = true, add = true }
 			end
 		end
-		drawVM("entity", v.playerVM, pl.x, pl.y, opts)
+		if opts then
+			drawVM("entity", v.playerVM, pl.x, pl.y, opts)
+		else
+			drawVMDef("entity", v.playerVM, pl.x, pl.y)
+		end
 		stats.player = true
 		if pl.optionState ~= Combat.OPTION_HIDDEN
 			and (pl.state == Combat.PLAYER_STATE_ALIVE or pl.state == Combat.PLAYER_STATE_INVULNERABLE) then
 			local o1, o2 = pl.optionPosition[1], pl.optionPosition[2]
-			drawVM("entity", v.orbs[1], o1.x, o1.y, nil)
-			drawVM("entity", v.orbs[2], o2.x, o2.y, nil)
+			drawVMDef("entity", v.orbs[1], o1.x, o1.y)
+			drawVMDef("entity", v.orbs[2], o2.x, o2.y)
 		end
 	end
 
@@ -7101,7 +7285,7 @@ function Play.Render()
 		if b.active and b.state ~= "collided" then
 			local entry = v.playerBulletVMs[b]
 			if entry and entry.vm then
-				drawVM("entity", entry.vm, b.x, b.y, nil)
+				drawVMDef("entity", entry.vm, b.x, b.y)
 			end
 			stats.playerBullets = stats.playerBullets + 1
 		end
@@ -7435,22 +7619,30 @@ function Play.Render()
 	end
 
 	-- Spellcard orbit effects (ECL SPELLCARDEFFECT / Enemy::UpdateEffects).
-	for i = 1, #v.orbits do
-		local o = v.orbits[i]
-		if not o.vm.finished then
-			drawVM("fx", o.vm, o.pos1x, o.pos1y)
-			stats.effects = stats.effects + 1
+	local fxCount = stats.effects
+	local tails = stats.tailParticles
+	local orbits = v.orbits
+	for i = 1, #orbits do
+		local o = orbits[i]
+		local ovm = o.vm
+		if not ovm.finished then
+			drawVMDef("fx", ovm, o.pos1x, o.pos1y)
+			fxCount = fxCount + 1
 		end
 	end
 	-- Particles / effects (etama4 scripts + EffectManager callbacks).
-	for i = 1, #v.fx do
-		local e = v.fx[i]
-		if not e.vm.finished then
-			drawVM("fx", e.vm, e.pos1x, e.pos1y)
-			stats.effects = stats.effects + 1
-			if e.kind == 19 then stats.tailParticles = stats.tailParticles + 1 end
+	local fx = v.fx
+	for i = 1, #fx do
+		local e = fx[i]
+		local evm = e.vm
+		if not evm.finished then
+			drawVMDef("fx", evm, e.pos1x, e.pos1y)
+			fxCount = fxCount + 1
+			if e.kind == 19 then tails = tails + 1 end
 		end
 	end
+	stats.effects = fxCount
+	stats.tailParticles = tails
 
 	-- Player bullet collision animations (player00 script 96/97, source
 	-- Player::DrawBulletExplosions; additive 30/20-tick fade).
@@ -7458,7 +7650,7 @@ function Play.Render()
 		for i = 1, #v.collisions do
 			local c = v.collisions[i]
 			if not c.vm.finished then
-				drawVM("fx", c.vm, c.x, c.y, nil)
+				drawVMDef("fx", c.vm, c.x, c.y)
 				stats.collisions = stats.collisions + 1
 			end
 		end
@@ -7491,7 +7683,7 @@ function Play.Render()
 			bgVM.posX = vm.posX + len * 16 / 15 / 2 - 128 - 16
 			bgVM.posY = vm.posY
 			bgVM.scaleX = len / 14
-			drawVM("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y, nil)
+			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
 			stats.bombBar = true
 		end
 		local a = vm.a / 255
@@ -7524,7 +7716,7 @@ function Play.Render()
 			bgVM.posX = vm.posX + 128 - len * 16 / 15 / 2
 			bgVM.posY = vm.posY
 			bgVM.scaleX = len / 14
-			drawVM("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y, nil)
+			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
 			stats.spellBar = true
 		end
 		local a = vm.a / 255
