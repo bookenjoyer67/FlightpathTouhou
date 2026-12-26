@@ -12,7 +12,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.56.0", "addon version")
+H.eq(T.VERSION, "0.57.0", "addon version")
 
 H.check(Bg.SUBSTEP_TOLERANCE > 0, "finer substep tolerance configured")
 H.check(Bg.MAX_SUBGRID >= Bg.MAX_GRID, "substep grid cap bounded above base grid")

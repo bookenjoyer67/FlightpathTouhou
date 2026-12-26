@@ -134,7 +134,7 @@ H.check(Bench.IsRunning() == false, "not running after completion")
 -- Export lines are stable and line-oriented.
 local lines = Bench.ExportReport(rep)
 H.eq(#lines, 4, "export has header + client + config + one scenario")
-H.contains(lines[1], "FPTBENCH|schema=1|addon=0.56.0|interrupted=false", "export header")
+H.contains(lines[1], "FPTBENCH|schema=1|addon=0.57.0|interrupted=false", "export header")
 H.contains(lines[2], "FPTBENCH|client|screen=1920x1080|ui=1600x900|scale=1|maxFPS=120|maxFPSForeground=120|vsync=0", "export client")
 H.contains(lines[3], "FPTBENCH|config|view=640x480|sprites=640|atlas=512", "export config")
 H.contains(lines[4], "FPTBENCH|custom|count=100|blend=ADD|", "export scenario")

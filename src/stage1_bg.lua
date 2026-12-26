@@ -62,6 +62,7 @@ function Bg.New(std, anmData)
 		fogInterpTimer = 0,
 		unpause = false,
 		objects = {},
+		_sceneRev = 0,
 	}
 	-- Default facing interpolation duration is 1 with timer 0 (AddedCallback).
 	bg.facingDuration = 1
@@ -82,6 +83,7 @@ function Bg.New(std, anmData)
 end
 
 local function updateObjects(bg)
+	local stepped = false
 	for _, o in ipairs(bg.objects) do
 		if o.active then
 			local unfinished = 0
@@ -90,12 +92,14 @@ local function updateObjects(bg)
 					Anm.Step(vm)
 					o._geomDirty = true
 					o._staticsDirty = true
+					stepped = true
 					if not vm.finished then unfinished = unfinished + 1 end
 				end
 			end
 			if unfinished == 0 then o.active = false end
 		end
 	end
+	if stepped then bg._sceneRev = (bg._sceneRev or 0) + 1 end
 end
 
 -- Stage::OnUpdate (the parts that affect the 2D background: camera path,
@@ -855,6 +859,11 @@ function Bg.CollectQuads(bg, out)
 	if maxSubGrid < 1 then maxSubGrid = 1 end
 	local maxSubStrips = floorL(tonumber(Bg.MAX_SUBSTRIPS) or 8)
 	if maxSubStrips < 1 then maxSubStrips = 1 end
+	local maxStrips = Bg.MAX_STRIPS
+	local maxGrid = Bg.MAX_GRID
+	local tol2 = 2 * tolerance
+	local substepOn = substepTolerance > 0
+	local sub2 = 2 * substepTolerance
 	local coarsened, dropped, refined, culled, instCulled = 0, 0, 0, 0, 0
 	local positionCull = Bg.QUAD_CULL ~= false
 	local instanceCull = Bg.INSTANCE_CULL ~= false
@@ -870,9 +879,82 @@ function Bg.CollectQuads(bg, out)
 	local fogNear = tonumber(bg.fogNear) or 200
 	local fogFar = tonumber(bg.fogFar) or 500
 	local fogSpan = fogFar - fogNear
+	local invFogSpan = fogSpan > 0 and (1 / fogSpan) or 0
 	local usedBase = 0
 	jobCountL = 0
 	refineCountL = 0
+	-- Unchanged-frame cache (0.57.0): Play passes the same persistent output
+	-- array every frame. If the camera/config, scene inputs and object dirty
+	-- state are all unchanged, the previous cells and stats are still exact, so
+	-- skip re-projecting/emitting the whole background. Any change misses and
+	-- rebuilds normally (including cull toggles, instance moves, statics rebuilds
+	-- and Bg.Step object animation).
+	local cacheData = bg._cacheData
+	local cacheHit = out._bgOwner == bg and bg._cacheOut == out and cacheData ~= nil
+	if cacheHit then
+		if bg._cachePosX ~= bg.posX or bg._cachePosY ~= bg.posY or bg._cachePosZ ~= bg.posZ
+			or bg._cacheCamAx ~= camAx or bg._cacheCamAy ~= camAy
+			or bg._cacheCamAz ~= camAz or bg._cacheCamYx ~= camYx or bg._cacheCamYy ~= camYy
+			or bg._cacheCamYz ~= camYz or bg._cacheCamFx ~= camFx or bg._cacheCamFy ~= camFy
+			or bg._cacheCamFz ~= camFz or bg._cacheCamEz ~= camEz
+			or bg._cacheFogNear ~= fogNear or bg._cacheFogFar ~= fogFar
+			or bg._cacheBudget ~= budget or bg._cacheTolerance ~= tolerance
+			or bg._cacheSubstep ~= substepTolerance or bg._cacheMaxSubGrid ~= maxSubGrid
+			or bg._cacheMaxSubStrips ~= maxSubStrips or bg._cacheMaxStrips ~= maxStrips
+			or bg._cacheMaxGrid ~= maxGrid or bg._cacheNEAR ~= NEAR
+			or bg._cachePosCull ~= positionCull or bg._cacheInstCull ~= instanceCull
+			or bg._cacheSceneRev ~= (bg._sceneRev or 0) then
+			cacheHit = false
+		end
+	end
+	if cacheHit then
+		local objs = bg.objects
+		if #objs ~= cacheData.objN then
+			cacheHit = false
+		else
+			local objActive, objQuads = cacheData.objActive, cacheData.objQuads
+			local objSD, objGD = cacheData.objStaticsDirty, cacheData.objGeomDirty
+			for oi = 1, #objs do
+				local o = objs[oi]
+				if o._staticsDirty ~= objSD[oi] or o._geomDirty ~= objGD[oi]
+					or o.active ~= objActive[oi] or #o.quads ~= objQuads[oi] then
+					cacheHit = false
+					break
+				end
+			end
+		end
+	end
+	if cacheHit then
+		local insts = bg.std.instances or {}
+		if #insts ~= cacheData.instN then
+			cacheHit = false
+		else
+			local ixA, iyA, izA, idA = cacheData.instX, cacheData.instY, cacheData.instZ, cacheData.instId
+			for ii = 1, #insts do
+				local inst = insts[ii]
+				local ip = inst.pos
+				if ip[1] ~= ixA[ii] or ip[2] ~= iyA[ii] or ip[3] ~= izA[ii]
+					or inst.id ~= idA[ii] then
+					cacheHit = false
+					break
+				end
+			end
+		end
+	end
+	if cacheHit then
+		local st = Bg.lastStats
+		local cs = bg._cacheStats
+		st.cells = cs.cells
+		st.coarsened = cs.coarsened
+		st.dropped = cs.dropped
+		st.refined = cs.refined
+		st.culled = cs.culled
+		st.instancesCulled = cs.instancesCulled
+		st.budget = cs.budget
+		st.tolerance = cs.tolerance
+		st.substepTolerance = cs.substepTolerance
+		return out
+	end
 	collectStamp = collectStamp + 1
 	local stamp = collectStamp
 	for _, inst in ipairs(bg.std.instances or {}) do
@@ -1027,7 +1109,7 @@ function Bg.CollectQuads(bg, out)
 										if fogSpan <= 0 then
 											fog = 0
 										else
-											local f = (pvz - fogNear) / fogSpan
+											local f = (pvz - fogNear) * invFogSpan
 											if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 										end
 										j.fog, j.vz = fog, pvz
@@ -1090,16 +1172,16 @@ local c00u, c00v = s.c00u, s.c00v
 									ny = 3
 								else
 									local hpx = maxy - miny
-									local maxNy = Bg.MAX_STRIPS
+									local maxNy = maxStrips
 									local wTop = abs(xRT - xLT)
 									local wBot = abs(xRB - xLB)
 									local dw = abs(wTop - wBot)
-									local oldNy = floorL(ceil(hpx / 64))
+									local oldNy = ceil(hpx / 64)
 									if oldNy < 1 then oldNy = 1 elseif oldNy > maxNy then oldNy = maxNy end
 									quadDw = dw
-									local errNy = floorL(ceil(dw / (2 * tolerance)))
+									local errNy = ceil(dw / tol2)
 									if errNy < 1 then errNy = 1 elseif errNy > maxNy then errNy = maxNy end
-									ny = min(oldNy, errNy)
+									ny = oldNy < errNy and oldNy or errNy
 								end
 								if not skipQuad then
 									local remaining = budget - usedBase
@@ -1117,8 +1199,8 @@ local c00u, c00v = s.c00u, s.c00v
 								if not skipQuad then
 									usedBase = usedBase + ny
 									local targetNy = ny
-									if substepTolerance > 0 then
-										targetNy = floorL(ceil(quadDw / (2 * substepTolerance)))
+									if substepOn then
+										targetNy = ceil(quadDw / sub2)
 										if targetNy < 1 then targetNy = 1 elseif targetNy > maxSubStrips then targetNy = maxSubStrips end
 										if targetNy < ny then targetNy = ny end
 									end
@@ -1130,12 +1212,12 @@ local c00u, c00v = s.c00u, s.c00v
 									jobPoolL[jobCountL] = j
 								end
 									if singleFinal then
-										local vzAvg = (zT + zT + zB + zB) * 0.25
+										local vzAvg = (zT + zB) * 0.5
 										local fog
 										if fogSpan <= 0 then
 											fog = 0
 										else
-											local f = (vzAvg - fogNear) / fogSpan
+											local f = (vzAvg - fogNear) * invFogSpan
 											if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 										end
 										j.kind = 3
@@ -1145,12 +1227,19 @@ local c00u, c00v = s.c00u, s.c00v
 										j.c11u, j.c11v = c11u, c11v
 										j.r, j.g, j.b, j.a = r, g, b, a
 										j.blendAdd, j.qz, j.zLevel = blendAdd, qz, zLevel
+										j.vis = maxx > 0 and minx < viewW and maxy > 0 and miny < viewH
+											and maxx - minx > 0.01 and maxy - miny > 0.01
 									else
 										j.kind = 4
+										j.allFront = frontCount == 4
 										j.xL0 = v00x
 										j.xR0 = v10x
+										j.sxL = CAM_ * v00x
+										j.sxR = CAM_ * v10x
 										j.y0, j.yv = v00y, v01y - v00y
 										j.z0, j.zv = v00z, v01z - v00z
+										j.fullVis = minx >= 0 and maxx <= viewW and miny >= 0 and maxy <= viewH
+											and maxx - minx > 0.01 and maxy - miny > 0.01
 										j.c00u, j.c00v = c00u, c00v
 										j.c10u, j.c10v = c10u, c10v
 										j.c01u, j.c01v = c01u, c01v
@@ -1161,7 +1250,7 @@ local c00u, c00v = s.c00u, s.c00v
 										j.targetNx, j.targetNy = 1, targetNy
 										if ny < targetNy then
 											refineCountL = refineCountL + 1
-											refineJobsL[refineCountL] = jobCountL
+											refineJobsL[refineCountL] = j
 										end
 									end
 								end
@@ -1298,7 +1387,7 @@ local nx, ny = 1, 1
 									-- quad was split to the 64px/4-strip cap even when
 									-- its projection was nearly affine).
 									local hpx = maxy - miny
-									local maxNy = outOfPlane and Bg.MAX_GRID or Bg.MAX_STRIPS
+									local maxNy = outOfPlane and maxGrid or maxStrips
 									local wideGrid = outOfPlane or cam.yaw
 									local wdx, wdy = s10x - s00x, s10y - s00y
 									local wTop = sqrt(wdx * wdx + wdy * wdy)
@@ -1306,9 +1395,9 @@ local nx, ny = 1, 1
 									local wBot = sqrt(wdx * wdx + wdy * wdy)
 									local dw = abs(wTop - wBot)
 									if wideGrid then
-										local oldNx = floorL(ceil((maxx - minx) / 128))
-										if oldNx < 1 then oldNx = 1 elseif oldNx > Bg.MAX_GRID then oldNx = Bg.MAX_GRID end
-										local oldNy = floorL(ceil(hpx / 64))
+										local oldNx = ceil((maxx - minx) / 128)
+										if oldNx < 1 then oldNx = 1 elseif oldNx > maxGrid then oldNx = maxGrid end
+										local oldNy = ceil(hpx / 64)
 										if oldNy < 1 then oldNy = 1 elseif oldNy > maxNy then oldNy = maxNy end
 										local hlx, hly = s01x - s00x, s01y - s00y
 										local hL = sqrt(hlx * hlx + hly * hly)
@@ -1316,12 +1405,12 @@ local nx, ny = 1, 1
 										local hR = sqrt(hrx * hrx + hry * hry)
 										local dh = abs(hL - hR)
 										quadDw, quadDh = dw, dh
-										local errNx = floorL(ceil(dh / (2 * tolerance)))
-										if errNx < 1 then errNx = 1 elseif errNx > Bg.MAX_GRID then errNx = Bg.MAX_GRID end
-										local errNy = floorL(ceil(dw / (2 * tolerance)))
+										local errNx = ceil(dh / tol2)
+										if errNx < 1 then errNx = 1 elseif errNx > maxGrid then errNx = maxGrid end
+										local errNy = ceil(dw / tol2)
 										if errNy < 1 then errNy = 1 elseif errNy > maxNy then errNy = maxNy end
-										nx = min(oldNx, errNx)
-										ny = min(oldNy, errNy)
+										nx = oldNx < errNx and oldNx or errNx
+										ny = oldNy < errNy and oldNy or errNy
 										if outOfPlane then
 											if oldNx >= 2 and nx < 2 then nx = 2 end
 											if oldNy >= 2 and ny < 2 then ny = 2 end
@@ -1329,13 +1418,13 @@ local nx, ny = 1, 1
 									else
 										-- Pitched axis-aligned quads (all bundled stages):
 										-- nx stays 1 and horizontal-edge work is skipped.
-										local oldNy = floorL(ceil(hpx / 64))
+										local oldNy = ceil(hpx / 64)
 										if oldNy < 1 then oldNy = 1 elseif oldNy > maxNy then oldNy = maxNy end
 										quadDw, quadDh = dw, 0
-										local errNy = floorL(ceil(dw / (2 * tolerance)))
+										local errNy = ceil(dw / tol2)
 										if errNy < 1 then errNy = 1 elseif errNy > maxNy then errNy = maxNy end
 										nx = 1
-										ny = min(oldNy, errNy)
+										ny = oldNy < errNy and oldNy or errNy
 									end
 								end
 							end
@@ -1364,12 +1453,12 @@ local nx, ny = 1, 1
 							if not skipQuad then
 								usedBase = usedBase + nx * ny
 								local targetNx, targetNy = nx, ny
-								if substepTolerance > 0 then
+								if substepOn then
 									local fineMaxNx = (outOfPlane or cam.yaw) and maxSubGrid or 1
 									local fineMaxNy = outOfPlane and maxSubGrid or maxSubStrips
-									targetNx = floorL(ceil(quadDh / (2 * substepTolerance)))
+									targetNx = ceil(quadDh / sub2)
 									if targetNx < 1 then targetNx = 1 elseif targetNx > fineMaxNx then targetNx = fineMaxNx end
-									targetNy = floorL(ceil(quadDw / (2 * substepTolerance)))
+									targetNy = ceil(quadDw / sub2)
 									if targetNy < 1 then targetNy = 1 elseif targetNy > fineMaxNy then targetNy = fineMaxNy end
 									if targetNx < nx then targetNx = nx end
 									if targetNy < ny then targetNy = ny end
@@ -1383,16 +1472,13 @@ local nx, ny = 1, 1
 									jobPoolL[jobCountL] = j
 								end
 								if singleFinal then
-									-- Single-cell job fully resolved in pass 1 (0.55.0):
-									-- store the projected rect/depth/fog directly so the
-									-- emit pass only copies fields to the output cell.
 									local x0, x1, y0, y1 = rectX0, rectX1, rectY0, rectY1
 									local vzAvg = (sp1z + sp2z + sp3z + sp4z) * 0.25
 									local fog
 									if fogSpan <= 0 then
 										fog = 0
 									else
-										local f = (vzAvg - fogNear) / fogSpan
+										local f = (vzAvg - fogNear) * invFogSpan
 										if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 									end
 									j.kind = 3
@@ -1402,6 +1488,8 @@ local nx, ny = 1, 1
 									j.c11u, j.c11v = c11u, c11v
 									j.r, j.g, j.b, j.a = r, g, b, a
 									j.blendAdd, j.qz, j.zLevel = blendAdd, qz, zLevel
+									j.vis = x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
+										and x1 - x0 > 0.01 and y1 - y0 > 0.01
 								else
 									j.kind = 1
 									-- Camera-space bilinear coefficients (0.47.0): the
@@ -1426,7 +1514,7 @@ local nx, ny = 1, 1
 									j.single = singleProj
 									if nx < targetNx or ny < targetNy then
 										refineCountL = refineCountL + 1
-										refineJobsL[refineCountL] = jobCountL
+										refineJobsL[refineCountL] = j
 									end
 									if singleProj and nx == 1 and ny == 1 then
 										-- Only the budget-capped 1x1 fallback reads these.
@@ -1456,27 +1544,25 @@ local nx, ny = 1, 1
 			active = false
 			local kept = 0
 			for ri = 1, refineCountL do
-				local j = jobPoolL[refineJobsL[ri]]
+				local j = refineJobsL[ri]
 				local canNx = j.nx < j.targetNx
 				local canNy = j.ny < j.targetNy
-				if canNx or canNy then
-					local growX
-					if canNx and canNy then
-						growX = (j.quadDh / j.nx) >= (j.quadDw / j.ny)
-					else
-						growX = canNx
-					end
-					local cost = growX and j.ny or j.nx
-					if budget <= 0 or usedBase + cost <= budget then
-						if growX then j.nx = j.nx + 1 else j.ny = j.ny + 1 end
-						usedBase = usedBase + cost
-						refined = refined + cost
-						active = true
-					end
-					if j.nx < j.targetNx or j.ny < j.targetNy then
-						kept = kept + 1
-						refineJobsL[kept] = refineJobsL[ri]
-					end
+				local growX
+				if canNx and canNy then
+					growX = j.quadDh * j.ny >= j.quadDw * j.nx
+				else
+					growX = canNx
+				end
+				local cost = growX and j.ny or j.nx
+				if budget <= 0 or usedBase + cost <= budget then
+					if growX then j.nx = j.nx + 1 else j.ny = j.ny + 1 end
+					usedBase = usedBase + cost
+					refined = refined + cost
+					active = true
+				end
+				if j.nx < j.targetNx or j.ny < j.targetNy then
+					kept = kept + 1
+					refineJobsL[kept] = j
 				end
 			end
 			refineCountL = kept
@@ -1488,8 +1574,8 @@ local nx, ny = 1, 1
 	-- closure for every cell. Single-column strip jobs stream row boundaries
 	-- in locals; wider out-of-plane/yaw grids evaluate each bilinear grid
 	-- vertex and its projection once instead of four times per cell.
-	for i = 1, jobCountL do
-		local j = jobPoolL[i]
+	for oi = 1, jobCountL do
+		local j = jobPoolL[oi]
 		if j.kind == 2 then
 			local x0, y0, x1, y1 = j.x0, j.y0, j.x1, j.y1
 			local u0, v0, u1, v1 = j.u0, j.v0, j.u1, j.v1
@@ -1527,40 +1613,34 @@ local nx, ny = 1, 1
 				q.billboard = true
 			end
 		elseif j.kind == 3 then
-			-- Single-cell job resolved in pass 1 (0.55.0): copy the already
-			-- projected rect/fog/UV corner fields straight to the cell.
-			local x0, y0, x1, y1 = j.x0, j.y0, j.x1, j.y1
-			if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
-				and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
-				if budget > 0 and used >= budget then
-					dropped = dropped + 1
-				else
-					used = used + 1
-					local q = out[used]
-					if not q then
-						q = {}
-						out[used] = q
-					end
-					q.sheet = "bg_objects"
-					q.x = x0
-					q.y = y0
-					q.w = x1 - x0
-					q.h = y1 - y0
-					q.u0 = j.c00u
-					q.v0 = j.c00v
-					q.u1 = j.c11u
-					q.v1 = j.c11v
-					q.r = j.r
-					q.g = j.g
-					q.b = j.b
-					q.a = j.a
-					q.blendAdd = j.blendAdd
-					q.z = j.qz
-					q.zLevel = j.zLevel
-					q.fog = j.fog
-					q.vz = j.vz
-					q.billboard = nil
+			-- Single-cell job resolved in pass 1 (0.57.0): visibility was
+			-- precomputed there; copy the projected fields to the output cell.
+			if j.vis then
+				used = used + 1
+				local q = out[used]
+				if not q then
+					q = {}
+					out[used] = q
 				end
+				q.sheet = "bg_objects"
+				q.x = j.x0
+				q.y = j.y0
+				q.w = j.x1 - j.x0
+				q.h = j.y1 - j.y0
+				q.u0 = j.c00u
+				q.v0 = j.c00v
+				q.u1 = j.c11u
+				q.v1 = j.c11v
+				q.r = j.r
+				q.g = j.g
+				q.b = j.b
+				q.a = j.a
+				q.blendAdd = j.blendAdd
+				q.z = j.qz
+				q.zLevel = j.zLevel
+				q.fog = j.fog
+				q.vz = j.vz
+				q.billboard = nil
 			end
 		elseif j.kind == 4 then
 			-- Flat-yaw strip job (0.56.0): one reciprocal per row serves both
@@ -1591,6 +1671,74 @@ local nx, ny = 1, 1
 			local bly, blz = ly0 + dLy, lz0 + dLz
 			local blu, blv = lu0 + dLu, lv0 + dLv
 			local bru, brv = ru0 + dRu, rv0 + dRv
+			if j.allFront then
+				-- All-front fast path (0.57.0): every interpolated row stays in
+				-- front of the near plane, so each row only needs one reciprocal
+				-- and the bbox/clip checks are skipped.
+				local sxL, sxR = j.sxL, j.sxR
+				local fullVis = j.fullVis
+				local iz = 1 / tlz
+				local lsx = halfW + sxL * iz
+				local rsx = halfW + sxR * iz
+				local tlsy = halfH - CAM_ * tly * iz
+				local tMinX, tMaxX = lsx, rsx
+				if lsx > rsx then tMinX, tMaxX = rsx, lsx end
+				for iy = 0, ny - 1 do
+					local biz = 1 / blz
+					local blsx = halfW + sxL * biz
+					local brsx = halfW + sxR * biz
+					local blsy = halfH - CAM_ * bly * biz
+					local bMinX, bMaxX = blsx, brsx
+					if blsx > brsx then bMinX, bMaxX = brsx, blsx end
+					local x0 = tMinX <= bMinX and tMinX or bMinX
+					local x1 = tMaxX >= bMaxX and tMaxX or bMaxX
+					local y0 = tlsy <= blsy and tlsy or blsy
+					local y1 = tlsy >= blsy and tlsy or blsy
+					if (fullVis or (x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH))
+						and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
+						local vzAvg = (tlz + blz) * 0.5
+						local fog
+						if fogSpan <= 0 then
+							fog = 0
+						else
+							local f = (vzAvg - fogNear) * invFogSpan
+							if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
+						end
+						used = used + 1
+						local q = out[used]
+						if not q then
+							q = {}
+							out[used] = q
+						end
+						q.sheet = "bg_objects"
+						q.x = x0
+						q.y = y0
+						q.w = x1 - x0
+						q.h = y1 - y0
+						q.u0 = tlu
+						q.v0 = tlv
+						q.u1 = bru
+						q.v1 = brv
+						q.r = r
+						q.g = g
+						q.b = b
+						q.a = a
+						q.blendAdd = blendAdd
+						q.z = qz
+						q.zLevel = zLevel
+						q.fog = fog
+						q.vz = vzAvg
+						q.billboard = nil
+					end
+					tMinX, tMaxX = bMinX, bMaxX
+					tlsy = blsy
+					tly, tlz = bly, blz
+					tlu, tlv = blu, blv
+					bly, blz = bly + dLy, blz + dLz
+					blu, blv = blu + dLu, blv + dLv
+					bru, brv = bru + dRu, brv + dRv
+				end
+			else
 			local topOK = false
 			local topMinX, topMaxX, topMinY, topMaxY
 			if tlz >= NEAR then
@@ -1620,45 +1768,41 @@ local nx, ny = 1, 1
 					local y1 = topMaxY >= blsy and topMaxY or blsy
 					if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 						and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
-						local vzAvg = (tlz + tlz + blz + blz) * 0.25
+						local vzAvg = (tlz + blz) * 0.5
 						local u0, v0 = tlu, tlv
 						local u1, v1 = bru, brv
 						local fog
 						if fogSpan <= 0 then
 							fog = 0
 						else
-							local f = (vzAvg - fogNear) / fogSpan
+							local f = (vzAvg - fogNear) * invFogSpan
 							if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 						end
-						if budget > 0 and used >= budget then
-							dropped = dropped + 1
-						else
-							used = used + 1
-							local q = out[used]
-							if not q then
-								q = {}
-								out[used] = q
-							end
-							q.sheet = "bg_objects"
-							q.x = x0
-							q.y = y0
-							q.w = x1 - x0
-							q.h = y1 - y0
-							q.u0 = u0
-							q.v0 = v0
-							q.u1 = u1
-							q.v1 = v1
-							q.r = r
-							q.g = g
-							q.b = b
-							q.a = a
-							q.blendAdd = blendAdd
-							q.z = qz
-							q.zLevel = zLevel
-							q.fog = fog
-							q.vz = vzAvg
-							q.billboard = nil
+						used = used + 1
+						local q = out[used]
+						if not q then
+							q = {}
+							out[used] = q
 						end
+						q.sheet = "bg_objects"
+						q.x = x0
+						q.y = y0
+						q.w = x1 - x0
+						q.h = y1 - y0
+						q.u0 = u0
+						q.v0 = v0
+						q.u1 = u1
+						q.v1 = v1
+						q.r = r
+						q.g = g
+						q.b = b
+						q.a = a
+						q.blendAdd = blendAdd
+						q.z = qz
+						q.zLevel = zLevel
+						q.fog = fog
+						q.vz = vzAvg
+						q.billboard = nil
 					end
 					topMinX, topMaxX = botMinX, botMaxX
 					topMinY, topMaxY = blsy, blsy
@@ -1714,38 +1858,34 @@ local nx, ny = 1, 1
 								if fogSpan <= 0 then
 									fog = 0
 								else
-									local f = (vzAvg - fogNear) / fogSpan
+									local f = (vzAvg - fogNear) * invFogSpan
 									if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 								end
-								if budget > 0 and used >= budget then
-									dropped = dropped + 1
-								else
-									used = used + 1
-									local q = out[used]
-									if not q then
-										q = {}
-										out[used] = q
-									end
-									q.sheet = "bg_objects"
-									q.x = x0
-									q.y = y0
-									q.w = x1 - x0
-									q.h = y1 - y0
-									q.u0 = u0
-									q.v0 = v0
-									q.u1 = u1
-									q.v1 = v1
-									q.r = r
-									q.g = g
-									q.b = b
-									q.a = a
-									q.blendAdd = blendAdd
-									q.z = qz
-									q.zLevel = zLevel
-									q.fog = fog
-									q.vz = vzAvg
-									q.billboard = nil
+								used = used + 1
+								local q = out[used]
+								if not q then
+									q = {}
+									out[used] = q
 								end
+								q.sheet = "bg_objects"
+								q.x = x0
+								q.y = y0
+								q.w = x1 - x0
+								q.h = y1 - y0
+								q.u0 = u0
+								q.v0 = v0
+								q.u1 = u1
+								q.v1 = v1
+								q.r = r
+								q.g = g
+								q.b = b
+								q.a = a
+								q.blendAdd = blendAdd
+								q.z = qz
+								q.zLevel = zLevel
+								q.fog = fog
+								q.vz = vzAvg
+								q.billboard = nil
 							end
 						end
 					end
@@ -1760,6 +1900,7 @@ local nx, ny = 1, 1
 				bly, blz = bly + dLy, blz + dLz
 				blu, blv = blu + dLu, blv + dLv
 				bru, brv = bru + dRu, brv + dRv
+			end
 			end
 		elseif j.single and j.nx == 1 and j.ny == 1 then
 			-- Single-cell fallback for jobs whose refinement was budget-capped.
@@ -1794,7 +1935,7 @@ local nx, ny = 1, 1
 				if fogSpan <= 0 then
 					fog = 0
 				else
-					local f = (vzAvg - fogNear) / fogSpan
+					local f = (vzAvg - fogNear) * invFogSpan
 					if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 				end
 				if budget > 0 and used >= budget then
@@ -1920,7 +2061,7 @@ local nx, ny = 1, 1
 							if fogSpan <= 0 then
 								fog = 0
 							else
-								local f = (vzAvg - fogNear) / fogSpan
+								local f = (vzAvg - fogNear) * invFogSpan
 								if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 							end
 							if budget > 0 and used >= budget then
@@ -1995,7 +2136,7 @@ local nx, ny = 1, 1
 	if fogSpan <= 0 then
 		fog = 0
 	else
-		local f = (vzAvg - fogNear) / fogSpan
+		local f = (vzAvg - fogNear) * invFogSpan
 		if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 	end
 								if budget > 0 and used >= budget then
@@ -2076,7 +2217,7 @@ local nx, ny = 1, 1
 	if fogSpan <= 0 then
 		fog = 0
 	else
-		local f = (vzAvg - fogNear) / fogSpan
+		local f = (vzAvg - fogNear) * invFogSpan
 		if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 	end
 									if budget > 0 and used >= budget then
@@ -2196,7 +2337,7 @@ local nx, ny = 1, 1
 								if fogSpan <= 0 then
 									fog = 0
 								else
-									local f = (vzAvg - fogNear) / fogSpan
+									local f = (vzAvg - fogNear) * invFogSpan
 									if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 								end
 								if budget > 0 and used >= budget then
@@ -2302,7 +2443,7 @@ local nx, ny = 1, 1
 if fogSpan <= 0 then
 	fog = 0
 else
-	local f = (vzAvg - fogNear) / fogSpan
+	local f = (vzAvg - fogNear) * invFogSpan
 	if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 end
 								if budget > 0 and used >= budget then
@@ -2385,7 +2526,7 @@ end
 if fogSpan <= 0 then
 	fog = 0
 else
-	local f = (vzAvg - fogNear) / fogSpan
+	local f = (vzAvg - fogNear) * invFogSpan
 	if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
 end
 									if budget > 0 and used >= budget then
@@ -2427,6 +2568,8 @@ end
 		end
 	end
 	for i = #out, used + 1, -1 do out[i] = nil end
+	out._bgSorted = false
+	out._bgRev = (out._bgRev or 0) + 1
 	local stats = Bg.lastStats
 	stats.cells = used
 	stats.coarsened = coarsened
@@ -2437,6 +2580,47 @@ end
 	stats.budget = budget
 	stats.tolerance = tolerance
 	stats.substepTolerance = substepTolerance
+	if not cacheData then
+		cacheData = { objActive = {}, objQuads = {}, objStaticsDirty = {}, objGeomDirty = {},
+			instX = {}, instY = {}, instZ = {}, instId = {} }
+		bg._cacheData = cacheData
+	end
+	local objs = bg.objects
+	cacheData.objN = #objs
+	for oi = 1, #objs do
+		local o = objs[oi]
+		cacheData.objActive[oi] = o.active
+		cacheData.objQuads[oi] = #o.quads
+		cacheData.objStaticsDirty[oi] = o._staticsDirty
+		cacheData.objGeomDirty[oi] = o._geomDirty
+	end
+	local insts = bg.std.instances or {}
+	cacheData.instN = #insts
+	for ii = 1, #insts do
+		local inst = insts[ii]
+		local ip = inst.pos
+		cacheData.instX[ii], cacheData.instY[ii], cacheData.instZ[ii] = ip[1], ip[2], ip[3]
+		cacheData.instId[ii] = inst.id
+	end
+	bg._cacheOut = out
+	out._bgOwner = bg
+	bg._cachePosX, bg._cachePosY, bg._cachePosZ = bg.posX, bg.posY, bg.posZ
+	bg._cacheCamAx, bg._cacheCamAy, bg._cacheCamAz = camAx, camAy, camAz
+	bg._cacheCamYx, bg._cacheCamYy, bg._cacheCamYz = camYx, camYy, camYz
+	bg._cacheCamFx, bg._cacheCamFy, bg._cacheCamFz = camFx, camFy, camFz
+	bg._cacheCamEz = camEz
+	bg._cacheFogNear, bg._cacheFogFar = fogNear, fogFar
+	bg._cacheBudget, bg._cacheTolerance, bg._cacheSubstep = budget, tolerance, substepTolerance
+	bg._cacheMaxSubGrid, bg._cacheMaxSubStrips = maxSubGrid, maxSubStrips
+	bg._cacheMaxStrips, bg._cacheMaxGrid = maxStrips, maxGrid
+	bg._cacheNEAR = NEAR
+	bg._cachePosCull, bg._cacheInstCull = positionCull, instanceCull
+	bg._cacheSceneRev = bg._sceneRev or 0
+	local cs = bg._cacheStats
+	if not cs then cs = {}; bg._cacheStats = cs end
+	cs.cells, cs.coarsened, cs.dropped, cs.refined = stats.cells, stats.coarsened, stats.dropped, stats.refined
+	cs.culled, cs.instancesCulled = stats.culled, stats.instancesCulled
+	cs.budget, cs.tolerance, cs.substepTolerance = stats.budget, stats.tolerance, stats.substepTolerance
 	jobCount = jobCountL
 	return out
 end
