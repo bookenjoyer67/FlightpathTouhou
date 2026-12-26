@@ -6,6 +6,31 @@ Play **Touhou 6: the Embodiment of Scarlet Devil** on a taxi flight, as a Lua re
 
 ## Install
 
+### Quick start (from a fresh clone)
+
+Nothing derived from the game is in this repo: the addon ships without Touhou data, so gameplay needs the private `FlightpathTouhou_Data` addon generated from your own clean Japanese 1.02h copy.
+
+1. Requirements: Linux with WoW Forever 1.60 (Interface 16001) installed; for the importer Python 3 + Pillow, a built [thtk](https://github.com/thtk/thtk) (`thdat`, `thanm`, `thmsg`), `ffmpeg`, and a CJK font (`msgothic.ttc` or Noto Sans CJK); for the offline tests `luajit` and `luac5.1`.
+2. Install the addon: `./release.sh` then unzip `../dist/FlightpathTouhou-0.39.0.zip` into `World of Warcraft/_forever_/Interface/AddOns/` (gives `AddOns/FlightpathTouhou/`), or copy the `FlightpathTouhou/` folder there.
+3. Generate and install the private data pack (skip only if you just want the benchmark / import check):
+
+   ```sh
+   python3 tools/extract_data.py \
+     --zip "$HOME/Documents/downloads/Touhou 6 - The Embodiment of Scarlet Devil.zip" \
+     --out local/generated/FlightpathTouhou_Data \
+     --thtk /path/to/thtk/build \
+     --stages 1,2,3,4,5,6,7 \
+     --font /path/to/msgothic.ttc
+   cp -a local/generated/FlightpathTouhou_Data \
+     "/path/to/World of Warcraft/_forever_/Interface/AddOns/"
+   ```
+4. Start the game, enable both **Flightpath Touhou** and **Flightpath Touhou Stage Data (local)** in the AddOns list, and log in (or `/reload` after copying).
+5. The playable stage-select menu opens on login (use `< Prev` / `Next >` or `/fpttouhou stage N`). Type `/fpttouhou` for the data import check and `/fptbench` for the rendering benchmark.
+
+The standalone windows do not require being on a flight. For local development, `./tests/run.sh` runs the full offline suite and `./handoff.sh` prints the current project state.
+
+### Manual install (already-built files)
+
 1. Close the game.
 2. Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
    - Or unzip `dist/FlightpathTouhou-0.39.0.zip` there.
