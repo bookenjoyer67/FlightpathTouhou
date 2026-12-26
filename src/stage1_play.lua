@@ -5620,14 +5620,14 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 				qr, qg, qb = qr0, qg0, qb0
 				ar, ag, ab = 0, 0, 0
 			end
-			if pool and qa > 0 and qw > 0 and qh > 0 then
-				ix0, iy0 = qx, qy
-				if ix0 < 0 then ix0 = 0 end
-				if iy0 < 0 then iy0 = 0 end
-				ix1, iy1 = qxw, qyh
-				if ix1 > PFW then ix1 = PFW end
-				if iy1 > PFH then iy1 = PFH end
-				if ix1 > ix0 and iy1 > iy0 then
+			ix0, iy0 = qx, qy
+			if ix0 < 0 then ix0 = 0 end
+			if iy0 < 0 then iy0 = 0 end
+			ix1, iy1 = qxw, qyh
+			if ix1 > PFW then ix1 = PFW end
+			if iy1 > PFH then iy1 = PFH end
+			local validRect = qw > 0 and qh > 0 and ix1 > ix0 and iy1 > iy0
+			if pool and qa > 0 and validRect then
 					local w, h = ix1 - ix0, iy1 - iy0
 					local u0, v0, u1, v1 = q.u0, q.v0, q.u1, q.v1
 					if ix0 ~= qx or iy0 ~= qy or ix1 ~= qxw or iy1 ~= qyh then
@@ -5690,78 +5690,46 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 							perf.showUpdates = perf.showUpdates + 1
 						end
 					end
-				end
 			end
 			bgDrawnN = bgDrawnN + 1
-			if (ar + ag + ab) > 1e-5 then
-				local ix0f, iy0f = qx, qy
-				if ix0f < 0 then ix0f = 0 end
-				if iy0f < 0 then iy0f = 0 end
-				local ix1f, iy1f = qxw, qyh
-				if ix1f > PFW then ix1f = PFW end
-				if iy1f > PFH then iy1f = PFH end
-				if qw > 0 and qh > 0 and ix1f > ix0f and iy1f > iy0f
-					and not (ar <= 0 and ag <= 0 and ab <= 0) then
-					if not fogPool then
-						fogPool = SU.getFogPool()
-						fogN = drawCounts[fogPool.id]
-					end
-					fogN = fogN + 1
-					local tex = fogPool.items[fogN]
-					if not tex then tex = poolTake(fogPool, fogN) end
-					if tex then
-						local px, py = PFX + ix0f, PFY + iy0f
-						if tex._px ~= px or tex._py ~= py then
-							tex._px, tex._py = px, py
-							tex:SetPoint("TOPLEFT", fogPool.layer, "TOPLEFT", px, -py)
-							perf.pointUpdates = perf.pointUpdates + 1
-						end
-						local w, h = ix1f - ix0f, iy1f - iy0f
-						if tex._w ~= w or tex._h ~= h then
-							tex._w, tex._h = w, h
-							tex._fastInfo = nil
-							tex:SetSize(w, h)
-							perf.sizeUpdates = perf.sizeUpdates + 1
-						end
-						if tex._u0 ~= 0 or tex._v0 ~= 0 or tex._u1 ~= 1 or tex._v1 ~= 1 then
-							tex._u0, tex._v0, tex._u1, tex._v1 = 0, 0, 1, 1
-							tex._fastInfo = nil
-							tex:SetTexCoord(0, 0, 0, 1, 1, 0, 1, 1)
-							perf.texcoordUpdates = perf.texcoordUpdates + 1
-						end
-						if tex._cr ~= ar or tex._cg ~= ag or tex._cb ~= ab or tex._ca ~= 1 then
-							tex._cr, tex._cg, tex._cb, tex._ca = ar, ag, ab, 1
-							tex._fastTint = nil
-							tex:SetVertexColor(ar, ag, ab, 1)
-							perf.colorUpdates = perf.colorUpdates + 1
-						end
-						if tex._wantBlend ~= "ADD" then
-							tex._wantBlend = "ADD"
-							perf.blendUpdates = perf.blendUpdates + 1
-							if tex.SetBlendMode then
-								local ok = pcall(tex.SetBlendMode, tex, "ADD")
-								if not ok then
-									pcall(tex.SetBlendMode, tex, "BLEND")
-									tex._wantBlend = "BLEND"
-								end
-							end
-						end
-						if tex._rot ~= 0 then
-							tex._rot = 0
-							perf.rotationUpdates = perf.rotationUpdates + 1
-							if rotationSupported and tex.SetRotation then
-								local ok = pcall(tex.SetRotation, tex, 0)
-								if not ok then rotationSupported = false end
-							end
-						end
-						if not tex._shown then
-							tex._shown = true
-							tex:Show()
-							perf.showUpdates = perf.showUpdates + 1
-						end
-					end
-					bgFogAddN = bgFogAddN + 1
+			if validRect and (ar + ag + ab) > 1e-5 then
+				if not fogPool then
+					fogPool = SU.getFogPool()
+					fogN = drawCounts[fogPool.id]
 				end
+				fogN = fogN + 1
+				local tex = fogPool.items[fogN]
+				if not tex then tex = poolTake(fogPool, fogN) end
+				if tex then
+					local px, py = PFX + ix0, PFY + iy0
+					if tex._px ~= px or tex._py ~= py then
+						tex._px, tex._py = px, py
+						tex:SetPoint("TOPLEFT", fogPool.layer, "TOPLEFT", px, -py)
+						perf.pointUpdates = perf.pointUpdates + 1
+					end
+					local w, h = ix1 - ix0, iy1 - iy0
+					if tex._w ~= w or tex._h ~= h then
+						tex._w, tex._h = w, h
+						tex._fastInfo = nil
+						tex:SetSize(w, h)
+						perf.sizeUpdates = perf.sizeUpdates + 1
+					end
+					-- Fog overlay solids are dedicated ADD colour quads with
+					-- fixed UV/blend/rotation (set once in poolTake); only
+					-- position/size/colour can change.
+					if tex._cr ~= ar or tex._cg ~= ag or tex._cb ~= ab or tex._ca ~= 1 then
+						tex._cr, tex._cg, tex._cb, tex._ca = ar, ag, ab, 1
+						tex._fastTint = nil
+						tex:SetVertexColor(ar, ag, ab, 1)
+						perf.colorUpdates = perf.colorUpdates + 1
+					end
+					if not tex._shown then
+						tex._shown = true
+						tex:Show()
+						perf.showUpdates = perf.showUpdates + 1
+					end
+				end
+				bgFogAddN = bgFogAddN + 1
 			end
 		end
 	end
@@ -6116,7 +6084,71 @@ function Play.Render()
 						if info then
 							local angle = 0
 							if tpl.autoRotate ~= 0 then angle = (b.angle or 0) - halfPiMinus end
-							placeBulletFast(tplPool, info, b.x, b.y, angle)
+							-- Inlined drawBulletFast (0.56.0): removes a Lua
+							-- call per active bullet while keeping the same
+							-- opaque/centred/BLEND placement and property guards.
+							local bx, by = b.x, b.y
+							local x, y = bx - info.hw, by - info.hh
+							local pid = tplPool.id
+							local n = drawCounts[pid] + 1
+							drawCounts[pid] = n
+							local tex = tplPool.items[n]
+							if not tex then tex = poolTake(tplPool, n) end
+							if tex then
+								local px, py = PF_X + x, PF_Y + y
+								if tex._px ~= px or tex._py ~= py then
+									tex._px, tex._py = px, py
+									tex:SetPoint("TOPLEFT", tplPool.layer, "TOPLEFT", px, -py)
+									SU.perf.pointUpdates = SU.perf.pointUpdates + 1
+								end
+								if tex._fastInfo ~= info then
+									local w, h = info.w, info.h
+									if tex._w ~= w or tex._h ~= h then
+										tex._w, tex._h = w, h
+										tex:SetSize(w, h)
+										SU.perf.sizeUpdates = SU.perf.sizeUpdates + 1
+									end
+									local u0, v0, u1, v1 = info.u0, info.v0, info.u1, info.v1
+									if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
+										tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
+										tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+										SU.perf.texcoordUpdates = SU.perf.texcoordUpdates + 1
+									end
+									tex._fastInfo = info
+								end
+								if tex._fastTint ~= 1 then
+									if tex._cr ~= 1 or tex._cg ~= 1 or tex._cb ~= 1 or tex._ca ~= 1 then
+										tex._cr, tex._cg, tex._cb, tex._ca = 1, 1, 1, 1
+										tex:SetVertexColor(1, 1, 1, 1)
+										SU.perf.colorUpdates = SU.perf.colorUpdates + 1
+									end
+									tex._fastTint = 1
+								end
+								if tex._wantBlend ~= "BLEND" then
+									tex._wantBlend = "BLEND"
+									SU.perf.blendUpdates = SU.perf.blendUpdates + 1
+									if tex.SetBlendMode then
+										local ok = pcall(tex.SetBlendMode, tex, "BLEND")
+										if not ok then
+											pcall(tex.SetBlendMode, tex, "BLEND")
+											tex._wantBlend = "BLEND"
+										end
+									end
+								end
+								if tex._rot ~= angle then
+									tex._rot = angle
+									SU.perf.rotationUpdates = SU.perf.rotationUpdates + 1
+									if rotationSupported and tex.SetRotation then
+										local ok = pcall(tex.SetRotation, tex, angle)
+										if not ok then rotationSupported = false end
+									end
+								end
+								if not tex._shown then
+									tex._shown = true
+									tex:Show()
+									SU.perf.showUpdates = SU.perf.showUpdates + 1
+								end
+							end
 						end
 					end
 				else
