@@ -233,6 +233,16 @@ function Frame:SetScript(event, fn) self.scripts[event] = fn end
 function Frame:GetScript(event) return self.scripts[event] end
 function Frame:RegisterEvent(event) self.events[event] = true end
 function Frame:UnregisterEvent(event) self.events[event] = nil end
+function Frame:Show()
+	local was = self.visible
+	self.visible = true
+	if not was and self.scripts and self.scripts.OnShow then self.scripts.OnShow(self) end
+end
+function Frame:Hide()
+	local was = self.visible
+	self.visible = false
+	if was and self.scripts and self.scripts.OnHide then self.scripts.OnHide(self) end
+end
 function Frame:GetScale() return self.scale or 1 end
 function Frame:GetEffectiveScale() return self.scale or 1 end
 function Frame:SetScale(scale) self.scale = scale end

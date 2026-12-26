@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Anm = T.Anm
-H.eq(T.VERSION, "0.72.0", "addon version")
+H.eq(T.VERSION, "0.73.0", "addon version")
 
 local function sheetList(stageId)
 	local pack = T.Stage1.LoadPack()
@@ -205,10 +205,25 @@ H.eq(sim.timelineTime, frozenTime, "timelineTime still frozen after ANM event")
 env.keyUp(frame, "RIGHT")
 
 -- 5. Stage switch rebinds every pool texture to the new stage's sheets and
--- warms the new stage's sheets.
+-- warms the new stage's sheets. Pool rebinding is spread over update ticks
+-- with bounded per-frame work while the menu shows a Loading status.
 H.check(Play.SetStage(6), "switch to Stage 6")
 H.eq(Play._GetStageId(), 6, "active stage 6")
 H.eq(Play._GetPhase(), "menu", "stage switch returns to menu")
+local load6 = Play._GetStageLoadState()
+H.check(load6.active, "stage switch starts incremental pool rebind")
+H.check(load6.poolTotal > 0, "stage switch queued pooled texture rebinds")
+H.contains(Play._GetStatusText(), "Loading Stage 6", "menu shows loading status during rebind")
+local loadFrames = 0
+while Play._GetStageLoadState().active and loadFrames < 60 do
+	env.step(1 / 60)
+	loadFrames = loadFrames + 1
+	H.check(Play._GetStageLoadState().lastFrameOps <= load6.budget, "bounded stage-load work per frame")
+end
+H.check(not Play._GetStageLoadState().active, "stage load completes across frames")
+H.check(loadFrames >= 1 and loadFrames <= 30, "stage load finishes in bounded frames (" .. loadFrames .. ")")
+H.check(Play._GetStageLoadState().maxFrameOps <= load6.budget, "no frame exceeded stage-load budget")
+H.check(Play._GetStageLoadState().flushOps == 0, "incremental load needed no synchronous flush")
 local pack6, sheets6 = sheetList(6)
 local warm6 = Play._GetWarmTextures()
 for _, sh in ipairs(sheets6) do

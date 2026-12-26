@@ -159,6 +159,22 @@ Settings.LOW_GFX_NAMES = LOW_GFX_NAMES
 local lowGfxActive = false
 local lowGfxOriginals = nil
 local lowGfxWrites = nil
+-- Auto-low graphics lifecycle: a short debounce absorbs transient frame
+-- hide/show pairs (menu/stage transitions, fullscreen refreshes) so the
+-- graphics CVar set is applied once per logical window open and restored only
+-- when the window truly closes or the setting is turned off.
+Settings.LOW_GFX_HIDE_DEBOUNCE = 0.2
+local lowGfxStats = {
+	applyCount = 0,
+	restoreCount = 0,
+	writeCalls = 0,
+	skippedEqual = 0,
+	alreadyActive = 0,
+	debounceScheduled = 0,
+	debounceCancelled = 0,
+	debounceRestores = 0,
+}
+local lowGfxDebounce = { pending = false, elapsed = 0, frame = nil }
 local GRAPHICS_PRESET_SET = {}
 for i = 1, #Settings.GRAPHICS_PRESET_CVARS do
 	GRAPHICS_PRESET_SET[Settings.GRAPHICS_PRESET_CVARS[i]] = true
@@ -183,6 +199,7 @@ end
 local function writeCVar(name, value)
 	local fn = rawget(_G, "SetCVar")
 	if type(fn) ~= "function" then return false end
+	lowGfxStats.writeCalls = lowGfxStats.writeCalls + 1
 	local ok, res = pcall(fn, name, value)
 	if not ok then return false end
 	if res == false then return false end
@@ -422,6 +439,9 @@ local function restoreOriginals(originals)
 	local function write(name, value)
 		if writeCVar(name, value) then count = count + 1 end
 	end
+	local function writeIfChanged(name, value)
+		if not sameCVarValue(readCVar(name), value) then write(name, value) end
+	end
 	local function reassertIndividuals()
 		for i = 1, #order do
 			local name = order[i]
@@ -434,8 +454,9 @@ local function restoreOriginals(originals)
 	-- preset (which may cascade and rewrite dependent CVars), and finally
 	-- re-assert every saved original that a preset cascade disturbed so the
 	-- exact presets and all individual originals are present at the end.
-	for i = 1, #order do write(order[i], saved[order[i]]) end
-	for i = 1, #presets do write(presets[i].name, presets[i].value) end
+	-- Values already equal to their saved original are not written again.
+	for i = 1, #order do writeIfChanged(order[i], saved[order[i]]) end
+	for i = 1, #presets do writeIfChanged(presets[i].name, presets[i].value) end
 	reassertIndividuals()
 	for pass = 1, 2 do
 		local changed = false
@@ -455,6 +476,19 @@ function Settings.IsLowGraphicsActive()
 	return lowGfxActive == true
 end
 
+function Settings.IsLowGraphicsDebouncePending()
+	return lowGfxDebounce.pending == true, lowGfxDebounce.elapsed or 0
+end
+
+function Settings.GetLowGraphicsStats()
+	local copy = {}
+	for k, v in pairs(lowGfxStats) do copy[k] = v end
+	copy.debouncePending = lowGfxDebounce.pending == true
+	copy.debounceElapsed = lowGfxDebounce.elapsed or 0
+	copy.debounceSeconds = Settings.LOW_GFX_HIDE_DEBOUNCE
+	return copy
+end
+
 function Settings.GetLowGraphicsState()
 	local copy = {}
 	local count = 0
@@ -464,14 +498,30 @@ function Settings.GetLowGraphicsState()
 			count = count + 1
 		end
 	end
-	return { active = lowGfxActive == true, originals = copy, count = count }
+	return {
+		active = lowGfxActive == true, originals = copy, count = count,
+		applyCount = lowGfxStats.applyCount,
+		restoreCount = lowGfxStats.restoreCount,
+		writeCalls = lowGfxStats.writeCalls,
+		skippedEqual = lowGfxStats.skippedEqual,
+		debouncePending = lowGfxDebounce.pending == true,
+		debounceElapsed = lowGfxDebounce.elapsed or 0,
+	}
+end
+
+local function cvarsEquivalent(a, b)
+	return tostring(a) == tostring(b)
 end
 
 -- Lower existing safe visual CVars to their minimal values once, recording
 -- each exact original value in runtime state and a plain pending SavedVariables
 -- snapshot. Repeated calls while active are no-ops (no per-frame SetCVar).
+-- Targets already at their desired value are not written again.
 function Settings.ApplyLowGraphics()
-	if lowGfxActive then return false end
+	if lowGfxActive then
+		lowGfxStats.alreadyActive = lowGfxStats.alreadyActive + 1
+		return false
+	end
 	-- Snapshot every readable original BEFORE changing anything: setting the
 	-- graphicsQuality/raidGraphicsQuality presets can cascade and rewrite
 	-- dependent CVars, while the explicit individual targets below still
@@ -490,14 +540,26 @@ function Settings.ApplyLowGraphics()
 	lowGfxWrites = writes
 	for i = 1, #Settings.LOW_GFX_TARGETS do
 		local name, low = Settings.LOW_GFX_TARGETS[i][1], Settings.LOW_GFX_TARGETS[i][2]
-		local ok = writeCVar(name, low)
-		local after = readCVar(name)
-		writes[name] = {
-			existed = originals[name] ~= nil,
-			ok = ok == true,
-			after = (after ~= nil and validCVarValue(after)) and after or nil,
-		}
+		local current = readCVar(name)
+		if current ~= nil and validCVarValue(current) and cvarsEquivalent(current, low) then
+			lowGfxStats.skippedEqual = lowGfxStats.skippedEqual + 1
+			writes[name] = {
+				existed = true,
+				ok = true,
+				skipped = true,
+				after = current,
+			}
+		else
+			local ok = writeCVar(name, low)
+			local after = readCVar(name)
+			writes[name] = {
+				existed = originals[name] ~= nil,
+				ok = ok == true,
+				after = (after ~= nil and validCVarValue(after)) and after or nil,
+			}
+		end
 	end
+	lowGfxStats.applyCount = lowGfxStats.applyCount + 1
 	persistLowGfx(originals)
 	return true
 end
@@ -505,6 +567,7 @@ end
 -- Restore the exact originals captured by ApplyLowGraphics (or a pending
 -- snapshot persisted in SavedVariables) and clear the pending state.
 function Settings.RestoreLowGraphics()
+	Settings.CancelLowGraphicsDebounce()
 	local db = rawget(_G, "FlightpathTouhouDB")
 	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
 	local pending = play and type(play.lowGfx) == "table" and play.lowGfx or nil
@@ -517,6 +580,7 @@ function Settings.RestoreLowGraphics()
 	if originals ~= nil then
 		restoreOriginals(originals)
 		restored = true
+		lowGfxStats.restoreCount = lowGfxStats.restoreCount + 1
 	end
 	lowGfxActive = false
 	lowGfxOriginals = nil
@@ -537,7 +601,9 @@ function Settings.RestorePendingLowGraphics()
 		if pending ~= nil then play.lowGfx = nil end
 		return false
 	end
+	Settings.CancelLowGraphicsDebounce()
 	restoreOriginals(pending.originals)
+	lowGfxStats.restoreCount = lowGfxStats.restoreCount + 1
 	play.lowGfx = nil
 	lowGfxActive = false
 	lowGfxOriginals = nil
@@ -545,14 +611,100 @@ function Settings.RestorePendingLowGraphics()
 	return true
 end
 
--- Transition-only sync called on play-window open/close/visibility changes
--- and setting toggles: visible + enabled lowers; anything else restores.
+-- Setting-toggle/refresh sync: turning the setting off restores immediately;
+-- an enabled window visible applies once and stays applied. A hidden window
+-- with the setting enabled does nothing here (frame OnHide debounces and a
+-- true close restores explicitly), so transient hide/show pairs never thrash
+-- graphics CVars.
 function Settings.SyncLowGraphics(visible)
-	if visible and Settings.GetAutoLowGfx() then
+	if not Settings.GetAutoLowGfx() then
+		Settings.CancelLowGraphicsDebounce()
+		Settings.RestoreLowGraphics()
+	elseif visible then
+		Settings.CancelLowGraphicsDebounce()
 		if not lowGfxActive then Settings.ApplyLowGraphics() end
-	else
+	end
+end
+
+function Settings.CancelLowGraphicsDebounce()
+	local d = lowGfxDebounce
+	if d.pending then
+		lowGfxStats.debounceCancelled = lowGfxStats.debounceCancelled + 1
+	end
+	d.pending = false
+	d.elapsed = 0
+	if d.frame then d.frame:Hide() end
+end
+
+local function lowGfxDebounceFrame()
+	local d = lowGfxDebounce
+	if not d.frame then
+		local f = CreateFrame("Frame")
+		d.frame = f
+		f:SetScript("OnUpdate", function(_, elapsed)
+			Settings.LowGraphicsDebounceTick(elapsed)
+		end)
+		f:Hide()
+	end
+	return d.frame
+end
+
+function Settings.LowGraphicsDebounceTick(elapsed)
+	local d = lowGfxDebounce
+	if not d.pending then
+		if d.frame then d.frame:Hide() end
+		return
+	end
+	if not Settings.GetAutoLowGfx() then
+		Settings.RestoreLowGraphics()
+		return
+	end
+	elapsed = tonumber(elapsed) or 0
+	if elapsed < 0 then elapsed = 0 end
+	if elapsed > 0.5 then elapsed = 0.5 end
+	d.elapsed = (d.elapsed or 0) + elapsed
+	if d.elapsed >= Settings.LOW_GFX_HIDE_DEBOUNCE then
+		d.pending = false
+		d.elapsed = 0
+		if d.frame then d.frame:Hide() end
+		lowGfxStats.debounceRestores = lowGfxStats.debounceRestores + 1
 		Settings.RestoreLowGraphics()
 	end
+end
+
+-- Logical play-window lifecycle: opened = visible + enabled applies once and
+-- stays applied; hidden is debounced so transient hide/show pairs do not
+-- thrash graphics CVars; closed restores immediately.
+function Settings.LowGraphicsWindowOpened()
+	Settings.CancelLowGraphicsDebounce()
+	if Settings.GetAutoLowGfx() and not lowGfxActive then
+		Settings.ApplyLowGraphics()
+	end
+end
+
+-- Frame OnShow handler: cancel any pending hide debounce and keep/apply the
+-- active lowering without rewriting CVars when it is already active.
+function Settings.LowGraphicsWindowShown()
+	Settings.LowGraphicsWindowOpened()
+end
+
+function Settings.LowGraphicsWindowHidden()
+	Settings.CancelLowGraphicsDebounce()
+	if not lowGfxActive then return end
+	if not Settings.GetAutoLowGfx() then
+		Settings.RestoreLowGraphics()
+		return
+	end
+	local d = lowGfxDebounce
+	d.pending = true
+	d.elapsed = 0
+	lowGfxStats.debounceScheduled = lowGfxStats.debounceScheduled + 1
+	lowGfxDebounceFrame():Show()
+end
+
+function Settings.LowGraphicsWindowClosed()
+	Settings.CancelLowGraphicsDebounce()
+	Settings.RestoreLowGraphics()
 end
 
 local function fmtProbeValue(value)
@@ -601,10 +753,12 @@ function Settings.FormatLowGraphicsProbe()
 	local probe = Settings.ProbeLowGraphics()
 	local lines = {}
 	lines[#lines + 1] = string.format(
-		"lowgfx probe: autoLowGfx=%s active=%s targets=%d originals=%d",
+		"lowgfx probe: autoLowGfx=%s active=%s targets=%d originals=%d applies=%d restores=%d writeCalls=%d skippedEqual=%d pending=%s",
 		probe.autoLowGfx and "on" or "off",
 		probe.active and "on" or "off",
-		probe.targetCount, probe.originalCount)
+		probe.targetCount, probe.originalCount,
+		lowGfxStats.applyCount, lowGfxStats.restoreCount, lowGfxStats.writeCalls,
+		lowGfxStats.skippedEqual, lowGfxDebounce.pending and "yes" or "no")
 	for i = 1, #probe.rows do
 		local row = probe.rows[i]
 		local writeText = "untried"

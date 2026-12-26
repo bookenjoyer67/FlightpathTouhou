@@ -61,7 +61,7 @@ local pauseBtn, restartBtn, closeBtn
 local stageRestored = false
 local pools = {}
 local warmFrame, warmTextures = nil, {}
-local preloadStats = { stage = nil, sheets = 0, added = 0 }
+local preloadStats = { stage = nil, sheets = 0, added = 0, rebound = 0, removed = 0 }
 
 -- Settings panel widgets, mid-stage save helpers and periodic save state
 -- (kept in tables so the module stays within Lua 5.1's 200-local limit).
@@ -138,6 +138,183 @@ SU.spriteCache = {}
 SU.emptyOpts = {}
 SU.enemyOpts = {}
 SU.laserOpts = {}
+-- Stage switch/start work instrumentation (0.73.0): records the work done by
+-- the synchronous stage-select/restart path (mock API work via
+-- debugprofilestop when available, pool/texture creation, warm sheet
+-- add/rebind/remove, graphics CVar writes, GC runs) so regression tests and
+-- /fpttouhou perf can guard against single-switch stalls.
+SU.stageSwitch = { count = 0, last = nil, byKind = {} }
+SU.stageClockMs = function()
+	local fn = rawget(_G, "debugprofilestop")
+	if type(fn) == "function" then
+		local ok, v = pcall(fn)
+		if ok and type(v) == "number" and v == v then return v end
+	end
+	local clk = rawget(_G, "os") and os.clock
+	if type(clk) == "function" then return clk() * 1000 end
+	return 0
+end
+SU.stageSwitchBegin = function()
+	local P = SU.perf
+	local sg = T.Settings and T.Settings.GetLowGraphicsStats and T.Settings.GetLowGraphicsStats() or nil
+	return {
+		t = SU.stageClockMs(),
+		poolCreated = P.poolCreated or 0,
+		point = P.pointUpdates or 0,
+		text = P.textUpdates or 0,
+		lowWrites = sg and sg.writeCalls or 0,
+		lowApplies = sg and sg.applyCount or 0,
+		lowRestores = sg and sg.restoreCount or 0,
+	}
+end
+SU.stageSwitchEnd = function(kind, sid, b)
+	local P = SU.perf
+	local sg = T.Settings and T.Settings.GetLowGraphicsStats and T.Settings.GetLowGraphicsStats() or nil
+	local e = {
+		kind = kind, stage = sid,
+		durationMs = SU.stageClockMs() - (b and b.t or 0),
+		poolCreated = (P.poolCreated or 0) - (b and b.poolCreated or 0),
+		pointUpdates = (P.pointUpdates or 0) - (b and b.point or 0),
+		textUpdates = (P.textUpdates or 0) - (b and b.text or 0),
+		cvarWrites = (sg and sg.writeCalls or 0) - (b and b.lowWrites or 0),
+		lowGfxApplies = (sg and sg.applyCount or 0) - (b and b.lowApplies or 0),
+		lowGfxRestores = (sg and sg.restoreCount or 0) - (b and b.lowRestores or 0),
+		warmAdded = preloadStats.added or 0,
+		warmRebound = preloadStats.rebound or 0,
+		warmRemoved = preloadStats.removed or 0,
+		gcRuns = SU.gc.runs or 0,
+	}
+	local st = SU.stageSwitch
+	st.count = (st.count or 0) + 1
+	st.last = e
+	st.byKind[kind] = e
+	return e
+end
+-- Incremental stage-switch resource loading (0.73.0): when a switch happens
+-- while pools from a previous run exist, rebinding every pooled texture to
+-- the new stage's sheets (hundreds of SetTexture calls) is spread over update
+-- ticks with a visible footer Loading progress instead of blocking one frame.
+-- Starting/opening/replaying flushes any remainder first so gameplay never
+-- draws a stale sheet; tiny menu switches (no pools) complete immediately.
+SU.STAGE_LOAD_BUDGET = 32
+SU.stageLoad = {
+	active = false, stage = nil, jobs = nil, jobIndex = 1,
+	poolTotal = 0, poolDone = 0, jobsTotal = 0, jobsDone = 0,
+	frames = 0, totalOps = 0, lastFrameOps = 0, maxFrameOps = 0,
+	flushOps = 0, lastStage = nil, lastResult = nil,
+}
+SU.cancelStageLoad = function()
+	local sl = SU.stageLoad
+	sl.active = false
+	sl.stage = nil
+	sl.jobs = nil
+	sl.jobIndex = 1
+end
+SU.beginStageLoad = function(stageId, jobs)
+	local sl = SU.stageLoad
+	sl.active = false
+	sl.stage = nil
+	sl.jobs = nil
+	sl.jobIndex = 1
+	if type(jobs) ~= "table" or #jobs == 0 then
+		sl.lastStage = stageId
+		sl.lastResult = nil
+		return false
+	end
+	local total = 0
+	for i = 1, #jobs do
+		local job = jobs[i]
+		local n = job.pool and type(job.pool.items) == "table" and #job.pool.items or 0
+		job.index = 1
+		job.count = n
+		total = total + n
+	end
+	sl.active = true
+	sl.stage = stageId
+	sl.jobs = jobs
+	sl.jobIndex = 1
+	sl.poolTotal = total
+	sl.poolDone = 0
+	sl.jobsTotal = #jobs
+	sl.jobsDone = 0
+	sl.frames = 0
+	sl.totalOps = 0
+	sl.lastFrameOps = 0
+	sl.maxFrameOps = 0
+	sl.flushOps = 0
+	sl.lastStage = stageId
+	sl.lastResult = nil
+	return true
+end
+SU.processStageLoad = function(budget, isFlush)
+	local sl = SU.stageLoad
+	if not sl.active or not sl.jobs then return 0 end
+	budget = tonumber(budget) or SU.STAGE_LOAD_BUDGET
+	local jobs = sl.jobs
+	local idx = sl.jobIndex or 1
+	local used = 0
+	while idx <= #jobs do
+		local job = jobs[idx]
+		local pool = job.pool
+		local path = job.path
+		local items = pool and pool.items
+		local n = job.count or (type(items) == "table" and #items or 0)
+		local i = job.index or 1
+		while i <= n do
+			local t = items and items[i]
+			if t then
+				if t.SetTexture then t:SetTexture(path) end
+				if t._shown then t:Hide(); t._shown = false end
+				t._bToken = nil
+			end
+			i = i + 1
+			used = used + 1
+			sl.poolDone = sl.poolDone + 1
+			if not isFlush and used >= budget then break end
+		end
+		job.index = i
+		if i > n then
+			if pool then
+				pool.path = path
+				pool.shown = 0
+				pool.epoch = SU.sheetEpoch
+			end
+			sl.jobsDone = sl.jobsDone + 1
+			idx = idx + 1
+		end
+		if not isFlush and used >= budget then break end
+	end
+	sl.jobIndex = idx
+	sl.totalOps = sl.totalOps + used
+	if isFlush then
+		sl.flushOps = sl.flushOps + used
+	else
+		sl.frames = sl.frames + 1
+		sl.lastFrameOps = used
+		if used > sl.maxFrameOps then sl.maxFrameOps = used end
+	end
+	if idx > #jobs then
+		sl.active = false
+		sl.stage = nil
+		sl.jobs = nil
+		sl.jobIndex = 1
+		sl.lastResult = {
+			stage = sl.lastStage, poolTotal = sl.poolTotal, poolDone = sl.poolDone,
+			jobsTotal = sl.jobsTotal, jobsDone = sl.jobsDone,
+			frames = sl.frames, totalOps = sl.totalOps,
+			maxFrameOps = sl.maxFrameOps, flushOps = sl.flushOps,
+		}
+		if SU.refreshFooterSafe then SU.refreshFooterSafe() end
+	end
+	return used
+end
+SU.flushStageLoad = function()
+	local sl = SU.stageLoad
+	if not sl.active then return 0 end
+	local used = SU.processStageLoad(math.huge, true)
+	if SU.refreshFooterSafe then SU.refreshFooterSafe() end
+	return used
+end
 -- Closed-window memory release state/counters (0.50.0): closing the play
 -- window releases every pooled texture/region, warm sheet texture, cache,
 -- stage/ANM/background reference immediately and forces a Lua GC pass;
@@ -318,16 +495,28 @@ local function ensureData()
 			s = resolveStage(d, 1)
 		end
 		if s then data = d; stageData = s end
+		SU.sheetCacheByStage = SU.sheetCacheByStage or {}
 		SU.refreshDrawSheetCache()
 	end
 	return data
 end
 
-local function refreshStageData()
+local function refreshStageData(deferPoolJobs)
 	if not data then ensureData() end
 	if not data then return nil end
-	stageData = resolveStage(data, activeStageId)
-	SU.refreshDrawSheetCache()
+	local prev = stageData
+	local s = resolveStage(data, activeStageId)
+	stageData = s
+	-- Only rebuild/rebind the sheet caches when the selected stage data
+	-- actually changes; Restart/Open on the same stage reuse the cached
+	-- tables and keep the current sheet epoch. When deferPoolJobs is true
+	-- refreshDrawSheetCache returns pooled-texture rebind jobs instead of
+	-- applying them synchronously (spread across ticks by the stage loader).
+	if s ~= prev or SU.sheetStageData ~= s then
+		SU.pendingPoolJobs = SU.refreshDrawSheetCache(deferPoolJobs == true)
+	else
+		SU.pendingPoolJobs = nil
+	end
 	return stageData
 end
 
@@ -793,41 +982,72 @@ end
 SU.drawSheetValid = {}
 SU.drawSheetPath = {}
 SU.sheetEpoch = 1
-SU.refreshDrawSheetCache = function()
+-- Per-stage sheet validity/path tables cache (same stageData table -> reuse
+-- already-built tables instead of re-scanning every stage switch). Cleared on
+-- closed-window release; per-stage tables are invalidated with the data pack.
+SU.sheetCacheByStage = {}
+SU.sheetStageData = nil
+SU.refreshDrawSheetCache = function(deferPoolJobs)
 	local sheets = stageSheets()
-	local valid, paths = {}, {}
-	if sheets then
-		for k, v in pairs(sheets) do
-			valid[k] = true
-			paths[k] = v.path
+	local owner = stageData
+	local cached = owner and SU.sheetCacheByStage[owner] or nil
+	local valid, paths
+	if cached then
+		valid, paths = cached.valid, cached.paths
+	else
+		valid, paths = {}, {}
+		if sheets then
+			for k, v in pairs(sheets) do
+				valid[k] = true
+				paths[k] = v.path
+			end
 		end
+		if owner then SU.sheetCacheByStage[owner] = { valid = valid, paths = paths } end
 	end
 	SU.sheetEpoch = (SU.sheetEpoch or 0) + 1
 	SU.drawSheetValid = valid
 	SU.drawSheetPath = paths
-	-- Rebind existing (hidden) pools immediately on a stage switch so they do
-	-- not keep the previous stage's TGA file referenced until their next draw.
+	SU.sheetStageData = owner
+	local jobs = deferPoolJobs and {} or nil
+	-- Rebind existing (hidden) pools on a stage switch so they do not keep the
+	-- previous stage's TGA file referenced until their next draw. Pools whose
+	-- sheet path is unchanged (shared sheets) are skipped; when deferred, the
+	-- per-item SetTexture calls are returned as jobs for the bounded loader.
 	for _, pool in pairs(pools) do
 		if type(pool) == "table" and pool.sheet and not pool.solid then
 			local path = paths[pool.sheet]
 			if path and pool.path ~= path then
-				pool.path = path
-				local items = pool.items
-				if type(items) == "table" then
-					for i = 1, #items do
-						local t = items[i]
-						if t then
-							if t.SetTexture then t:SetTexture(path) end
-							if t._shown then t:Hide(); t._shown = false end
-							t._bToken = nil
+				if jobs then
+					local items = pool.items
+					if type(items) == "table" and #items > 0 then
+						jobs[#jobs + 1] = { pool = pool, path = path }
+					else
+						pool.path = path
+						pool.shown = 0
+						pool.epoch = SU.sheetEpoch
+					end
+				else
+					pool.path = path
+					local items = pool.items
+					if type(items) == "table" then
+						for i = 1, #items do
+							local t = items[i]
+							if t then
+								if t.SetTexture then t:SetTexture(path) end
+								if t._shown then t:Hide(); t._shown = false end
+								t._bToken = nil
+							end
 						end
 					end
+					pool.shown = 0
+					pool.epoch = SU.sheetEpoch
 				end
-				pool.shown = 0
+			elseif path then
+				pool.epoch = SU.sheetEpoch
 			end
-			if path then pool.epoch = SU.sheetEpoch end
 		end
 	end
+	if jobs then return jobs end
 end
 
 -- Both enemy ANM files are loaded at the same source offset (ANM_OFFSET_ENEMY),
@@ -877,36 +1097,67 @@ local function preloadStageTextures()
 	end
 	table.sort(keys)
 	-- Drop warm textures from previously selected stages so switching stages
-	-- does not accumulate one small texture region per sheet across all 7 stages.
+	-- does not accumulate one small texture region per sheet across all 7
+	-- stages. Stale regions are reused one-for-one for the new stage's sheet
+	-- paths instead of detaching and creating fresh regions, keeping the
+	-- region count stable and avoiding a per-switch allocation burst.
 	local stale = {}
 	for path in pairs(warmTextures) do
 		if not wanted[path] then stale[#stale + 1] = path end
 	end
+	table.sort(stale)
+	local spare = {}
 	for i = 1, #stale do
-		SU.detachTexture(warmTextures[stale[i]])
-		warmTextures[stale[i]] = nil
+		local path = stale[i]
+		local t = warmTextures[path]
+		warmTextures[path] = nil
+		if t then spare[#spare + 1] = t end
 	end
-	local added = 0
+	local added, rebound = 0, 0
+	local seenPath = {}
 	for i = 1, #keys do
 		local sh = sheets[keys[i]]
 		local path = sh and sh.path
-		if path and not warmTextures[path] then
-			local t = warmFrame:CreateTexture(nil, "ARTWORK")
-			t:SetPoint("TOPLEFT", warmFrame, "TOPLEFT", 0, 0)
-			t:SetSize(2, 2)
-			t:SetTexture(path)
-			t:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
-			t:SetVertexColor(1, 1, 1, 1)
-			t:SetAlpha(0.01)
-			t:Show()
-			warmTextures[path] = t
-			added = added + 1
+		if path and not seenPath[path] then
+			seenPath[path] = true
+			if not warmTextures[path] then
+				local t = spare[#spare]
+				if t then
+					spare[#spare] = nil
+					t:SetTexture(path)
+					if t._shown then t:Hide(); t._shown = false end
+					t._bToken = nil
+					t:Show()
+					t._shown = true
+					warmTextures[path] = t
+					rebound = rebound + 1
+				else
+					t = warmFrame:CreateTexture(nil, "ARTWORK")
+					t:SetPoint("TOPLEFT", warmFrame, "TOPLEFT", 0, 0)
+					t:SetSize(2, 2)
+					t:SetTexture(path)
+					t:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
+					t:SetVertexColor(1, 1, 1, 1)
+					t:SetAlpha(0.01)
+					t:Show()
+					t._shown = true
+					warmTextures[path] = t
+					added = added + 1
+				end
+			end
 		end
+	end
+	local removed = 0
+	for i = 1, #spare do
+		SU.detachTexture(spare[i])
+		removed = removed + 1
 	end
 	preloadStats.stage = activeStageId
 	preloadStats.sheets = #keys
 	preloadStats.added = added
-	return added
+	preloadStats.rebound = rebound
+	preloadStats.removed = removed
+	return added + rebound
 end
 
 ------------------------------------------------------------------------ widgets
@@ -1287,6 +1538,7 @@ end
 -- so the reclaim happens right away instead of waiting for WoW's automatic
 -- GC threshold or an idle delay. Also called by Play.Close.
 SU.releaseAll = function(reason)
+	SU.cancelStageLoad()
 	local elapsed = SU.gc.elapsed or 0
 	if SU.gc.pending and phase ~= "hidden" then SU.cancelGC() end
 	SU.gc.pending = false
@@ -1300,6 +1552,10 @@ SU.releaseAll = function(reason)
 	SU.fileCacheKey, SU.fileCacheFile = nil, nil
 	local freedSheetEntries = 0
 	for _ in pairs(SU.drawSheetValid) do freedSheetEntries = freedSheetEntries + 1 end
+	local freedStageSheets = 0
+	for _ in pairs(SU.sheetCacheByStage or {}) do freedStageSheets = freedStageSheets + 1 end
+	SU.sheetCacheByStage = {}
+	SU.sheetStageData = nil
 	SU.drawSheetValid = {}
 	SU.drawSheetPath = {}
 	SU.sheetEpoch = (SU.sheetEpoch or 0) + 1
@@ -1333,6 +1589,8 @@ SU.releaseAll = function(reason)
 	preloadStats.stage = nil
 	preloadStats.sheets = 0
 	preloadStats.added = 0
+	preloadStats.rebound = 0
+	preloadStats.removed = 0
 	local g = SU.gc
 	g.runs = g.runs + 1
 	g.freedPools = g.freedPools + freedPools
@@ -4266,6 +4524,13 @@ function SU.buildBoardWidgets(parent)
 	ui.panel:Hide()
 end
 
+local function stopMusicNow()
+	if currentMusic then
+		currentMusic = nil
+		if type(StopMusic) == "function" then pcall(StopMusic) end
+	end
+end
+
 local function buildUI()
 	if frame then return true end
 	data = ensureData()
@@ -4542,7 +4807,9 @@ local function buildUI()
 		pcall(frame.RegisterEvent, frame, "DISPLAY_SIZE_CHANGED")
 	end
 	frame:SetScript("OnShow", function()
-		if T.Settings and T.Settings.SyncLowGraphics then
+		if T.Settings and T.Settings.LowGraphicsWindowShown then
+			T.Settings.LowGraphicsWindowShown()
+		elseif T.Settings and T.Settings.SyncLowGraphics then
 			T.Settings.SyncLowGraphics(true)
 		end
 	end)
@@ -4550,7 +4817,11 @@ local function buildUI()
 		Play.StopCapture()
 		stopMusicNow()
 		if phase ~= "hidden" then phase = "hidden" end
-		if T.Settings and T.Settings.SyncLowGraphics then
+		-- Debounce transient hide/show pairs (stage/menu/fullscreen
+		-- transitions); only a sustained hide restores graphics CVars.
+		if T.Settings and T.Settings.LowGraphicsWindowHidden then
+			T.Settings.LowGraphicsWindowHidden()
+		elseif T.Settings and T.Settings.SyncLowGraphics then
 			T.Settings.SyncLowGraphics(false)
 		end
 	end)
@@ -4604,12 +4875,8 @@ end
 -- WoW's Music channel (PlayMusic) is the only looping, gapless playback path
 -- available to addons. It cannot resume mid-track, so pausing stops the music
 -- and resuming restarts the current stage/boss theme.
-local function stopMusicNow()
-	if currentMusic then
-		currentMusic = nil
-		if type(StopMusic) == "function" then pcall(StopMusic) end
-	end
-end
+-- (stopMusicNow is declared above buildUI so the frame OnHide closure sees
+-- the local instead of a nil global.)
 
 function SU.musicEnabled()
 	return not T.Settings or T.Settings.GetBool("music")
@@ -4937,9 +5204,17 @@ local function refreshFooter()
 		local sid = stageInfo()
 		local practice = SU.practiceMenuActive() and true or false
 		local hasSave = SU.currentSave() ~= nil
-		if fc.sid ~= sid or fc.practice ~= practice or fc.hasSave ~= hasSave then
+		local sl = SU.stageLoad
+		local loading = sl and sl.active == true
+		local loadStage = loading and sl.stage or 0
+		local loadDone = loading and sl.poolDone or 0
+		local loadTotal = loading and sl.poolTotal or 0
+		if fc.sid ~= sid or fc.practice ~= practice or fc.hasSave ~= hasSave
+			or fc.loading ~= loading or fc.loadStage ~= loadStage
+			or fc.loadDone ~= loadDone or fc.loadTotal ~= loadTotal then
 			needText = true
 			fc.sid, fc.practice, fc.hasSave = sid, practice, hasSave
+			fc.loading, fc.loadStage, fc.loadDone, fc.loadTotal = loading, loadStage, loadDone, loadTotal
 		end
 	elseif phase == "gameover" or phase == "clear" then
 		local sc = sim and (sim.score or 0) or 0
@@ -4971,12 +5246,16 @@ local function refreshFooter()
 			text = "Stage clear!  -  " .. summaryText()
 		elseif phase == "menu" then
 			local sid = fc.sid or stageInfo()
-			if SU.practiceMenuActive() then
+			if fc.loading and fc.loadTotal and fc.loadTotal > 0 then
+				local pct = floor(((fc.loadDone or 0) * 100) / fc.loadTotal)
+				if pct > 100 then pct = 100 end
+				text = "Loading Stage " .. tostring(fc.loadStage or sid) .. "...  " .. pct .. "%"
+			elseif SU.practiceMenuActive() then
 				text = "Stage " .. sid .. " practice menu  -  click Start Practice Stage " .. sid
 			else
 				text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
 			end
-			if SU.currentSave() then text = text .. " or Resume Run" end
+			if not fc.loading and SU.currentSave() then text = text .. " or Resume Run" end
 		elseif phase == "hidden" then
 			text = "Closed"
 		end
@@ -5291,6 +5570,8 @@ end
 
 function Play.Restart()
 	if not buildUI() then return end
+	SU.flushStageLoad()
+	local sw = SU.stageSwitchBegin()
 	refreshStageData()
 	refreshStageLabels()
 	preloadStageTextures()
@@ -5311,14 +5592,17 @@ function Play.Restart()
 		phase = "paused"
 		showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
 		refreshFooter()
+		SU.stageSwitchEnd("start", activeStageId, sw)
 		return
 	end
 	refreshFooter()
 	Play.Render()
+	SU.stageSwitchEnd("start", activeStageId, sw)
 end
 
 function Play.ResumeSavedRun()
 	if not buildUI() then return false end
+	SU.flushStageLoad()
 	local save = SU.currentSave()
 	if not save then return false end
 	if not SU.stageAllowed(save.stage) then return false end
@@ -5584,6 +5868,7 @@ end
 -- unlocks; it only reproduces the recorded inputs and stage selection.
 function Play.StartReplay(record)
 	if not buildUI() then return false end
+	SU.flushStageLoad()
 	if not (T.Replay and T.Replay.Validate) then return false end
 	local rec = T.Replay.Validate(record, SU.saveStageExists)
 	if not rec then return false end
@@ -5607,7 +5892,9 @@ function Play.StartReplay(record)
 	refreshStageLabels()
 	phase = "playing"
 	if frame then frame:Show() end
-	if T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(true) end
+	if T.Settings and T.Settings.LowGraphicsWindowOpened then
+		T.Settings.LowGraphicsWindowOpened()
+	elseif T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(true) end
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
@@ -5685,6 +5972,7 @@ function Play.Open()
 	-- Reopening before or after the delayed GC cancels any pending timer and
 	-- rebuilds data/pools/warm textures/caches if they were released.
 	SU.cancelGC()
+	SU.flushStageLoad()
 	Play.RefreshLayoutScale()
 	refreshStageData()
 	refreshStageLabels()
@@ -5709,12 +5997,59 @@ function Play.Open()
 			menuDescription(sid, shortName),
 			SU.startLabel(sid), false, true, save ~= nil)
 		frame:Show()
-		if T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(true) end
+		if T.Settings and T.Settings.LowGraphicsWindowOpened then
+			T.Settings.LowGraphicsWindowOpened()
+		elseif T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(true) end
 		if T.Leaderboard and T.Leaderboard.OnWindowOpened then T.Leaderboard.OnWindowOpened() end
 		refreshFooter()
 		Play.Render()
 	end
 	return true
+end
+
+-- Switch the active stage while the play window stays logically open. This
+-- updates the stage data/labels/menu card in place instead of hiding and
+-- reopening the window: no graphics-CVar restore/reapply, no leaderboard
+-- channel churn, no pool teardown/recreation and no duplicate sheet refresh.
+SU.switchStageVisible = function(id, pendingPoolJobs)
+	SU.cancelGC()
+	Play.StopCapture()
+	hideDialogue()
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
+	sim, combat, visual = nil, nil, nil
+	held = {}
+	accumulator, clearTicks = 0, 0
+	replayUI.mode = nil
+	replayUI.recorder = nil
+	replayUI.player = nil
+	replayUI.record = nil
+	replayUI.committed = false
+	saveState.replay = false
+	SU.musicUI.playing = false
+	SU.musicUI.currentPath = nil
+	SU.endingUI.availableKind = nil
+	stopMusicNow()
+	phase = "menu"
+	refreshStageLabels()
+	preloadStageTextures()
+	-- Rebind pooled textures incrementally when pools from a previous run
+	-- exist (menu switches with no pools already rebound synchronously).
+	if pendingPoolJobs and #pendingPoolJobs > 0 then
+		SU.beginStageLoad(id, pendingPoolJobs)
+	else
+		SU.cancelStageLoad()
+	end
+	local sid, shortName = stageInfo()
+	showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
+		menuDescription(sid, shortName), SU.startLabel(sid), false, true, SU.currentSave() ~= nil)
+	SU.syncFps()
+	refreshFooter()
+	Play.Render()
 end
 
 -- Switch the active stage (persists until changed; pack must contain it).
@@ -5729,23 +6064,27 @@ function Play.SetStage(id)
 		refreshStageLabels()
 		return true
 	end
+	local sw = SU.stageSwitchBegin()
 	local hadRun = sim ~= nil and (phase == "playing" or phase == "paused")
 	if frame and phase ~= "hidden" and hadRun then
 		SU.captureProgress("close")
 	end
+	SU.cancelStageLoad()
 	activeStageId = id
-	refreshStageData()
+	local deferLoad = frame ~= nil and phase ~= "hidden"
+	refreshStageData(deferLoad)
+	local pendingPoolJobs = deferLoad and SU.pendingPoolJobs or nil
 	local db = rawget(_G, "FlightpathTouhouDB")
 	if type(db) == "table" and type(db.play) == "table" then db.play.stage = id end
 	if frame then
 		if phase ~= "hidden" then
-			Play.Close(false)
-			Play.Open()
+			SU.switchStageVisible(id, pendingPoolJobs)
 		else
 			refreshStageLabels()
 			preloadStageTextures()
 		end
 	end
+	SU.stageSwitchEnd("select", id, sw)
 	return true
 end
 
@@ -5888,10 +6227,13 @@ function Play.Close(saveReason)
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	SU.syncMainCardVisibility()
+	SU.cancelStageLoad()
 	if overlay then overlay:Hide() end
 	if frame then frame:Hide() end
 	phase = "hidden"
-	if T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(false) end
+	if T.Settings and T.Settings.LowGraphicsWindowClosed then
+		T.Settings.LowGraphicsWindowClosed()
+	elseif T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(false) end
 	sim, combat, visual = nil, nil, nil
 	held = {}
 	accumulator, clearTicks = 0, 0
@@ -5982,6 +6324,12 @@ end
 
 ------------------------------------------------------------------------ update loop
 function Play.OnUpdate(elapsed)
+	-- Spread stage-switch pool rebinding across update ticks with bounded
+	-- per-frame work (visible Loading status) instead of one large frame spike.
+	if SU.stageLoad and SU.stageLoad.active then
+		SU.processStageLoad(SU.STAGE_LOAD_BUDGET)
+		SU.refreshFooterSafe()
+	end
 	if phase ~= "playing" or not sim then return end
 	elapsed = tonumber(elapsed) or 0
 	if elapsed < 0 then elapsed = 0 end
@@ -9216,6 +9564,45 @@ function Play._GetRenderCaches()
 	}
 end
 function Play._GetPreloadStats() return preloadStats end
+function Play._GetStageLoadState()
+	local sl = SU.stageLoad
+	local copy = {
+		active = sl.active == true, stage = sl.stage,
+		poolTotal = sl.poolTotal or 0, poolDone = sl.poolDone or 0,
+		jobsTotal = sl.jobsTotal or 0, jobsDone = sl.jobsDone or 0,
+		frames = sl.frames or 0, totalOps = sl.totalOps or 0,
+		lastFrameOps = sl.lastFrameOps or 0, maxFrameOps = sl.maxFrameOps or 0,
+		flushOps = sl.flushOps or 0, budget = SU.STAGE_LOAD_BUDGET,
+		lastStage = sl.lastStage,
+	}
+	if type(sl.lastResult) == "table" then
+		local r = {}
+		for k, v in pairs(sl.lastResult) do r[k] = v end
+		copy.lastResult = r
+	end
+	return copy
+end
+function Play._GetStageSwitchStats()
+	local copy = {}
+	for k, v in pairs(SU.stageSwitch) do
+		if k == "byKind" then
+			local bk = {}
+			for kk, vv in pairs(v) do
+				local c = {}
+				for a, b in pairs(vv) do c[a] = b end
+				bk[kk] = c
+			end
+			copy.byKind = bk
+		elseif k == "last" and type(v) == "table" then
+			local c = {}
+			for a, b in pairs(v) do c[a] = b end
+			copy.last = c
+		else
+			copy[k] = v
+		end
+	end
+	return copy
+end
 function Play._GetWarmTextures() return warmTextures end
 function Play._GetMemStats(collect)
 	if collect then

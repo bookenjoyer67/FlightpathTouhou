@@ -204,7 +204,7 @@ local env = H.boot({ dataPack = true, apiCostMs = 0.00005, cvars = configCvars }
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings = T.Settings
 local TARGETS, TARGET_COUNT = buildTargets(Settings)
-H.eq(T.VERSION, "0.72.0", "addon version")
+H.eq(T.VERSION, "0.73.0", "addon version")
 for name, low in pairs(EXPECTED_TARGETS) do
 	H.eq(TARGETS[name], low, "required real-profile low target " .. name)
 end
@@ -252,8 +252,13 @@ for name, low in pairs(TARGETS) do
 	expectRestored(state.originals[name], configCvars[name], "saved original " .. name)
 	expectRestored(pending.originals[name], configCvars[name], "persisted original " .. name)
 	H.eq(M.cvars[name], low, "lowered " .. name)
-	H.eq(M.cvarSetCalls[name], 1, "SetCVar called once to lower " .. name)
+	local alreadyTarget = tostring(configCvars[name]) == tostring(low)
+	local wantCalls = 1
+	if alreadyTarget then wantCalls = nil end
+	H.eq(M.cvarSetCalls[name], wantCalls,
+		"SetCVar called once to lower " .. name .. (alreadyTarget and " (skipped because already target)" or ""))
 end
+H.check(Settings.GetLowGraphicsState().skippedEqual >= 1, "already-target CVar counted as skipped")
 for name, value in pairs({ maxFPS = "120", Sound_EnableSFX = "0", fullscreen = "0", vsync = "0", uiScale = "1", resolution = "1920x1080" }) do
 	expectRestored(M.cvars[name], value, "unrelated cvar untouched " .. name)
 	H.eq(M.cvarSetCalls[name], nil, "unrelated cvar never SetCVar " .. name)
@@ -315,8 +320,12 @@ H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "pending snapshot cleare
 for name, original in pairs(configCvars) do
 	expectRestored(M.cvars[name], original, "restored exact " .. name)
 end
-for name in pairs(TARGETS) do
-	H.eq(M.cvarSetCalls[name], 2, "one lower + one restore SetCVar for " .. name)
+for name, low in pairs(TARGETS) do
+	local alreadyTarget = tostring(configCvars[name]) == tostring(low)
+	local wantCalls = 2
+	if alreadyTarget then wantCalls = nil end
+	H.eq(M.cvarSetCalls[name], wantCalls,
+		"one lower + one restore SetCVar for " .. name)
 end
 H.eq(M.cvarSetCalls.maxFPS, nil, "maxFPS still never touched")
 H.eq(M.cvarSetCalls.vsync, nil, "vsync still never touched")
@@ -361,8 +370,13 @@ H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "close clears pending sn
 for name, original in pairs(configCvars) do
 	expectRestored(M.cvars[name], original, "close restore exact " .. name)
 end
-for name in pairs(TARGETS) do
-	H.eq(M.cvarSetCalls[name], beforeCloseCalls[name] + 1, "close restored target once: " .. name)
+for name, low in pairs(TARGETS) do
+	local alreadyTarget = tostring(configCvars[name]) == tostring(low)
+	if not alreadyTarget then
+		H.eq(M.cvarSetCalls[name], (beforeCloseCalls[name] or 0) + 1, "close restored target once: " .. name)
+	else
+		H.eq(M.cvarSetCalls[name], beforeCloseCalls[name], "already-target CVar wrote nothing on close: " .. name)
+	end
 end
 local afterCloseCalls = copyMap(M.cvarSetCalls)
 env.frames(60)
@@ -625,7 +639,14 @@ for name, original in pairs(cascadeOriginals) do
 end
 for name in pairs(cascadeOriginals) do
 	if cascadeTargets[name] ~= nil and name ~= "graphicsQuality" and name ~= "raidGraphicsQuality" then
-		H.eq(MC.cvarSetCalls[name], 1, "individual fallback SetCVar once on apply: " .. name)
+		-- The preset cascade already lowered the dependent CVar to its target
+		-- in this environment, so the redundant individual SetCVar is skipped.
+		local cascadeAlreadyLow = tostring(MC.cvars[name]) == tostring(cascadeTargets[name])
+		if cascadeAlreadyLow then
+			H.eq(MC.cvarSetCalls[name], nil, "cascade-lowered target skipped redundant SetCVar: " .. name)
+		else
+			H.eq(MC.cvarSetCalls[name], 1, "individual fallback SetCVar once on apply: " .. name)
+		end
 	end
 end
 H.eq(MC.cvars.maxFPS, "120", "cascade untouched maxFPS")
@@ -644,13 +665,13 @@ end
 H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "cascade pending cleared")
 H.eq(MC.cvarSetCalls.graphicsQuality, cascadeBeforeRestore.graphicsQuality + 1, "saved normal preset restored once")
 H.eq(MC.cvarSetCalls.raidGraphicsQuality, cascadeBeforeRestore.raidGraphicsQuality + 1, "saved raid preset restored once")
-H.check(MC.cvarSetCalls.graphicsViewDistance >= cascadeBeforeRestore.graphicsViewDistance + 2,
+H.check(MC.cvarSetCalls.graphicsViewDistance >= (cascadeBeforeRestore.graphicsViewDistance or 0) + 2,
 	"individual original re-asserted after saved normal preset cascade (graphicsViewDistance)")
-H.check(MC.cvarSetCalls.graphicsShadowQuality >= cascadeBeforeRestore.graphicsShadowQuality + 2,
+H.check(MC.cvarSetCalls.graphicsShadowQuality >= (cascadeBeforeRestore.graphicsShadowQuality or 0) + 2,
 	"individual original re-asserted after saved normal preset cascade (graphicsShadowQuality)")
-H.check(MC.cvarSetCalls.raidGraphicsShadowQuality >= cascadeBeforeRestore.raidGraphicsShadowQuality + 2,
+H.check(MC.cvarSetCalls.raidGraphicsShadowQuality >= (cascadeBeforeRestore.raidGraphicsShadowQuality or 0) + 2,
 	"individual original re-asserted after saved raid preset cascade (raidGraphicsShadowQuality)")
-H.check(MC.cvarSetCalls.groundEffectDist >= cascadeBeforeRestore.groundEffectDist + 2,
+H.check(MC.cvarSetCalls.groundEffectDist >= (cascadeBeforeRestore.groundEffectDist or 0) + 2,
 	"individual original re-asserted after saved normal preset cascade (groundEffectDist)")
 H.eq(MC.cvarSetCalls.maxFPS, nil, "cascade restore never touches maxFPS")
 H.eq(MC.cvarSetCalls.Sound_EnableSFX, nil, "cascade restore never touches audio")
