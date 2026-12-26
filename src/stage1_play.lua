@@ -52,7 +52,7 @@ local bgFill, bombDark
 local layers = {}
 local headerTitle, headerBadge, statusText
 local hud = {}
-local bossTrack, bossFill, hitboxDot, dialogueBox, dialogueText, spellNameBar
+local bossTrack, bossFill, hitboxDot, dialogueBox, dialogueText, spellNameBar, bombNameBar
 local overlayTitle, overlayDesc, cardResume, cardRestart, cardContinue, cardClose
 local stagePrevBtn, stageNextBtn, stageSelectLabel
 local shotPrevBtn, shotNextBtn, shotSelectLabel
@@ -1024,6 +1024,49 @@ local function startSpellcardVisuals(v)
 	if fileKey then Anm.SetStaticSprite(v.spellPortraitVM, fileKey, localId) end
 end
 
+-- Player bomb declaration (Gui::ShowBombNamePortrait / EndPlayerSpellcard):
+-- face00a/face01a script 1 (FACE_BOMB_PORTRAIT) enters from the left with the
+-- source sprite chosen by BombData.cpp (ReimuA/MarisaB = face A sprite 1,
+-- ReimuB/MarisaA = face B sprite 1), while the bomb name uses text.anm
+-- script 6 (ANM_SCRIPT_TEXT_BOMB_NAME, left banner). The bomb name cell and
+-- metadata come from the imported local pack (shared.bombNames, 0.8.2).
+local function bombNameEntry(shotKey)
+	local list = data and data.bombNames
+	if not list then return nil end
+	return list[(floor(tonumber(shotKey) or 0)) + 1] or list[1]
+end
+
+local function startBombVisuals(v)
+	local entry = bombNameEntry(combat and combat.shotKey)
+	local faceKeys = v.faceCharKeys or characterFaceKeys()
+	v.bombNameCell = nil
+	v.bombNameCellId = nil
+	v.bombNameBytes = nil
+	v.bombNameBarLength = 0
+	v.bombNameVM = nil
+	v.bombPortraitVM = nil
+	if entry then
+		local dlg = stageData and stageData.dialogue
+		local cells = dlg and dlg.textCells or (data and data.textCells)
+		v.bombNameCell = cells and entry.cell and cells[entry.cell] or nil
+		v.bombNameCellId = entry.cell or nil
+		v.bombNameBytes = entry.bytes
+		v.bombNameBarLength = (#(entry.bytes or {}) * 15 / 2) + 16
+		v.bombNameVM = Anm.NewVM("text", 6)
+	end
+	-- Script 1 lives in the character face A sheet; the source then overrides
+	-- the active sprite with face A/B sprite 1 before the first draw.
+	local portrait = Anm.NewVM(faceKeys[1], 1)
+	if entry then
+		local sheetKey = (entry.face == "b") and faceKeys[2] or faceKeys[1]
+		local spriteId = floor(tonumber(entry.sprite) or 1)
+		if not Anm.SetStaticSprite(portrait, sheetKey, spriteId) then
+			Anm.SetStaticSprite(portrait, faceKeys[1], 1)
+		end
+	end
+	v.bombPortraitVM = portrait
+end
+
 local function setDialoguePortraitScript(d, idx, scriptArg)
 	if idx < 0 or idx > 1 then return end
 	local sid = (idx == 0) and scriptArg or (2 + scriptArg)
@@ -1881,6 +1924,12 @@ local function buildUI()
 	spellNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", 0, 0)
 	spellNameBar:SetSize(1, 16)
 	spellNameBar:Hide()
+	-- Player bomb declaration name bar (same layering: behind pooled text).
+	bombNameBar = uiLayer:CreateTexture(nil, "BACKGROUND")
+	bombNameBar:SetColorTexture(0.04, 0.07, 0.22, 0.78)
+	bombNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", 0, 0)
+	bombNameBar:SetSize(1, 16)
+	bombNameBar:Hide()
 
 	-- Card overlay (menu, pause, game over, stage clear).
 	local obg = overlay:CreateTexture(nil, "BACKGROUND")
@@ -3200,6 +3249,13 @@ local function ensureVisual()
 		orbs = { Anm.NewVM(playerAnmKey(), 128), Anm.NewVM(playerAnmKey(), 129) },
 		playerBulletVMs = {},
 		bombOther = nil,
+		bombActive = false,
+		bombNameVM = nil,
+		bombNameCell = nil,
+		bombNameCellId = nil,
+		bombNameBytes = nil,
+		bombNameBarLength = 0,
+		bombPortraitVM = nil,
 		playerDir = 0,
 		prevPlayerX = sim.player.x,
 		spellCount = 0,
@@ -3640,6 +3696,29 @@ local function stepVisualTick(v, t)
 		end
 	end
 
+	-- Player bomb declaration portrait + name banner (Gui::ShowBombNamePortrait
+	-- at BombXCalc timer 0; Gui::EndPlayerSpellcard interrupts text.anm script 6
+	-- when the bomb ends). The enemy spellcard banner below uses a separate VM.
+	local bomb = combat.bomb
+	local bombActive = bomb and bomb.active and bomb.started
+	local startedBomb = false
+	if bombActive and not v.bombActive then
+		v.bombActive = true
+		startedBomb = true
+		startBombVisuals(v)
+	elseif not bombActive and v.bombActive then
+		v.bombActive = false
+		if v.bombNameVM then Anm.Interrupt(v.bombNameVM, 1) end
+	end
+	if v.bombNameVM and not v.bombNameVM.finished then
+		if not startedBomb then Anm.Step(v.bombNameVM) end
+	end
+	if v.bombPortraitVM and not v.bombPortraitVM.finished then
+		if not startedBomb then Anm.Step(v.bombPortraitVM) end
+	end
+	if v.bombNameVM and v.bombNameVM.finished then v.bombNameVM = nil end
+	if v.bombPortraitVM and v.bombPortraitVM.finished then v.bombPortraitVM = nil end
+
 	-- Spellcard declaration background (eff01 cloud, UV scroll + 60-tick fade)
 	-- plus the source spellcard portrait and name banner (text.anm script 7,
 	-- face00a script 3 + stage face sprite; Gui::ShowSpellcard/EndEnemySpellcard).
@@ -3732,6 +3811,7 @@ function Play.Render()
 		bossTrack:Hide(); bossFill:Hide()
 		bombDark:Hide()
 		if spellNameBar then spellNameBar:Hide() end
+		if bombNameBar then bombNameBar:Hide() end
 		hideDialogue()
 		drawCounts = {}
 		finishDraws()
@@ -3756,6 +3836,7 @@ function Play.Render()
 		enemyBullets = 0, effects = 0, bgVisible = 0, bgDrawn = 0,
 		spellBackground = false, sfxPlayed = v.sfxPlayed or 0,
 		collisions = 0, spellName = false, spellPortrait = false,
+		bombName = false, bombPortrait = false,
 		dialogue = (sim.msgActive and v.dialogue and v.dialogue.active) and true or false,
 	}
 
@@ -4132,6 +4213,47 @@ function Play.Render()
 		stats.spellPortrait = true
 	end
 
+	-- Player bomb declaration portrait + left-aligned name banner
+	-- (Gui::ShowBombNamePortrait: text.anm script 6 draws the bomb name
+	-- left-aligned in its 256px canvas; face script 1 slides in from the left).
+	local bombNameDrawn = false
+	if v.bombNameVM and v.bombNameVM.visible and v.bombNameCell then
+		local vm = v.bombNameVM
+		local cell = v.bombNameCell
+		local a = vm.a / 255
+		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
+			local sheets = stageSheets()
+			local sheet, sheetKey = textSheetForCell(sheets, cell)
+			local texW = sheet and sheet.width or SPRITE_SHEET
+			local texH = sheet and sheet.height or SPRITE_SHEET
+			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
+			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
+			local left = cx - 128 * vm.scaleX
+			local top = cy - h / 2
+			if w > 0 and h > 0 then
+				drawRect("ui", sheetKey, left, top, w, h,
+					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
+					1, 1, 1, a)
+				bombNameDrawn = true
+				stats.bombName = true
+				if bombNameBar then
+					local barCx = left + w / 2
+					local barCy = top + h / 2
+					bombNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", PF_X + barCx, -(PF_Y + barCy))
+					bombNameBar:SetSize(max(1, w + 18), max(8, h + 2))
+					bombNameBar:SetAlpha(min(0.85, a * 0.85))
+					bombNameBar:Show()
+				end
+			end
+		end
+	end
+	if not bombNameDrawn and bombNameBar then bombNameBar:Hide() end
+	if v.bombPortraitVM and v.bombPortraitVM.visible then
+		drawVM("ui", v.bombPortraitVM, v.bombPortraitVM.posX - PF_X,
+			v.bombPortraitVM.posY - PF_Y, nil)
+		stats.bombPortrait = true
+	end
+
 	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
 	drawDialogueState(v)
 
@@ -4381,7 +4503,7 @@ end
 function Play._GetStageLabel() return stageSelectLabel and stageSelectLabel:GetText() or "" end
 function Play._GetShotLabel() return shotSelectLabel and shotSelectLabel:GetText() or "" end
 function Play._GetDifficultyLabel() return diffSelectLabel and diffSelectLabel:GetText() or "" end
-function Play._GetTextBackdrops() return { dialogueBox = dialogueBox, spellNameBar = spellNameBar } end
+function Play._GetTextBackdrops() return { dialogueBox = dialogueBox, spellNameBar = spellNameBar, bombNameBar = bombNameBar } end
 function Play._IsCapturing() return capturing end
 function Play._GetHeld() return held end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end

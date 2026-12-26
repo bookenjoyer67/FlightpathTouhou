@@ -21,7 +21,7 @@ end
 
 H.eq(type(data), "table", "pack table")
 H.eq(data.schema, 2, "pack schema")
-H.eq(data.packVersion, "0.8.1", "pack version")
+H.eq(data.packVersion, "0.8.2", "pack version")
 H.check(type(data.stages) == "table" and countKeys(data.stages) == 7, "seven stages imported (1..7)")
 H.check(data.stage1 == data.stages[1], "stage1 alias")
 H.check(data.stage2 == data.stages[2], "stage2 alias")
@@ -139,15 +139,15 @@ H.eq(textOps, 26, "dialogue script 0 has 26 TEXTDIALOGUE ops")
 H.eq(cellOps, 26, "every dialogue text op has an atlas cell")
 H.eq(dlg.scripts[0][1 + 3].o, 3, "first op at time 60 is dialogue text")
 H.check(dlg.scripts[0][4].text:find("久々", 1, true) ~= nil, "script instruction text keeps UTF-8")
-H.check(type(dlg.textCells) == "table" and countKeys(dlg.textCells) == 567, "567 shared text atlas cells (stages 1-7)")
+H.check(type(dlg.textCells) == "table" and countKeys(dlg.textCells) == 571, "571 shared text atlas cells (stages 1-7 + bomb names)")
 H.check(dlg.font ~= nil and #dlg.font > 0, "text font recorded")
 -- Text-atlas pagination: cells 1..259 on text.tga, 260..534 on text2.tga,
--- 535..567 on text3.tga (the 3rd page).
+-- 535..571 on text3.tga (the 3rd page; 568..571 are the four bomb names).
 H.eq(dlg.textCells[259].page, 1, "page 1 last cell")
 H.eq(dlg.textCells[260].page, 2, "page 2 first cell")
 H.eq(dlg.textCells[534].page, 2, "page 2 last cell")
 H.eq(dlg.textCells[535].page, 3, "page 3 first cell")
-H.eq(dlg.textCells[567].page, 3, "page 3 last cell")
+H.eq(dlg.textCells[571].page, 3, "page 3 last cell")
 local page1Count, page2Count, page3Count = 0, 0, 0
 for _, cell in pairs(dlg.textCells) do
 	local p = cell.page or 1
@@ -157,7 +157,20 @@ for _, cell in pairs(dlg.textCells) do
 end
 H.eq(page1Count, 259, "259 cells on text page 1")
 H.eq(page2Count, 275, "275 cells on text page 2")
-H.eq(page3Count, 33, "33 cells on text page 3")
+H.eq(page3Count, 37, "37 cells on text page 3")
+-- Player bomb names (0.8.2): four shared entries in shotKey order.
+H.check(type(data.bombNames) == "table" and #data.bombNames == 4, "four shared bomb names")
+H.eq(data.stage1.bombNames, data.bombNames, "stage 1 bomb names alias")
+H.eq(data.stage7.bombNames, data.bombNames, "stage 7 bomb names alias")
+for i = 1, 4 do
+	local b = data.bombNames[i]
+	H.eq(b.id, i - 1, "bomb name id " .. i)
+	H.check(type(b.name) == "string" and b.name:find("「", 1, true) ~= nil, "bomb name decoded " .. i)
+	H.eq(b.cell, 567 + i, "bomb name cell id " .. i)
+	H.eq(dlg.textCells[b.cell].page, 3, "bomb name cell on page 3 " .. i)
+	H.eq(b.sprite, 1, "bomb portrait sprite " .. i)
+	H.eq(b.face, (i == 2 or i == 3) and "b" or "a", "bomb portrait face " .. i)
+end
 H.check(s.sheets.text ~= nil and s.sheets.text2 ~= nil and s.sheets.text3 ~= nil, "stage 1 sees all three text atlas pages")
 H.eq(s.sheets.text.width, 1024, "text page 1 width")
 H.eq(s.sheets.text.height, 1024, "text page 1 height")
@@ -581,8 +594,9 @@ mf:close()
 H.contains(manifest, '"subCount": 24', "manifest sub count")
 H.contains(manifest, '"instructionCount": 644', "manifest instruction count")
 H.contains(manifest, '"timelineCount": 231', "manifest timeline count")
-H.contains(manifest, '"packVersion": "0.8.1"', "manifest pack version")
-H.contains(manifest, '"textCells": 567', "manifest text cell count")
+H.contains(manifest, '"packVersion": "0.8.2"', "manifest pack version")
+H.contains(manifest, '"textCells": 571', "manifest text cell count")
+H.contains(manifest, '"bombNames": 4', "manifest bomb name count")
 H.contains(manifest, '"spellcardNames": 3', "manifest stage1 spellcard name count")
 H.contains(manifest, '"spellcardNames": 4', "manifest stage2 spellcard name count")
 H.contains(manifest, '"subCount": 33', "manifest stage2 sub count")

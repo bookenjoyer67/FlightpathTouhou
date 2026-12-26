@@ -13,7 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Replay, Scores = env.M, env.T, env.T.Play, env.T.Replay, env.T.Scores
-H.eq(T.VERSION, "0.30.0", "addon version")
+H.eq(T.VERSION, "0.31.0", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.check(type(db.play.replays) == "table", "replay table created on boot")

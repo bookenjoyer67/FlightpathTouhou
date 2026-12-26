@@ -1,4 +1,4 @@
--- 0.30.0 Phase F2 tail: music room (14 stage/boss tracks, playback, persisted
+-- 0.31.0 Phase F2 tail: music room (14 stage/boss tracks, playback, persisted
 -- selection, panel/commands) and endings (Stage 6 / Extra ending cards,
 -- unlock flags, panel/commands) plus title/extra-start menu styling.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
@@ -16,7 +16,7 @@ local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
 local MusicRoom, Ending = T.MusicRoom, T.Ending
 local db = rawget(_G, "FlightpathTouhouDB")
 
-H.eq(T.VERSION, "0.30.0", "addon version")
+H.eq(T.VERSION, "0.31.0", "addon version")
 H.check(MusicRoom ~= nil, "music room module loaded")
 H.check(Ending ~= nil, "ending module loaded")
 

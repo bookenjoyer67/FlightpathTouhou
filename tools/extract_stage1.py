@@ -53,7 +53,7 @@ DAT_NAMES = [
     "紅魔郷TL.DAT",
 ]
 PACK_NAME = "FlightpathTouhou_Data"
-PACK_VERSION = "0.8.1"
+PACK_VERSION = "0.8.2"
 PACK_SCHEMA = 2
 
 # Stage n uses bgm/th06_(2n).wav (stage) and bgm/th06_(2n+1).wav (boss) as
@@ -520,7 +520,51 @@ TEXT_COLORS = {
     "dialogue0": (255, 252, 236),   # warm white (source COLOR_GUI_1)
     "dialogue1": (210, 236, 255),   # light cyan-blue (source COLOR_GUI_2)
     "spell": (255, 248, 225),       # warm spellcard name (source 0xfff0f0)
+    "bomb": (240, 246, 255),        # barely blue bomb name (source COLOR_BARELY_BLUE)
 }
+
+
+def extract_bomb_names(exe_path: Path) -> list[str]:
+    """Extract the four player bomb-name strings from the verified 1.02h exe.
+
+    BombData.cpp references hard-coded Shift-JIS strings (ReimuA, ReimuB,
+    MarisaA, MarisaB) embedded in the executable's read-only data near the
+    face-animation constants. We scan for CP932 ``??「...」`` runs instead of
+    copying the text into this repo; the verified hash makes the layout stable.
+    """
+    data = exe_path.read_bytes()
+    names: list[str] = []
+    pos = 0
+    while True:
+        idx = data.find(b"\x81\x75", pos)  # Shift-JIS opening corner bracket
+        if idx < 0:
+            break
+        pos = idx + 2
+        start = idx - 4  # two double-byte prefix characters (e.g. 霊符)
+        if start < 0:
+            continue
+        end = data.find(b"\x81\x76", idx + 2)  # closing corner bracket
+        if end < 0:
+            continue
+        raw = data[start:end + 2]
+        if len(raw) > 60:
+            continue
+        try:
+            text = raw.decode("cp932")
+        except UnicodeDecodeError:
+            continue
+        if any(ord(c) < 0x20 for c in text):
+            continue
+        if "「" not in text or not text.endswith("」"):
+            continue
+        if text not in names:
+            names.append(text)
+    if len(names) != 4:
+        raise SystemExit(
+            "could not locate the four player bomb names in the executable "
+            f"(found {len(names)}); expected the unmodified Japanese 1.02h release."
+        )
+    return names
 
 
 def build_text_atlas(font_path: Path, items: list[dict], dst: Path) -> tuple[dict, dict]:
@@ -1057,6 +1101,23 @@ def build_pack(args) -> Path:
                 "audioBoss": track_info["boss"],
             }
 
+        # ---- player bomb-name cells (source BombData.cpp ShowBombNamePortrait)
+        # Order matches Combat shotKey 0..3 = ReimuA, ReimuB, MarisaA, MarisaB.
+        # Source passes ANM_SCRIPT_FACE_BOMB_PORTRAIT (global sprite 0x4a1 =
+        # face A sprite 1) for keys 0/3 and ANM_SCRIPT_FACE_ENEMY_SPELLCARD_
+        # PORTRAIT (global sprite 0x4a3 = face B sprite 1) for keys 1/2.
+        bomb_names = extract_bomb_names(source / EXE_NAME)
+        bomb_meta = []
+        for idx, name in enumerate(bomb_names):
+            bomb_meta.append({
+                "id": idx,
+                "name": name,
+                "cell": text_cell(name, "bomb"),
+                "bytes": list(name.encode("cp932")),
+                "face": "b" if idx in (1, 2) else "a",
+                "sprite": 1,
+            })
+
         # ---- render the shared text atlas now that all stage lines are known
         text_cells, text_meta = build_text_atlas(font_path, text_items, out / "tex" / "text.tga")
         for pg in text_meta["pages"]:
@@ -1108,6 +1169,7 @@ def build_pack(args) -> Path:
             "anmFiles": shared_anm_full,
             "sheets": shared_sheets,
             "audio": {"sfx": sfx_slots, "sfxFiles": sfx_info},
+            "bombNames": bomb_meta,
         }
         pack = {
             "schema": PACK_SCHEMA,
@@ -1147,11 +1209,13 @@ def build_pack(args) -> Path:
             "    for k, v in pairs(s.anmOwn or {}) do s.anm[k] = v end\n"
             "    s.anmOwn = nil\n"
             "    s.audio = { stage = s.audioStage, boss = s.audioBoss, sfx = S.audio.sfx, sfxFiles = S.audio.sfxFiles }\n"
+            "    s.bombNames = S.bombNames\n"
             "    s.audioStage = nil; s.audioBoss = nil\n"
             "    D['stage' .. tostring(s.id)] = s\n"
             "  end\n"
             "  D.sheets = D.stages[1] and D.stages[1].sheets or S.sheets\n"
             "  D.audio = D.stages[1] and D.stages[1].audio or S.audio\n"
+            "  D.bombNames = S.bombNames\n"
             "end\n"
         )
         (out / "data.lua").write_text(data_lua, encoding="utf-8")
@@ -1185,6 +1249,7 @@ def build_pack(args) -> Path:
             "textCells": len(text_cells),
             "textPages": text_meta["pages"],
             "textFont": text_meta["font"],
+            "bombNames": len(bomb_meta),
         }
         for n in stage_ids:
             s = stages[n]
