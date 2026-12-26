@@ -16,7 +16,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
-H.eq(T.VERSION, "0.71.0", "addon version")
+H.eq(T.VERSION, "0.72.0", "addon version")
 H.check(LB ~= nil, "leaderboard module loaded")
 H.check(Scores ~= nil and Settings ~= nil, "score and settings modules loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
@@ -818,9 +818,10 @@ do
 	local bb = Play._GetLeaderboardButtons()
 	local fs = Play._GetLayoutState()
 	H.check(fs.content.width > 0 and fs.content.height > 0, "fullscreen content rect")
-	local function logicalRectToScreen(left, top, width, height)
-		local x1, y1 = Play.ViewToScreen(left - 8, top - 34)
-		local x2, y2 = Play.ViewToScreen(left + width - 8, top + height - 34)
+	H.check(fs.overlay.width > 0 and fs.overlay.height > 0, "fullscreen overlay rect")
+	local function overlayRectToScreen(left, top, width, height)
+		local x1, y1 = Play.OverlayToScreen(left, top)
+		local x2, y2 = Play.OverlayToScreen(left + width, top + height)
 		return {
 			left = math.min(x1, x2), right = math.max(x1, x2),
 			bottom = math.min(y1, y2), top = math.max(y1, y2),
@@ -833,7 +834,8 @@ do
 		H.check(inner.top <= outer.top + 1e-6, label .. ": top inside")
 	end
 	local layout = Play._GetSubmenuLayout().board
-	local panelRect = logicalRectToScreen(320 - layout.w / 2, 240 - layout.h / 2, layout.w, layout.h)
+	local panelRect = overlayRectToScreen(320 - layout.w / 2, 240 - layout.h / 2, layout.w, layout.h)
+	assertInside(panelRect, fs.overlay, "board panel inside fullscreen overlay")
 	assertInside(panelRect, fs.content, "board panel inside fullscreen content")
 	assertInside(panelRect, fs.frame, "board panel inside fullscreen UIParent")
 	H.check(bb.panel:GetFrameLevel() > Play._GetOverlayBackdrop().parent:GetFrameLevel(),
@@ -841,12 +843,12 @@ do
 	H.check(not Play._GetMainCardWidgets().title:IsShown(), "main card hidden while board open in fullscreen")
 	local fb = bb.footer
 	H.check(fb ~= nil, "footer board button exists in fullscreen")
-	local p = fb.points[#fb.points]
-	local fcx, fcy = p.x + (fb.w or 0) / 2, p.y - (fb.h or 0) / 2
-	local fsx, fsy = Play.ViewToScreen(fcx - 8, -fcy - 34)
-	H.check(fsx >= fs.content.left and fsx <= fs.content.right
-		and fsy >= fs.content.bottom and fsy <= fs.content.top,
-		"footer board button inside fullscreen content")
+	-- Board button logical hitbox is x=572..628, y=26..54 inside the 62-high footer bar.
+	local bx1, by1 = Play.FooterToScreen(572, 26)
+	local bx2, by2 = Play.FooterToScreen(572 + 56, 26 + 28)
+	H.check(math.min(bx1, bx2) >= fs.footer.left - 1e-6 and math.max(bx1, bx2) <= fs.footer.right + 1e-6
+		and math.min(by1, by2) >= fs.footer.bottom - 1e-6 and math.max(by1, by2) <= fs.footer.top + 1e-6,
+		"footer board button inside fullscreen footer bar")
 	env.keyDown(bb.panel, "ESCAPE")
 	H.check(not Play.IsLeaderboardOpen(), "Esc closes board in fullscreen")
 	env.command("/fpttouhou fullscreen off")

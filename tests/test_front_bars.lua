@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, Play = env.M, env.T, env.T.Play
 
-H.eq(T.VERSION, "0.71.0", "addon version")
+H.eq(T.VERSION, "0.72.0", "addon version")
 
 -- 1. Data pack 0.8.4: shared front.anm (24 sprites/25 scripts) + front.tga
 -- with the two 14x16 static bar sprites and the shared declaration scripts.

@@ -12,7 +12,7 @@ probe:close()
 local env = H.boot({ dataPack = true })
 local M, T, UI, S1, Bench, Play = env.M, env.T, env.UI, env.T.Stage1, env.Bench, env.T.Play
 
-H.eq(T.VERSION, "0.71.0", "addon version")
+H.eq(T.VERSION, "0.72.0", "addon version")
 H.check(S1 ~= nil, "stage1 module loaded")
 H.eq(S1.MIN_PACK_SCHEMA, 2, "minimum data pack schema")
 H.eq(S1.MIN_PACK_VERSION, "0.8.4", "minimum data pack version")

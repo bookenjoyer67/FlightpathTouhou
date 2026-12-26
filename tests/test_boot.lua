@@ -5,7 +5,7 @@ local H = dofile(dir .. "/harness.lua")
 local env = H.boot()
 local M, T, UI, Bench = env.M, env.T, env.UI, env.Bench
 
-H.eq(T.VERSION, "0.71.0", "addon version")
+H.eq(T.VERSION, "0.72.0", "addon version")
 H.check(UI.IsShown(), "benchmark window auto-shows after login")
 local frame, view = env.refreshFrame()
 H.check(frame ~= nil, "benchmark frame created")

@@ -72,6 +72,7 @@ function Region:SetPoint(point, rel, relPoint, x, y)
 	work()
 end
 function Region:ClearAllPoints() self.points = {} end
+function Region:GetParent() return self.parent end
 function Region:SetAllPoints(rel) self.allPoints = rel or true end
 function Region:SetSize(w, h) self.w, self.h = w, h end
 function Region:SetWidth(w) self.w = w end

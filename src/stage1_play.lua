@@ -2729,11 +2729,15 @@ local function computeLayoutScale()
 	return floor(s * 1000 + 0.5) / 1000
 end
 
--- Compute the current frame/content rectangles in UIParent coordinates
--- (origin bottom-left, y up). Windowed mode fits the 656x576 logical frame
--- at 96% of UIParent; fullscreen mode covers UIParent 0..1 on both axes and
--- letterboxes the same fixed-aspect content frame uniformly (contain scale,
--- centered, dark bars on the remaining axis) so nothing is stretched.
+-- Compute the current frame/playfield/HUD/overlay/chrome rectangles in
+-- UIParent coordinates (origin bottom-left, y up). Windowed mode fits the
+-- 656x576 logical frame at 96% of UIParent unchanged. Fullscreen mode makes
+-- the 4:3 main game area (the 384x448 playfield) dominate the display: its
+-- uniform scale fills the height/width available between slim header/footer
+-- bars, the HUD column is laid out beside it in the remaining horizontal
+-- area (or overlaid as a translucent compact panel when the screen is too
+-- narrow), and the menu/panel overlay is independently contain-scaled and
+-- centered between the bars. All transforms preserve aspect (no stretching).
 function SU.layoutMetrics()
 	local pw, ph = SU.uiSize()
 	local fs = T.Settings and T.Settings.GetPlayFullscreen and T.Settings.GetPlayFullscreen() and true or false
@@ -2742,39 +2746,154 @@ function SU.layoutMetrics()
 	if winScale < 0.25 then winScale = 0.25 end
 	if winScale > 8 then winScale = 8 end
 	winScale = floor(winScale * 1000 + 0.5) / 1000
-	local contentScale = winScale
-	local fl, fb, fw, fh
-	local cl, cb, cw, ch
-	if fs then
-		contentScale = min(pw / FRAME_W, ph / FRAME_H)
-		if contentScale < 0.0001 then contentScale = 0.0001 end
-		fl, fb, fw, fh = 0, 0, pw, ph
-		cw, ch = FRAME_W * contentScale, FRAME_H * contentScale
-		cl, cb = (pw - cw) / 2, (ph - ch) / 2
-	else
-		fw, fh = FRAME_W * winScale, FRAME_H * winScale
-		fl, fb = (pw - fw) / 2, (ph - fh) / 2
-		cl, cb, cw, ch = fl, fb, fw, fh
+	local function makeRect(left, topFromTop, width, height, scale, logicalW, logicalH)
+		return {
+			left = left, bottom = ph - (topFromTop + height),
+			width = width, height = height,
+			right = left + width, top = ph - topFromTop,
+			scale = scale or 1,
+			logicalW = logicalW, logicalH = logicalH,
+		}
 	end
+	if not fs then
+		local fw, fh = FRAME_W * winScale, FRAME_H * winScale
+		local fl, fb = (pw - fw) / 2, (ph - fh) / 2
+		local ftop = ph - (fb + fh)
+		local frameRect = {
+			left = fl, bottom = fb, width = fw, height = fh,
+			right = fl + fw, top = fb + fh, scale = winScale,
+			logicalW = FRAME_W, logicalH = FRAME_H,
+		}
+		local contentRect = {
+			left = fl, bottom = fb, width = fw, height = fh,
+			right = fl + fw, top = fb + fh, scale = winScale,
+			logicalW = FRAME_W, logicalH = FRAME_H,
+		}
+		local viewRect = makeRect(fl + 8 * winScale, ftop + 34 * winScale,
+			VIEW_W * winScale, VIEW_H * winScale, winScale, VIEW_W, VIEW_H)
+		local playfieldRect = makeRect(fl + (8 + PF_X) * winScale, ftop + (34 + PF_Y) * winScale,
+			PF_W * winScale, PF_H * winScale, winScale, PF_W, PF_H)
+		local hudRect = makeRect(fl + (8 + HUD_X) * winScale, ftop + 34 * winScale,
+			208 * winScale, 480 * winScale, winScale, 208, 480)
+		local overlayRect = makeRect(fl + 8 * winScale, ftop + 34 * winScale,
+			VIEW_W * winScale, VIEW_H * winScale, winScale, VIEW_W, VIEW_H)
+		local headerRect = makeRect(fl, ftop, FRAME_W * winScale, 34 * winScale, winScale, FRAME_W, 34)
+		local footerRect = makeRect(fl, ftop + 514 * winScale, FRAME_W * winScale, 62 * winScale, winScale, FRAME_W, 62)
+		return {
+			fullscreen = false,
+			uiW = pw, uiH = ph,
+			windowScale = winScale,
+			contentScale = winScale,
+			chromeScale = winScale,
+			playfieldScale = winScale,
+			overlayScale = winScale,
+			hudScale = winScale,
+			hudOverlay = false,
+			frame = frameRect, content = contentRect, view = viewRect,
+			playfield = playfieldRect, hud = hudRect, overlay = overlayRect,
+			header = headerRect, footer = footerRect,
+			bars = { left = 0, right = 0, bottom = 0, top = 0 },
+		}
+	end
+	-- Fullscreen: slim chrome bars reserve only a small fraction of height so
+	-- the playfield can grow close to the full screen height.
+	local chromeScale = ph / 1080 * 0.78
+	if chromeScale < 0.62 then chromeScale = 0.62 end
+	if chromeScale > 1.25 then chromeScale = 1.25 end
+	chromeScale = floor(chromeScale * 1000 + 0.5) / 1000
+	local headerH = 34 * chromeScale
+	local footerH = 62 * chromeScale
+	local availH = ph - headerH - footerH
+	if availH < 1 then availH = 1 end
+	-- Playfield maximised within the available area (aspect preserved). It is
+	-- never shrunk for the HUD: narrow screens overlay the HUD instead.
+	local pfScale = min(availH / PF_H, pw / PF_W)
+	if pfScale <= 0 then pfScale = 0.0001 end
+	local pfW, pfH = PF_W * pfScale, PF_H * pfScale
+	local gap = max(2, floor(8 * chromeScale))
+	local sideRoom = pw - pfW - gap
+	local hudThreshold = max(120, 0.62 * 208 * pfScale)
+	local side = sideRoom >= hudThreshold
+	local pfLeft = side and 0 or (pw - pfW) / 2
+	local pfTop = headerH + (availH - pfH) / 2
+	local pfRight = pfLeft + pfW
+	local hudLeft, hudTop, hudW, hudH, hudScale, hudOverlay, hudLogicalW, hudLogicalH
+	if side then
+		hudOverlay = false
+		hudLeft = pfRight + gap
+		hudTop = headerH
+		local sideW = pw - hudLeft
+		if sideW < 1 then sideW = 1 end
+		hudScale = min(pfScale, sideW / 208)
+		if hudScale <= 0 then hudScale = 0.01 end
+		hudW = sideW
+		hudH = availH
+		hudLogicalW = sideW / hudScale
+		hudLogicalH = availH / hudScale
+	else
+		hudOverlay = true
+		local margin = max(2, floor(6 * chromeScale))
+		hudScale = min(pfScale * 0.72, (pfW * 0.55) / 208, (pfH * 0.62) / 400)
+		if hudScale < 0.2 then hudScale = 0.2 end
+		hudLogicalW = 208
+		hudLogicalH = 448
+		hudW = 208 * hudScale
+		hudH = 448 * hudScale
+		hudLeft = pfLeft + pfW - margin - hudW
+		hudTop = pfTop + margin
+	end
+	local overlayScale = min(pw / VIEW_W, availH / VIEW_H)
+	if overlayScale <= 0 then overlayScale = 0.0001 end
+	local ovW, ovH = VIEW_W * overlayScale, VIEW_H * overlayScale
+	local ovLeft = (pw - ovW) / 2
+	local ovTop = headerH + (availH - ovH) / 2
+	local viewX = pfLeft - PF_X * pfScale
+	local viewY = pfTop - PF_Y * pfScale
+	local frameRect = {
+		left = 0, bottom = 0, width = pw, height = ph,
+		right = pw, top = ph, scale = 1, logicalW = pw, logicalH = ph,
+	}
+	local contentRect = {
+		left = 0, bottom = 0, width = pw, height = ph,
+		right = pw, top = ph, scale = 1, logicalW = pw, logicalH = ph,
+	}
 	return {
-		fullscreen = fs,
+		fullscreen = true,
 		uiW = pw, uiH = ph,
 		windowScale = winScale,
-		contentScale = contentScale,
-		frame = { left = fl, bottom = fb, width = fw, height = fh, right = fl + fw, top = fb + fh },
-		content = { left = cl, bottom = cb, width = cw, height = ch, right = cl + cw, top = cb + ch },
+		contentScale = pfScale,
+		chromeScale = chromeScale,
+		playfieldScale = pfScale,
+		overlayScale = overlayScale,
+		hudScale = hudScale,
+		hudOverlay = hudOverlay,
+		frame = frameRect, content = contentRect,
+		view = makeRect(viewX, viewY, VIEW_W * pfScale, VIEW_H * pfScale, pfScale, VIEW_W, VIEW_H),
+		playfield = makeRect(pfLeft, pfTop, pfW, pfH, pfScale, PF_W, PF_H),
+		hud = makeRect(hudLeft, hudTop, hudW, hudH, hudScale, hudLogicalW, hudLogicalH),
+		overlay = makeRect(ovLeft, ovTop, ovW, ovH, overlayScale, VIEW_W, VIEW_H),
+		header = makeRect(0, 0, pw, headerH, chromeScale, pw / chromeScale, 34),
+		footer = makeRect(0, ph - footerH, pw, footerH, chromeScale, pw / chromeScale, 62),
+		bars = { left = 0, right = 0, bottom = 0, top = 0 },
 	}
 end
 
 SU.applyLayout = function()
 	if not frame then return layoutScale end
 	local m = SU.layoutMetrics()
-	SU.layout.fullscreen = m.fullscreen
-	SU.layout.windowScale = m.windowScale
-	SU.layout.contentScale = m.contentScale
-	local win = SU.layout.window
+	local L = SU.layout
+	L.fullscreen = m.fullscreen
+	L.windowScale = m.windowScale
+	L.contentScale = m.contentScale
+	L.chromeScale = m.chromeScale
+	L.playfieldScale = m.playfieldScale
+	L.overlayScale = m.overlayScale
+	L.hudScale = m.hudScale
+	L.hudOverlay = m.hudOverlay
+	local win = L.window
+	local headerBar, footerBar, hudCol = L.header, L.footer, L.hud
 	if m.fullscreen then
-		layoutScale = m.contentScale
+		layoutScale = m.playfieldScale
 		if frame.SetClampedToScreen then frame:SetClampedToScreen(false) end
 		frame:ClearAllPoints()
 		frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
@@ -2782,11 +2901,62 @@ SU.applyLayout = function()
 		frame:SetScale(1)
 		if win then
 			win:ClearAllPoints()
-			win:SetPoint("CENTER", frame, "CENTER", 0, 0)
-			win:SetSize(FRAME_W, FRAME_H)
-			win:SetScale(m.contentScale)
+			win:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+			win:SetSize(m.uiW, m.uiH)
+			win:SetScale(1)
 		end
-		if SU.layout.frameBg then SU.layout.frameBg:Show() end
+		if view and win then
+			local v = m.view
+			view:ClearAllPoints()
+			view:SetPoint("TOPLEFT", win, "TOPLEFT", v.left, -(m.uiH - v.top))
+			view:SetSize(VIEW_W, VIEW_H)
+			view:SetScale(v.scale)
+		end
+		if hudCol and win then
+			local h = m.hud
+			hudCol:ClearAllPoints()
+			hudCol:SetPoint("TOPLEFT", win, "TOPLEFT", h.left, -(m.uiH - h.top))
+			hudCol:SetSize(h.logicalW, h.logicalH)
+			hudCol:SetScale(h.scale)
+		end
+		if L.hudBg then
+			if m.hudOverlay then
+				L.hudBg:SetColorTexture(0.015, 0.016, 0.025, 0.78)
+			else
+				L.hudBg:SetColorTexture(0.024, 0.028, 0.040, 0.90)
+			end
+		end
+		if overlay and win then
+			local o = m.overlay
+			overlay:ClearAllPoints()
+			overlay:SetPoint("TOPLEFT", win, "TOPLEFT", o.left, -(m.uiH - o.top))
+			overlay:SetSize(VIEW_W, VIEW_H)
+			overlay:SetScale(o.scale)
+		end
+		if headerBar then
+			headerBar:ClearAllPoints()
+			headerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+			headerBar:SetSize(m.uiW / m.chromeScale, 34)
+			headerBar:SetScale(m.chromeScale)
+		end
+		if footerBar then
+			footerBar:ClearAllPoints()
+			footerBar:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 0, 0)
+			footerBar:SetSize(m.uiW / m.chromeScale, 62)
+			footerBar:SetScale(m.chromeScale)
+		end
+		if L.footerBg then L.footerBg:Show() end
+		if SU.overlayBackdrop then
+			SU.overlayBackdrop:ClearAllPoints()
+			SU.overlayBackdrop:SetPoint("CENTER", overlay or win, "CENTER", 0, 0)
+			local pad = 2 * max(m.header.height or 0, m.footer.height or 0) + 8
+			SU.overlayBackdrop:SetSize((m.uiW + pad) / m.overlayScale, (m.uiH + pad) / m.overlayScale)
+		end
+		if SU.fps.label and footerBar then
+			SU.fps.label:ClearAllPoints()
+			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, -6)
+		end
+		if L.frameBg then L.frameBg:Show() end
 	else
 		layoutScale = m.windowScale
 		if frame.SetClampedToScreen then frame:SetClampedToScreen(true) end
@@ -2800,7 +2970,47 @@ SU.applyLayout = function()
 			win:SetSize(FRAME_W, FRAME_H)
 			win:SetScale(1)
 		end
-		if SU.layout.frameBg then SU.layout.frameBg:Hide() end
+		if view and win then
+			view:ClearAllPoints()
+			view:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -34)
+			view:SetSize(VIEW_W, VIEW_H)
+			view:SetScale(1)
+		end
+		if hudCol and win then
+			hudCol:ClearAllPoints()
+			hudCol:SetPoint("TOPLEFT", win, "TOPLEFT", 8 + HUD_X, -34)
+			hudCol:SetSize(208, 480)
+			hudCol:SetScale(1)
+		end
+		if L.hudBg then L.hudBg:SetColorTexture(0.015, 0.016, 0.025, 1) end
+		if overlay and win then
+			overlay:ClearAllPoints()
+			overlay:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -34)
+			overlay:SetSize(VIEW_W, VIEW_H)
+			overlay:SetScale(1)
+		end
+		if headerBar then
+			headerBar:ClearAllPoints()
+			headerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+			headerBar:SetSize(FRAME_W, 34)
+			headerBar:SetScale(1)
+		end
+		if footerBar then
+			footerBar:ClearAllPoints()
+			footerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, -514)
+			footerBar:SetSize(FRAME_W, 62)
+			footerBar:SetScale(1)
+		end
+		if L.footerBg then L.footerBg:Hide() end
+		if SU.overlayBackdrop and overlay then
+			SU.overlayBackdrop:ClearAllPoints()
+			SU.overlayBackdrop:SetAllPoints(overlay)
+		end
+		if SU.fps.label and footerBar then
+			SU.fps.label:ClearAllPoints()
+			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, 8)
+		end
+		if L.frameBg then L.frameBg:Hide() end
 	end
 	return layoutScale
 end
@@ -2828,32 +3038,80 @@ function Play.ToggleFullscreen()
 	return Play.SetFullscreen(not T.Settings.GetPlayFullscreen())
 end
 
--- UIParent-coordinate <-> logical view/playfield mapping. Mouse buttons use
--- native WoW frame hitboxes (children of the uniformly scaled content frame);
--- these helpers expose the exact same transform for playfield coordinates and
--- tests. Screen x/y use UIParent units (bottom-left origin, y up); view x/y
--- use the logical 640x480 top-left renderer coordinates (y down).
+-- UIParent-coordinate <-> logical coordinate mappings. Mouse buttons use
+-- native WoW frame hitboxes inside the corresponding scaled containers; these
+-- helpers expose the exact same transforms for gameplay/playfield, HUD,
+-- card/panel overlay and chrome bars for tests. Screen x/y use UIParent units
+-- (bottom-left origin, y up); logical x/y use top-left coordinates (y down).
 function Play.ViewToScreen(vx, vy)
-	local m = SU.layoutMetrics()
-	local c = m.content
-	return c.left + ((vx or 0) + 8) * m.contentScale,
-		c.top - ((vy or 0) + 34) * m.contentScale
+	local v = SU.layoutMetrics().view
+	return v.left + (vx or 0) * v.scale, v.top - (vy or 0) * v.scale
 end
 
 function Play.ScreenToView(sx, sy)
-	local m = SU.layoutMetrics()
-	local c = m.content
-	local vx = ((sx - c.left) / m.contentScale) - 8
-	local vy = ((c.top - sy) / m.contentScale) - 34
-	local inside = vx >= 0 and vx <= VIEW_W and vy >= 0 and vy <= VIEW_H
+	local v = SU.layoutMetrics().view
+	local vx = (sx - v.left) / v.scale
+	local vy = (v.top - sy) / v.scale
+	local e = 1e-6
+	local inside = vx >= -e and vx <= VIEW_W + e and vy >= -e and vy <= VIEW_H + e
 	return vx, vy, inside
 end
 
 function Play.ScreenToPlayfield(sx, sy)
 	local vx, vy, inside = Play.ScreenToView(sx, sy)
 	local px, py = vx - PF_X, vy - PF_Y
-	local inPf = inside and vx >= PF_X and vx <= PF_X + PF_W and vy >= PF_Y and vy <= PF_Y + PF_H
+	local e = 1e-6
+	local inPf = inside and vx >= PF_X - e and vx <= PF_X + PF_W + e
+		and vy >= PF_Y - e and vy <= PF_Y + PF_H + e
 	return px, py, inPf
+end
+
+function Play.OverlayToScreen(vx, vy)
+	local o = SU.layoutMetrics().overlay
+	return o.left + (vx or 0) * o.scale, o.top - (vy or 0) * o.scale
+end
+
+function Play.ScreenToOverlay(sx, sy)
+	local o = SU.layoutMetrics().overlay
+	local vx = (sx - o.left) / o.scale
+	local vy = (o.top - sy) / o.scale
+	local e = 1e-6
+	local inside = vx >= -e and vx <= VIEW_W + e and vy >= -e and vy <= VIEW_H + e
+	return vx, vy, inside
+end
+
+function Play.HudToScreen(hx, hy)
+	local h = SU.layoutMetrics().hud
+	return h.left + (hx or 0) * h.scale, h.top - (hy or 0) * h.scale
+end
+
+function Play.ScreenToHud(sx, sy)
+	local m = SU.layoutMetrics()
+	local h = m.hud
+	local hx = (sx - h.left) / h.scale
+	local hy = (h.top - sy) / h.scale
+	local e = 1e-6
+	local inside = hx >= -e and hx <= (h.logicalW or 208) + e
+		and hy >= -e and hy <= (h.logicalH or 448) + e
+	return hx, hy, inside
+end
+
+function Play.FooterToScreen(fx, fy)
+	local f = SU.layoutMetrics().footer
+	return f.left + (fx or 0) * f.scale, f.top - (fy or 0) * f.scale
+end
+
+function Play.HeaderToScreen(hx, hy)
+	local h = SU.layoutMetrics().header
+	return h.left + (hx or 0) * h.scale, h.top - (hy or 0) * h.scale
+end
+
+SU.copyLayoutRect = function(r)
+	return {
+		left = r.left, bottom = r.bottom, width = r.width, height = r.height,
+		right = r.right, top = r.top, scale = r.scale,
+		logicalW = r.logicalW, logicalH = r.logicalH,
+	}
 end
 
 function Play._GetLayoutState()
@@ -2861,11 +3119,23 @@ function Play._GetLayoutState()
 	local f, c = m.frame, m.content
 	return {
 		fullscreen = m.fullscreen,
+		uiW = m.uiW, uiH = m.uiH,
 		layoutScale = layoutScale,
 		windowScale = m.windowScale,
 		contentScale = m.contentScale,
-		frame = { left = f.left, bottom = f.bottom, width = f.width, height = f.height, right = f.right, top = f.top },
-		content = { left = c.left, bottom = c.bottom, width = c.width, height = c.height, right = c.right, top = c.top },
+		chromeScale = m.chromeScale,
+		playfieldScale = m.playfieldScale,
+		overlayScale = m.overlayScale,
+		hudScale = m.hudScale,
+		hudOverlay = m.hudOverlay,
+		frame = SU.copyLayoutRect(f),
+		content = SU.copyLayoutRect(c),
+		playfield = SU.copyLayoutRect(m.playfield),
+		view = SU.copyLayoutRect(m.view),
+		hud = SU.copyLayoutRect(m.hud),
+		overlay = SU.copyLayoutRect(m.overlay),
+		header = SU.copyLayoutRect(m.header),
+		footer = SU.copyLayoutRect(m.footer),
 		bars = {
 			left = c.left - f.left, right = f.right - c.right,
 			bottom = c.bottom - f.bottom, top = f.top - c.top,
@@ -2873,8 +3143,11 @@ function Play._GetLayoutState()
 		logical = {
 			frameW = FRAME_W, frameH = FRAME_H, viewW = VIEW_W, viewH = VIEW_H,
 			viewX = 8, viewY = 34, pfX = PF_X, pfY = PF_Y, pfW = PF_W, pfH = PF_H,
+			hudW = 208, hudH = 448, headerW = FRAME_W, headerH = 34,
+			footerW = FRAME_W, footerH = 62,
 		},
 		aspect = FRAME_W / FRAME_H,
+		playfieldAspect = PF_W / PF_H,
 	}
 end
 
@@ -4006,17 +4279,18 @@ local function buildUI()
 	frame:SetSize(FRAME_W, FRAME_H)
 	frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
 	frame:EnableMouse(true)
-	-- Fullscreen letterbox backdrop (hidden in windowed mode): the outer frame
-	-- fills UIParent and this dark texture covers the bars around the fixed
-	-- aspect 656x576 logical content frame.
+	local frameLevel = frame:GetFrameLevel()
+	-- Fullscreen backdrop (hidden in windowed mode): the outer frame fills
+	-- UIParent and this dark texture sits behind the screen-filling content
+	-- root in fullscreen.
 	SU.layout.frameBg = frame:CreateTexture(nil, "BACKGROUND")
 	SU.layout.frameBg:SetAllPoints(frame)
 	SU.layout.frameBg:SetColorTexture(0.015, 0.016, 0.025, 1)
 	SU.layout.frameBg:Hide()
-	-- Fixed logical 656x576 content frame. Windowed mode fills the outer frame
-	-- at scale 1; fullscreen centers it uniformly scaled inside the UIParent
-	-- frame frame (contain, preserving aspect with dark bars). All UI children
-	-- below stay anchored to this logical frame.
+	-- Logical content root. Windowed mode is the original fixed 656x576 frame
+	-- (scale 1 inside the scaled outer frame). Fullscreen mode fills UIParent
+	-- at scale 1 and independently lays out the playfield view, side HUD,
+	-- header/footer chrome and card/panel overlay in screen space.
 	local win = CreateFrame("Frame", nil, frame)
 	SU.layout.window = win
 	win:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
@@ -4026,25 +4300,31 @@ local function buildUI()
 	local bg = win:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints(win)
 	bg:SetColorTexture(0.052, 0.055, 0.074, 0.975)
-	local header = win:CreateTexture(nil, "BORDER")
+	-- Header chrome frame (top bar across the window/fullscreen width).
+	local headerBar = CreateFrame("Frame", nil, win)
+	SU.layout.header = headerBar
+	headerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+	headerBar:SetSize(FRAME_W, 34)
+	headerBar:SetFrameLevel(frameLevel + 22)
+	local header = headerBar:CreateTexture(nil, "BORDER")
 	header:SetColorTexture(0.085, 0.075, 0.095, 0.99)
-	header:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
-	header:SetPoint("TOPRIGHT", win, "TOPRIGHT", 0, 0)
+	header:SetPoint("TOPLEFT", headerBar, "TOPLEFT", 0, 0)
+	header:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", 0, 0)
 	header:SetHeight(34)
-	local accent = win:CreateTexture(nil, "BORDER")
+	local accent = headerBar:CreateTexture(nil, "BORDER")
 	accent:SetColorTexture(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 1)
-	accent:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
-	accent:SetPoint("TOPRIGHT", win, "TOPRIGHT", 0, 0)
+	accent:SetPoint("TOPLEFT", headerBar, "TOPLEFT", 0, 0)
+	accent:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", 0, 0)
 	accent:SetHeight(3)
 	local sid, shortName = stageInfo()
-	headerTitle = label(win, "GameFontNormalLarge", "TOPLEFT", 12, -10,
+	headerTitle = label(headerBar, "GameFontNormalLarge", "TOPLEFT", 12, -10,
 		"STAGE " .. sid .. "  -  " .. string.upper(shortName), COLORS.text)
-	headerBadge = label(win, "GameFontNormal", "TOPRIGHT", -12, -11, "PLAYABLE PREVIEW  -  v" .. T.VERSION, COLORS.dim)
+	headerBadge = label(headerBar, "GameFontNormal", "TOPRIGHT", -12, -11, "PLAYABLE PREVIEW  -  v" .. T.VERSION, COLORS.dim)
 
 	view = CreateFrame("Frame", nil, win)
 	view:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -34)
 	view:SetSize(VIEW_W, VIEW_H)
-	view:SetFrameLevel(frame:GetFrameLevel() + 2)
+	view:SetFrameLevel(frameLevel + 2)
 	local viewBg = view:CreateTexture(nil, "BACKGROUND")
 	viewBg:SetAllPoints(view)
 	viewBg:SetColorTexture(0.015, 0.016, 0.025, 1)
@@ -4062,8 +4342,22 @@ local function buildUI()
 	bulletLayer = layer(4)
 	maskLayer = layer(5)
 	uiLayer = layer(6)
-	overlay = CreateFrame("Frame", nil, view)
-	overlay:SetAllPoints(view)
+	-- HUD/info column frame (separate from the playfield view so fullscreen
+	-- can place it beside or over the playfield at a responsive scale).
+	local hudCol = CreateFrame("Frame", nil, win)
+	SU.layout.hud = hudCol
+	hudCol:SetPoint("TOPLEFT", win, "TOPLEFT", 8 + HUD_X, -34)
+	hudCol:SetSize(208, 480)
+	hudCol:SetFrameLevel(base + 7)
+	SU.layout.hudBg = hudCol:CreateTexture(nil, "BACKGROUND")
+	SU.layout.hudBg:SetAllPoints(hudCol)
+	SU.layout.hudBg:SetColorTexture(0.015, 0.016, 0.025, 1)
+	-- Card/panel overlay frame: independent of the playfield scale so menu
+	-- cards and submenu panels always fit the screen in fullscreen, while
+	-- windowed mode keeps the exact original 640x480 placement in the view.
+	overlay = CreateFrame("Frame", nil, win)
+	overlay:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -34)
+	overlay:SetSize(VIEW_W, VIEW_H)
 	overlay:SetFrameLevel(base + 12)
 	layers.bg, layers.entity, layers.bullet = bgLayer, entityLayer, bulletLayer
 	layers.fx, layers.mask, layers.ui = fxLayer, maskLayer, uiLayer
@@ -4102,21 +4396,22 @@ local function buildUI()
 	maskTex(0, PF_Y, PF_X, PF_H)
 	maskTex(PF_X + PF_W, PF_Y, VIEW_W - PF_X - PF_W, PF_H)
 
-	-- HUD text on the right-hand panel.
-	hud.title = label(uiLayer, "GameFontNormalLarge", "TOPLEFT", HUD_X, -24, "STAGE " .. sid, COLORS.gold)
-	hud.sub = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -50, difficultyName(sid) .. "  -  " .. shotName(), COLORS.dim)
-	hud.scoreCaption = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -86, "SCORE", COLORS.dim)
-	hud.score = label(uiLayer, "GameFontHighlightLarge", "TOPLEFT", HUD_X, -102, "0", COLORS.text)
-	hud.high = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -124, "High 1,000,000", COLORS.dim)
-	hud.lives = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -142, "Lives 3   Bombs 3", COLORS.text)
-	hud.power = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -164, "Power 0 / 128", COLORS.text)
-	hud.graze = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -186, "Graze 0   Items 0", COLORS.text)
-	hud.boss = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -224, "", COLORS.gold)
-	hud.spell = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -246, "", COLORS.text)
-	hud.hint1 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -330, "Arrows / WASD  move", COLORS.dim)
-	hud.hint2 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -348, "Z  shoot    X  bomb", COLORS.dim)
-	hud.hint3 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -366, "Shift  focus", COLORS.dim)
-	hud.hint4 = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -384, "Esc / P  pause", COLORS.dim)
+	-- HUD text in the separate info/HUD column frame (logical x=0 maps to the
+	-- same screen position as the old view x=HUD_X in windowed mode).
+	hud.title = label(hudCol, "GameFontNormalLarge", "TOPLEFT", 0, -24, "STAGE " .. sid, COLORS.gold)
+	hud.sub = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -50, difficultyName(sid) .. "  -  " .. shotName(), COLORS.dim)
+	hud.scoreCaption = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -86, "SCORE", COLORS.dim)
+	hud.score = label(hudCol, "GameFontHighlightLarge", "TOPLEFT", 0, -102, "0", COLORS.text)
+	hud.high = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -124, "High 1,000,000", COLORS.dim)
+	hud.lives = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -142, "Lives 3   Bombs 3", COLORS.text)
+	hud.power = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -164, "Power 0 / 128", COLORS.text)
+	hud.graze = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -186, "Graze 0   Items 0", COLORS.text)
+	hud.boss = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -224, "", COLORS.gold)
+	hud.spell = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -246, "", COLORS.text)
+	hud.hint1 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -330, "Arrows / WASD  move", COLORS.dim)
+	hud.hint2 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -348, "Z  shoot    X  bomb", COLORS.dim)
+	hud.hint3 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -366, "Shift  focus", COLORS.dim)
+	hud.hint4 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -384, "Esc / P  pause", COLORS.dim)
 
 	-- Boss health bar across the top of the playfield.
 	bossTrack = uiLayer:CreateTexture(nil, "ARTWORK")
@@ -4169,50 +4464,62 @@ local function buildUI()
 		end
 	end
 
-	-- Footer.
-	statusText = label(win, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
-	pauseBtn = makeButton(win, "Pause", 70, 28, "primary", function()
+	-- Footer chrome frame (bottom bar; logical 656x62 matches the original
+	-- windowed footer region win y=514..576).
+	local footerBar = CreateFrame("Frame", nil, win)
+	SU.layout.footer = footerBar
+	footerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, -514)
+	footerBar:SetSize(FRAME_W, 62)
+	footerBar:SetFrameLevel(view:GetFrameLevel() + 20)
+	SU.layout.footerBg = footerBar:CreateTexture(nil, "BACKGROUND")
+	SU.layout.footerBg:SetAllPoints(footerBar)
+	SU.layout.footerBg:SetColorTexture(0.085, 0.075, 0.095, 0.99)
+	SU.layout.footerBg:Hide()
+	statusText = label(footerBar, "GameFontNormal", "TOPLEFT", 9, -5, "Ready.", COLORS.text)
+	pauseBtn = makeButton(footerBar, "Pause", 70, 28, "primary", function()
 		if phase == "playing" then
 			Play.Pause("paused")
 		elseif phase == "paused" then
 			Play.Resume()
 		end
 	end)
-	pauseBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -540)
-	restartBtn = makeButton(win, "Restart", 76, 28, "secondary", function()
+	pauseBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 8, -26)
+	restartBtn = makeButton(footerBar, "Restart", 76, 28, "secondary", function()
 		if phase ~= "menu" and phase ~= "hidden" then Play.Restart() end
 	end)
-	restartBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 80, -540)
-	closeBtn = makeButton(win, "Close", 62, 28, "secondary", function()
+	restartBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 80, -26)
+	closeBtn = makeButton(footerBar, "Close", 62, 28, "secondary", function()
 		Play.Close()
 	end)
-	closeBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 158, -540)
-	SU.slotUI.footerBtn = makeButton(win, "Slots", 62, 28, "secondary", function()
+	closeBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 158, -26)
+	SU.slotUI.footerBtn = makeButton(footerBar, "Slots", 62, 28, "secondary", function()
 		if Play.IsSaveSlotsOpen() then Play.CloseSaveSlots() else Play.OpenSaveSlots() end
 	end)
-	SU.slotUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 222, -540)
-	settingsUI.footerBtn = makeButton(win, "Settings", 76, 28, "secondary", function()
+	SU.slotUI.footerBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 222, -26)
+	settingsUI.footerBtn = makeButton(footerBar, "Settings", 76, 28, "secondary", function()
 		if Play.IsSettingsOpen() then Play.CloseSettings() else Play.OpenSettings() end
 	end)
-	settingsUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 286, -540)
-	replayUI.footerBtn = makeButton(win, "Replays", 72, 28, "secondary", function()
+	settingsUI.footerBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 286, -26)
+	replayUI.footerBtn = makeButton(footerBar, "Replays", 72, 28, "secondary", function()
 		if Play.IsReplaysOpen() then Play.CloseReplays() else Play.OpenReplays() end
 	end)
-	replayUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 364, -540)
-	SU.musicUI.footerBtn = makeButton(win, "Music", 64, 28, "secondary", function()
+	replayUI.footerBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 364, -26)
+	SU.musicUI.footerBtn = makeButton(footerBar, "Music", 64, 28, "secondary", function()
 		if Play.IsMusicRoomOpen() then Play.CloseMusicRoom() else Play.OpenMusicRoom() end
 	end)
-	SU.musicUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 438, -540)
-	SU.endingUI.footerBtn = makeButton(win, "Ending", 64, 28, "secondary", function()
+	SU.musicUI.footerBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 438, -26)
+	SU.endingUI.footerBtn = makeButton(footerBar, "Ending", 64, 28, "secondary", function()
 		if Play.IsEndingOpen() then Play.CloseEnding() else Play.OpenEnding() end
 	end)
-	SU.endingUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 504, -540)
-	SU.boardUI.buttons.footer = makeButton(win, "Board", 56, 28, "secondary", function()
+	SU.endingUI.footerBtn:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 504, -26)
+	SU.boardUI.buttons.footer = makeButton(footerBar, "Board", 56, 28, "secondary", function()
 		if Play.IsLeaderboardOpen() then Play.CloseLeaderboard() else Play.OpenLeaderboard() end
 	end)
-	SU.boardUI.buttons.footer:SetPoint("TOPLEFT", win, "TOPLEFT", 572, -540)
-	-- Optional FPS readout above the footer right edge (hidden until enabled).
-	SU.fps.label = label(win, "GameFontNormalSmall", "TOPRIGHT", -12, -506, "", COLORS.dim)
+	SU.boardUI.buttons.footer:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 572, -26)
+	-- Optional FPS readout (hidden until enabled). Windowed position matches
+	-- the original above-footer right edge; fullscreen moves it inside the
+	-- slim footer bar in applyLayout.
+	SU.fps.label = label(footerBar, "GameFontNormalSmall", "TOPRIGHT", -12, 8, "", COLORS.dim)
 	SU.fps.label:Hide()
 	SU.fps.ticker = CreateFrame("Frame")
 	SU.fps.ticker:SetScript("OnUpdate", function(_, elapsed) SU.fpsTick(elapsed) end)
@@ -4220,6 +4527,7 @@ local function buildUI()
 
 	-- Texture pools are created lazily per layer/sheet by getPool().
 	pools = {}
+	Play.RefreshLayoutScale()
 
 	frame:SetScript("OnUpdate", function(_, elapsed) Play.OnUpdate(elapsed) end)
 	frame:SetScript("OnKeyDown", function(_, key) Play.OnKeyDown(key) end)
@@ -8562,6 +8870,9 @@ function Play._GetFrame() return frame end
 function Play._GetContentFrame() return SU.layout.window end
 function Play._GetLayoutBackdrop() return SU.layout.frameBg end
 function Play._GetView() return view end
+function Play._GetHudFrame() return SU.layout.hud end
+function Play._GetHeaderFrame() return SU.layout.header end
+function Play._GetFooterFrame() return SU.layout.footer end
 function Play._GetLayoutScale() return layoutScale end
 function Play._GetPhase() return phase end
 function Play._GetSim() return sim end
