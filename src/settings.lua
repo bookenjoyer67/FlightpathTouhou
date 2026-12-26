@@ -40,7 +40,7 @@ local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
-local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps", "autoLowGfx" }
+local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps", "autoLowGfx", "playFullscreen" }
 Settings.FLAG_NAMES = FLAG_NAMES
 
 -- Base System graphics quality presets (leftmost slider value is 1 on this
@@ -360,6 +360,9 @@ function Settings.ToggleShowFps() return Settings.SetShowFps(not Settings.GetSho
 function Settings.GetAutoLowGfx() return Settings.GetFlag("autoLowGfx") end
 function Settings.SetAutoLowGfx(value) return Settings.SetFlag("autoLowGfx", value) end
 function Settings.ToggleAutoLowGfx() return Settings.SetAutoLowGfx(not Settings.GetAutoLowGfx()) end
+function Settings.GetPlayFullscreen() return Settings.GetFlag("playFullscreen") end
+function Settings.SetPlayFullscreen(value) return Settings.SetFlag("playFullscreen", value) end
+function Settings.TogglePlayFullscreen() return Settings.SetPlayFullscreen(not Settings.GetPlayFullscreen()) end
 function Settings.GetOpenOnLogin() return Settings.GetBool("openOnLogin") end
 function Settings.SetOpenOnLogin(value) return Settings.SetBool("openOnLogin", value) end
 function Settings.ToggleOpenOnLogin() return Settings.ToggleBool("openOnLogin") end
@@ -757,6 +760,7 @@ function Settings.SummaryLines()
 		out[#out + 1] = name .. ": " .. (Settings.GetBool(name) and "on" or "off")
 	end
 	out[#out + 1] = "autoLowGfx: " .. (Settings.GetAutoLowGfx() and "on" or "off")
+	out[#out + 1] = "playFullscreen: " .. (Settings.GetPlayFullscreen() and "on" or "off")
 	for i = 1, #Settings.KEY_ACTIONS do
 		local action = Settings.KEY_ACTIONS[i]
 		out[#out + 1] = action .. ": " .. tostring(keys[action])

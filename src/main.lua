@@ -931,10 +931,23 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou lowgfx [on|off|toggle|status|probe]")
 		end
+	elseif cmd == "fullscreen" or cmd == "fs" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local sub = (arg or ""):lower()
+		if sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.TogglePlayFullscreen() else value = T.Settings.SetPlayFullscreen(sub == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("fullscreen: " .. (value and "on" or "off"))
+		elseif sub == "" or sub == "status" then
+			T.Print("fullscreen: " .. (T.Settings.GetPlayFullscreen() and "on" or "off"))
+		else
+			T.Print("usage: /fpttouhou fullscreen [on|off|toggle|status]")
+		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1175,8 +1188,9 @@ local function stage1Command(message)
 		T.Print("/fpttouhou ending [stage6|extra|list|next|prev|close] - list/open endings (unlocked by Stage 6 and Stage 7/Extra clears)")
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
+		T.Print("/fpttouhou fullscreen [on|off|toggle|status] - fullscreen play window filling UIParent with aspect-preserving letterbox bars (also in the Settings panel)")
 		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
-		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + key remap)")
+		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")
 		T.Print("/fpttouhou slots [list|new [name]|select N|rename N [name]|delete N|clear [N]|panel] - manage named run-save slots (also /fpttouhou slots panel)")

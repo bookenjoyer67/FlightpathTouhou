@@ -68,6 +68,16 @@ local preloadStats = { stage = nil, sheets = 0, added = 0 }
 local settingsUI = { buttons = {}, keyRows = {} }
 local saveState = { checkpointTimer = 0, interval = 300, seed = nil }
 local SU = {}
+-- Play-window layout state (windowed fit vs fullscreen UIParent fit). The
+-- logical 656x576 content frame is uniformly scaled in both modes, so every
+-- gameplay/UI coordinate stays in the fixed 640x480/384x448 logical space.
+SU.layout = {
+	fullscreen = false,
+	window = nil,
+	frameBg = nil,
+	windowScale = 1,
+	contentScale = 1,
+}
 -- Deterministic render performance counters (0.36.0): cumulative API update
 -- counts plus per-frame snapshots exposed through lastRenderStats. Kept in SU
 -- so the module stays within Lua 5.1's 200-local limit.
@@ -2681,7 +2691,7 @@ end
 -- The play window keeps its original 640x480 logical layout (and 656x576
 -- frame) and scales the whole frame to fill most of UIParent at the default
 -- UI scale. WoW scales child frames, textures, hitboxes and fonts together.
-local function computeLayoutScale()
+function SU.uiSize()
 	local pw, ph
 	if UIParent and UIParent.GetWidth and UIParent.GetHeight then
 		local okW, w = pcall(UIParent.GetWidth, UIParent)
@@ -2695,19 +2705,166 @@ local function computeLayoutScale()
 		if (not pw) and okW and type(w) == "number" and w > 0 then pw = w end
 		if (not ph) and okH and type(h) == "number" and h > 0 then ph = h end
 	end
-	if not pw or not ph or pw <= 0 or ph <= 0 then return 1 end
+	if not pw or not ph or pw <= 0 or ph <= 0 then return nil, nil end
+	return pw, ph
+end
+
+local function computeLayoutScale()
+	local pw, ph = SU.uiSize()
+	if not pw or not ph then return 1 end
 	local s = min(pw * LAYOUT_MARGIN / FRAME_W, ph * LAYOUT_MARGIN / FRAME_H)
 	if s < 0.25 then s = 0.25 end
 	if s > 8 then s = 8 end
 	return floor(s * 1000 + 0.5) / 1000
 end
 
+-- Compute the current frame/content rectangles in UIParent coordinates
+-- (origin bottom-left, y up). Windowed mode fits the 656x576 logical frame
+-- at 96% of UIParent; fullscreen mode covers UIParent 0..1 on both axes and
+-- letterboxes the same fixed-aspect content frame uniformly (contain scale,
+-- centered, dark bars on the remaining axis) so nothing is stretched.
+function SU.layoutMetrics()
+	local pw, ph = SU.uiSize()
+	local fs = T.Settings and T.Settings.GetPlayFullscreen and T.Settings.GetPlayFullscreen() and true or false
+	if not pw or not ph then pw, ph = FRAME_W, FRAME_H end
+	local winScale = min(pw * LAYOUT_MARGIN / FRAME_W, ph * LAYOUT_MARGIN / FRAME_H)
+	if winScale < 0.25 then winScale = 0.25 end
+	if winScale > 8 then winScale = 8 end
+	winScale = floor(winScale * 1000 + 0.5) / 1000
+	local contentScale = winScale
+	local fl, fb, fw, fh
+	local cl, cb, cw, ch
+	if fs then
+		contentScale = min(pw / FRAME_W, ph / FRAME_H)
+		if contentScale < 0.0001 then contentScale = 0.0001 end
+		fl, fb, fw, fh = 0, 0, pw, ph
+		cw, ch = FRAME_W * contentScale, FRAME_H * contentScale
+		cl, cb = (pw - cw) / 2, (ph - ch) / 2
+	else
+		fw, fh = FRAME_W * winScale, FRAME_H * winScale
+		fl, fb = (pw - fw) / 2, (ph - fh) / 2
+		cl, cb, cw, ch = fl, fb, fw, fh
+	end
+	return {
+		fullscreen = fs,
+		uiW = pw, uiH = ph,
+		windowScale = winScale,
+		contentScale = contentScale,
+		frame = { left = fl, bottom = fb, width = fw, height = fh, right = fl + fw, top = fb + fh },
+		content = { left = cl, bottom = cb, width = cw, height = ch, right = cl + cw, top = cb + ch },
+	}
+end
+
+SU.applyLayout = function()
+	if not frame then return layoutScale end
+	local m = SU.layoutMetrics()
+	SU.layout.fullscreen = m.fullscreen
+	SU.layout.windowScale = m.windowScale
+	SU.layout.contentScale = m.contentScale
+	local win = SU.layout.window
+	if m.fullscreen then
+		layoutScale = m.contentScale
+		if frame.SetClampedToScreen then frame:SetClampedToScreen(false) end
+		frame:ClearAllPoints()
+		frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
+		frame:SetSize(m.uiW, m.uiH)
+		frame:SetScale(1)
+		if win then
+			win:ClearAllPoints()
+			win:SetPoint("CENTER", frame, "CENTER", 0, 0)
+			win:SetSize(FRAME_W, FRAME_H)
+			win:SetScale(m.contentScale)
+		end
+		if SU.layout.frameBg then SU.layout.frameBg:Show() end
+	else
+		layoutScale = m.windowScale
+		if frame.SetClampedToScreen then frame:SetClampedToScreen(true) end
+		frame:ClearAllPoints()
+		frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+		frame:SetSize(FRAME_W, FRAME_H)
+		frame:SetScale(m.windowScale)
+		if win then
+			win:ClearAllPoints()
+			win:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+			win:SetSize(FRAME_W, FRAME_H)
+			win:SetScale(1)
+		end
+		if SU.layout.frameBg then SU.layout.frameBg:Hide() end
+	end
+	return layoutScale
+end
+
 function Play.RefreshLayoutScale()
 	if not frame then return layoutScale end
-	local s = computeLayoutScale()
-	layoutScale = s
-	if frame.SetScale then frame:SetScale(s) end
-	return s
+	return SU.applyLayout()
+end
+
+function Play.IsFullscreen()
+	return SU.layout.fullscreen == true
+end
+
+function Play.SetFullscreen(value)
+	if not T.Settings then return false end
+	local v = T.Settings.SetPlayFullscreen(value)
+	Play.RefreshLayoutScale()
+	SU.refreshSettingsLabels()
+	SU.refreshFooterSafe()
+	return v
+end
+
+function Play.ToggleFullscreen()
+	if not T.Settings then return false end
+	return Play.SetFullscreen(not T.Settings.GetPlayFullscreen())
+end
+
+-- UIParent-coordinate <-> logical view/playfield mapping. Mouse buttons use
+-- native WoW frame hitboxes (children of the uniformly scaled content frame);
+-- these helpers expose the exact same transform for playfield coordinates and
+-- tests. Screen x/y use UIParent units (bottom-left origin, y up); view x/y
+-- use the logical 640x480 top-left renderer coordinates (y down).
+function Play.ViewToScreen(vx, vy)
+	local m = SU.layoutMetrics()
+	local c = m.content
+	return c.left + ((vx or 0) + 8) * m.contentScale,
+		c.top - ((vy or 0) + 34) * m.contentScale
+end
+
+function Play.ScreenToView(sx, sy)
+	local m = SU.layoutMetrics()
+	local c = m.content
+	local vx = ((sx - c.left) / m.contentScale) - 8
+	local vy = ((c.top - sy) / m.contentScale) - 34
+	local inside = vx >= 0 and vx <= VIEW_W and vy >= 0 and vy <= VIEW_H
+	return vx, vy, inside
+end
+
+function Play.ScreenToPlayfield(sx, sy)
+	local vx, vy, inside = Play.ScreenToView(sx, sy)
+	local px, py = vx - PF_X, vy - PF_Y
+	local inPf = inside and vx >= PF_X and vx <= PF_X + PF_W and vy >= PF_Y and vy <= PF_Y + PF_H
+	return px, py, inPf
+end
+
+function Play._GetLayoutState()
+	local m = SU.layoutMetrics()
+	local f, c = m.frame, m.content
+	return {
+		fullscreen = m.fullscreen,
+		layoutScale = layoutScale,
+		windowScale = m.windowScale,
+		contentScale = m.contentScale,
+		frame = { left = f.left, bottom = f.bottom, width = f.width, height = f.height, right = f.right, top = f.top },
+		content = { left = c.left, bottom = c.bottom, width = c.width, height = c.height, right = c.right, top = c.top },
+		bars = {
+			left = c.left - f.left, right = f.right - c.right,
+			bottom = c.bottom - f.bottom, top = f.top - c.top,
+		},
+		logical = {
+			frameW = FRAME_W, frameH = FRAME_H, viewW = VIEW_W, viewH = VIEW_H,
+			viewX = 8, viewY = 34, pfX = PF_X, pfY = PF_Y, pfW = PF_W, pfH = PF_H,
+		},
+		aspect = FRAME_W / FRAME_H,
+	}
 end
 
 -- Shared card geometry (center-relative logical view coordinates, y up). The
@@ -2930,6 +3087,7 @@ SU.SETTING_TOGGLES = {
 	{ key = "openOnLogin", label = "Open on login" },
 	{ key = "showFps", label = "FPS counter", flag = true },
 	{ key = "autoLowGfx", label = "Auto-low graphics", flag = true },
+	{ key = "playFullscreen", label = "Fullscreen", flag = true },
 }
 
 function SU.settingToggleValue(def)
@@ -3056,6 +3214,9 @@ function SU.applyToggleSetting(name)
 			break
 		end
 	end
+	if name == "playFullscreen" and Play.RefreshLayoutScale then
+		Play.RefreshLayoutScale()
+	end
 	SU.refreshSettingsLabels()
 	SU.refreshFooterSafe()
 	SU.syncFps()
@@ -3091,9 +3252,13 @@ function SU.buildSettingsWidgets(parent)
 	settingsUI.panel = CreateFrame("Frame", nil, parent)
 	local sbg = settingsUI.panel:CreateTexture(nil, "BACKGROUND")
 	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
-	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 205, "SETTINGS", COLORS.gold)
+	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 208, "SETTINGS", COLORS.gold)
 
-	local y = 174
+	-- Eight setting toggles (24 px high, 26 px pitch) and eight key rows
+	-- (20 px high, 23 px pitch) plus Reset Keys/Back fit the 520x480 panel
+	-- without overlaps or clipping (top title 197..219, toggles 190..-16,
+	-- keys -22..-203, buttons -205..-231 inside +/-240).
+	local y = 178
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
@@ -3106,7 +3271,7 @@ function SU.buildSettingsWidgets(parent)
 	end
 
 	local keyOrder = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
-	y = y - 6
+	y = -32
 	for i = 1, #keyOrder do
 		local action = keyOrder[i]
 		local title = (T.Settings and T.Settings.KEY_TITLES and T.Settings.KEY_TITLES[action]) or action
@@ -3127,7 +3292,7 @@ function SU.buildSettingsWidgets(parent)
 		end)
 		nextBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, y)
 		settingsUI.keyRows[action] = { prev = prev, next = nextBtn, value = value, title = title }
-		y = y - 24
+		y = y - 23
 	end
 
 	settingsUI.resetBtn = makeButton(settingsUI.panel, "Reset Keys", 140, 26, "secondary", function()
@@ -3135,11 +3300,11 @@ function SU.buildSettingsWidgets(parent)
 		SU.refreshSettingsLabels()
 		SU.refreshFooterSafe()
 	end)
-	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -212)
+	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -218)
 	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 26, "primary", function()
 		Play.CloseSettings()
 	end)
-	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -212)
+	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -218)
 	settingsUI.panel:Hide()
 end
 
@@ -3613,29 +3778,44 @@ local function buildUI()
 	frame:SetClampedToScreen(true)
 	frame:SetSize(FRAME_W, FRAME_H)
 	frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-	Play.RefreshLayoutScale()
 	frame:EnableMouse(true)
+	-- Fullscreen letterbox backdrop (hidden in windowed mode): the outer frame
+	-- fills UIParent and this dark texture covers the bars around the fixed
+	-- aspect 656x576 logical content frame.
+	SU.layout.frameBg = frame:CreateTexture(nil, "BACKGROUND")
+	SU.layout.frameBg:SetAllPoints(frame)
+	SU.layout.frameBg:SetColorTexture(0.015, 0.016, 0.025, 1)
+	SU.layout.frameBg:Hide()
+	-- Fixed logical 656x576 content frame. Windowed mode fills the outer frame
+	-- at scale 1; fullscreen centers it uniformly scaled inside the UIParent
+	-- frame frame (contain, preserving aspect with dark bars). All UI children
+	-- below stay anchored to this logical frame.
+	local win = CreateFrame("Frame", nil, frame)
+	SU.layout.window = win
+	win:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	win:SetSize(FRAME_W, FRAME_H)
+	Play.RefreshLayoutScale()
 
-	local bg = frame:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints(frame)
+	local bg = win:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(win)
 	bg:SetColorTexture(0.052, 0.055, 0.074, 0.975)
-	local header = frame:CreateTexture(nil, "BORDER")
+	local header = win:CreateTexture(nil, "BORDER")
 	header:SetColorTexture(0.085, 0.075, 0.095, 0.99)
-	header:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-	header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+	header:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+	header:SetPoint("TOPRIGHT", win, "TOPRIGHT", 0, 0)
 	header:SetHeight(34)
-	local accent = frame:CreateTexture(nil, "BORDER")
+	local accent = win:CreateTexture(nil, "BORDER")
 	accent:SetColorTexture(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 1)
-	accent:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-	accent:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+	accent:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+	accent:SetPoint("TOPRIGHT", win, "TOPRIGHT", 0, 0)
 	accent:SetHeight(3)
 	local sid, shortName = stageInfo()
-	headerTitle = label(frame, "GameFontNormalLarge", "TOPLEFT", 12, -10,
+	headerTitle = label(win, "GameFontNormalLarge", "TOPLEFT", 12, -10,
 		"STAGE " .. sid .. "  -  " .. string.upper(shortName), COLORS.text)
-	headerBadge = label(frame, "GameFontNormal", "TOPRIGHT", -12, -11, "PLAYABLE PREVIEW  -  v" .. T.VERSION, COLORS.dim)
+	headerBadge = label(win, "GameFontNormal", "TOPRIGHT", -12, -11, "PLAYABLE PREVIEW  -  v" .. T.VERSION, COLORS.dim)
 
-	view = CreateFrame("Frame", nil, frame)
-	view:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -34)
+	view = CreateFrame("Frame", nil, win)
+	view:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -34)
 	view:SetSize(VIEW_W, VIEW_H)
 	view:SetFrameLevel(frame:GetFrameLevel() + 2)
 	local viewBg = view:CreateTexture(nil, "BACKGROUND")
@@ -3757,45 +3937,45 @@ local function buildUI()
 	SU.buildEndingWidgets(overlay)
 
 	-- Footer.
-	statusText = label(frame, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
-	pauseBtn = makeButton(frame, "Pause", 70, 28, "primary", function()
+	statusText = label(win, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
+	pauseBtn = makeButton(win, "Pause", 70, 28, "primary", function()
 		if phase == "playing" then
 			Play.Pause("paused")
 		elseif phase == "paused" then
 			Play.Resume()
 		end
 	end)
-	pauseBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -540)
-	restartBtn = makeButton(frame, "Restart", 76, 28, "secondary", function()
+	pauseBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -540)
+	restartBtn = makeButton(win, "Restart", 76, 28, "secondary", function()
 		if phase ~= "menu" and phase ~= "hidden" then Play.Restart() end
 	end)
-	restartBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 80, -540)
-	closeBtn = makeButton(frame, "Close", 62, 28, "secondary", function()
+	restartBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 80, -540)
+	closeBtn = makeButton(win, "Close", 62, 28, "secondary", function()
 		Play.Close()
 	end)
-	closeBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 158, -540)
-	SU.slotUI.footerBtn = makeButton(frame, "Slots", 62, 28, "secondary", function()
+	closeBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 158, -540)
+	SU.slotUI.footerBtn = makeButton(win, "Slots", 62, 28, "secondary", function()
 		if Play.IsSaveSlotsOpen() then Play.CloseSaveSlots() else Play.OpenSaveSlots() end
 	end)
-	SU.slotUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 222, -540)
-	settingsUI.footerBtn = makeButton(frame, "Settings", 76, 28, "secondary", function()
+	SU.slotUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 222, -540)
+	settingsUI.footerBtn = makeButton(win, "Settings", 76, 28, "secondary", function()
 		if Play.IsSettingsOpen() then Play.CloseSettings() else Play.OpenSettings() end
 	end)
-	settingsUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 286, -540)
-	replayUI.footerBtn = makeButton(frame, "Replays", 72, 28, "secondary", function()
+	settingsUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 286, -540)
+	replayUI.footerBtn = makeButton(win, "Replays", 72, 28, "secondary", function()
 		if Play.IsReplaysOpen() then Play.CloseReplays() else Play.OpenReplays() end
 	end)
-	replayUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 364, -540)
-	SU.musicUI.footerBtn = makeButton(frame, "Music", 64, 28, "secondary", function()
+	replayUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 364, -540)
+	SU.musicUI.footerBtn = makeButton(win, "Music", 64, 28, "secondary", function()
 		if Play.IsMusicRoomOpen() then Play.CloseMusicRoom() else Play.OpenMusicRoom() end
 	end)
-	SU.musicUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 438, -540)
-	SU.endingUI.footerBtn = makeButton(frame, "Ending", 64, 28, "secondary", function()
+	SU.musicUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 438, -540)
+	SU.endingUI.footerBtn = makeButton(win, "Ending", 64, 28, "secondary", function()
 		if Play.IsEndingOpen() then Play.CloseEnding() else Play.OpenEnding() end
 	end)
-	SU.endingUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 504, -540)
+	SU.endingUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 504, -540)
 	-- Optional FPS readout on the footer right edge (hidden until enabled).
-	SU.fps.label = label(frame, "GameFontNormalSmall", "TOPRIGHT", -12, -548, "", COLORS.dim)
+	SU.fps.label = label(win, "GameFontNormalSmall", "TOPRIGHT", -12, -548, "", COLORS.dim)
 	SU.fps.label:Hide()
 	SU.fps.ticker = CreateFrame("Frame")
 	SU.fps.ticker:SetScript("OnUpdate", function(_, elapsed) SU.fpsTick(elapsed) end)
@@ -7936,6 +8116,7 @@ function Play.IsSettingsOpen()
 end
 
 function Play.RefreshSettings()
+	Play.RefreshLayoutScale()
 	SU.refreshSettingsLabels()
 	SU.syncFps()
 	if T.Settings and T.Settings.SyncLowGraphics then
@@ -8035,6 +8216,8 @@ function Play.IsShown()
 end
 
 function Play._GetFrame() return frame end
+function Play._GetContentFrame() return SU.layout.window end
+function Play._GetLayoutBackdrop() return SU.layout.frameBg end
 function Play._GetView() return view end
 function Play._GetLayoutScale() return layoutScale end
 function Play._GetPhase() return phase end
@@ -8167,6 +8350,8 @@ function Play._GetSettingsButtons()
 		openOnLogin = settingsUI.buttons.openOnLogin,
 		showFps = settingsUI.buttons.showFps,
 		autoLowGfx = settingsUI.buttons.autoLowGfx,
+		playFullscreen = settingsUI.buttons.playFullscreen,
+		fullscreen = settingsUI.buttons.playFullscreen,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
 		keyPrev = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].prev end,
 		keyNext = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].next end,

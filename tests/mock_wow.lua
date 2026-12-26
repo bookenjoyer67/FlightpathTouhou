@@ -79,6 +79,12 @@ function Region:SetHeight(h) self.h = h end
 function Region:GetWidth() return self.w or 0 end
 function Region:GetHeight() return self.h or 0 end
 function Region:GetSize() return self.w or 0, self.h or 0 end
+function Region:GetPoint(i)
+	local p = self.points and self.points[i or 1]
+	if not p then return nil end
+	return p.point, p.rel, p.relPoint, p.x, p.y
+end
+function Region:GetNumPoints() return self.points and #self.points or 0 end
 function Region:Show() self.visible = true end
 function Region:Hide() self.visible = false end
 function Region:SetShown(v) self.visible = v and true or false end
@@ -226,6 +232,7 @@ function Frame:SetScript(event, fn) self.scripts[event] = fn end
 function Frame:GetScript(event) return self.scripts[event] end
 function Frame:RegisterEvent(event) self.events[event] = true end
 function Frame:UnregisterEvent(event) self.events[event] = nil end
+function Frame:GetScale() return self.scale or 1 end
 function Frame:GetEffectiveScale() return self.scale or 1 end
 function Frame:SetScale(scale) self.scale = scale end
 function Frame:Click(button)
