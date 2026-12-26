@@ -1,13 +1,12 @@
--- Flightpath Touhou: plain-data versioned run save with validation,
--- migration and manual save-slot selection. Version 2 stores the
+-- Flightpath Touhou: plain-data versioned run save with validation and
+-- manual save-slot selection. Version 2 stores the
 -- stage/difficulty/character/shot selection, the stage-start RNG seed, the
 -- run header (score/lives/bombs/power/tick) and the full mid-stage checkpoint
 -- state from src/checkpoint.lua (ECL contexts/registers, enemies, bullets,
--- items, lasers, player state, timeline). Legacy v0/v1 saves without a state
--- restart the stage from tick 0 with the saved seed and resources.
+-- items, lasers, player state, timeline). Only current v2 saves with an
+-- embedded checkpoint state are accepted.
 --
--- FlightpathTouhouDB.play.save remains the active slot's snapshot (fully
--- backward compatible with seeds that only have play.save). Named save slots
+-- FlightpathTouhouDB.play.save is the active slot's snapshot. Named save slots
 -- live beside it in FlightpathTouhouDB.play.saveSlots:
 --   { version = 1, active = <slot id>, nextId = <n>,
 --     slots = { { id = 1, name = "Slot 1" },
@@ -31,7 +30,7 @@ local lastNormalized = nil
 
 local VALID_REASONS = {
 	start = true, checkpoint = true, pause = true, landing = true,
-	close = true, resume = true, migrated = true,
+	close = true, resume = true,
 }
 Save.VALID_REASONS = VALID_REASONS
 
@@ -80,34 +79,6 @@ function Save.NormalizeSlotName(raw)
 	return s
 end
 
--- Version 0 is an unversioned draft shape (also accepts shotType); it is
--- upgraded in memory to version 1. Unknown/future versions are rejected.
-local function migrate(raw)
-	local version = raw.version
-	if version == nil then version = 0 end
-	if not isInt(version) or version < 0 then return nil, "invalid version" end
-	if version > Save.VERSION then return nil, "unsupported future version" end
-	if version == 0 then
-		-- Legacy v0 draft shape -> v1 stage-start snapshot (no mid-stage state).
-		return {
-			version = 1,
-			stage = raw.stage,
-			difficulty = raw.difficulty,
-			character = raw.character ~= nil and raw.character or 0,
-			shot = raw.shot ~= nil and raw.shot or (raw.shotType ~= nil and raw.shotType or 0),
-			seed = raw.seed,
-			score = raw.score,
-			lives = raw.lives,
-			bombs = raw.bombs,
-			power = raw.power,
-			tick = raw.tick ~= nil and raw.tick or 0,
-			savedAt = raw.savedAt ~= nil and raw.savedAt or 0,
-			reason = "migrated",
-		}
-	end
-	return raw
-end
-
 local function validateFields(r, stageExists)
 	local stage = r.stage
 	if not isInt(stage) or stage < 1 then return nil, "invalid stage" end
@@ -136,9 +107,8 @@ local function validateFields(r, stageExists)
 	if not isFiniteNumber(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end
 	local reason = r.reason
 	if type(reason) ~= "string" or not VALID_REASONS[reason] then reason = "checkpoint" end
-	local isV2 = r.version == 2
 	local out = {
-		version = isV2 and 2 or 1,
+		version = Save.VERSION,
 		stage = stage,
 		difficulty = difficulty,
 		character = character,
@@ -152,15 +122,13 @@ local function validateFields(r, stageExists)
 		savedAt = savedAt,
 		reason = reason,
 	}
-	if isV2 then
-		if r.state == nil then return nil, "missing mid-stage checkpoint state" end
-		if not (T.Checkpoint and T.Checkpoint.Validate) then
-			return nil, "checkpoint module not loaded"
-		end
-		local state, err = T.Checkpoint.Validate(r.state, out, stageExists)
-		if not state then return nil, err or "invalid checkpoint state" end
-		out.state = state
+	if r.state == nil then return nil, "missing mid-stage checkpoint state" end
+	if not (T.Checkpoint and T.Checkpoint.Validate) then
+		return nil, "checkpoint module not loaded"
 	end
+	local state, err = T.Checkpoint.Validate(r.state, out, stageExists)
+	if not state then return nil, err or "invalid checkpoint state" end
+	out.state = state
 	return out
 end
 
@@ -168,9 +136,10 @@ end
 local function validateRaw(raw, stageExists)
 	if type(raw) ~= "table" then return nil, "not a table" end
 	if not isPlainData(raw) then return nil, "not plain data" end
-	local migrated, err = migrate(raw)
-	if not migrated then return nil, err end
-	return validateFields(migrated, stageExists)
+	if not isInt(raw.version) or raw.version ~= Save.VERSION then
+		return nil, "unsupported save version"
+	end
+	return validateFields(raw, stageExists)
 end
 
 function Save.Validate(raw, stageExists)
@@ -202,23 +171,11 @@ function Save.Capture(sim, meta)
 		savedAt = meta.savedAt or now,
 		reason = meta.reason or "checkpoint",
 	}
-	if Save.VERSION == 2 and T.Checkpoint and T.Checkpoint.Capture then
-		local ok, state = pcall(T.Checkpoint.Capture, sim)
-		if ok and type(state) == "table" then
-			raw.state = state
-		else
-			raw.version = 1
-		end
-	end
-	local save = Save.Validate(raw, nil)
-	if not save and raw.state ~= nil then
-		-- Fall back to a stage-start snapshot if the full state failed
-		-- validation for any reason; never write a corrupt save.
-		raw.version = 1
-		raw.state = nil
-		save = Save.Validate(raw, nil)
-	end
-	return save
+	if not (T.Checkpoint and T.Checkpoint.Capture) then return nil end
+	local ok, state = pcall(T.Checkpoint.Capture, sim)
+	if not ok or type(state) ~= "table" then return nil end
+	raw.state = state
+	return Save.Validate(raw, nil)
 end
 
 function Save.Read(db, stageExists)
@@ -240,8 +197,8 @@ function Save.Read(db, stageExists)
 		Save.lastError = err
 		return nil
 	end
-	-- Persist the migrated/normalized copy so corrupt extra fields or old
-	-- layouts are cleaned up in SavedVariables as well.
+	-- Persist the normalized copy so corrupt extra fields are cleaned up in
+	-- SavedVariables as well.
 	db.play.save = save
 	return save
 end
@@ -274,7 +231,7 @@ function Save.EnsureSlots(db, stageExists)
 	local raw = play.saveSlots
 	local meta = nil
 	if type(raw) == "table" and isPlainData(raw)
-		and (raw.version == nil or raw.version == Save.SLOTS_VERSION)
+		and raw.version == Save.SLOTS_VERSION
 		and type(raw.slots) == "table" then
 		local slots = {}
 		local seen = {}
@@ -324,7 +281,13 @@ function Save.EnsureSlots(db, stageExists)
 			}
 		end
 	end
-	if not meta then meta = freshSlots() end
+	if not meta then
+		-- Missing or corrupt slot metadata resets to a clean single slot; no
+		-- snapshot is carried over from an unmatched play.save.
+		meta = freshSlots()
+		play.save = nil
+		lastNormalized = nil
+	end
 	play.saveSlots = meta
 	return meta
 end

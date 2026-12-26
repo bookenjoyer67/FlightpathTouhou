@@ -133,20 +133,15 @@ end
 
 -- Validate and rebuild FlightpathTouhouDB.play.scores as plain data.
 -- Unknown fields, bad types, non-integer/out-of-range scores and corrupt
--- entries are dropped; a future version resets the table safely.
+-- entries are dropped; a missing/future version resets the table safely.
 function Scores.Ensure(db)
 	db = db or rawget(_G, "FlightpathTouhouDB")
 	if type(db) ~= "table" then db = dataDB() end
 	if type(db.play) ~= "table" then db.play = {} end
 	local raw = db.play.scores
 	local state = freshState()
-	if type(raw) == "table" then
-		local version = raw.version
-		local usable = true
-		if version ~= nil and version ~= 0 then
-			if not isInt(version) or version < 0 or version > Scores.VERSION then usable = false end
-		end
-		if usable then
+	if type(raw) == "table" and raw.version == Scores.VERSION then
+		do
 			state.playerName = cleanName(raw.playerName, Scores.DEFAULT_PLAYER_NAME)
 			local rawHigh = raw.high
 			if type(rawHigh) == "table" then
@@ -187,7 +182,6 @@ function Scores.Ensure(db)
 					if type(shotRaw) == "table" then
 						for stage = 1, Scores.PSCR_NUM_STAGES do
 							local stageRaw = shotRaw[tostring(stage)]
-							if type(stageRaw) ~= "table" then stageRaw = shotRaw[stage] end
 							if type(stageRaw) == "table" then
 								for di = 1, Scores.PSCR_NUM_DIFFICULTIES do
 									local diff = Scores.DIFFICULTY_NAMES[di]

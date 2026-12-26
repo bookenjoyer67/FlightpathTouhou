@@ -1,8 +1,4 @@
 -- Flightpath Touhou: addon bootstrap, benchmark window, commands and saved data.
--- Version 0.14.0 completes the Stage 1 presentation slice: rendered dialogue
--- text/portraits from msg1.dat, the enemy spellcard name banner/portrait,
--- player-shot collision animations and ZunColor-correct fog colours on top of
--- the 0.13.0 ANM/STD/SFX presentation.
 local T = FlightpathTouhou
 local Bench = T.Bench
 local Stage1 = T.Stage1

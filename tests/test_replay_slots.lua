@@ -14,7 +14,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Replay = env.M, env.T, env.T.Play, env.T.Replay
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 H.check(type(Replay.NormalizeName) == "function", "Replay.NormalizeName exists")
 H.check(type(Replay.Rename) == "function", "Replay.Rename exists")
@@ -55,22 +55,23 @@ do
 	H.contains(Replay.Describe(ok), "[Boss Run] Stage 1 - Normal - ReimuA", "describe prefixes slot name")
 	H.assertSerializable(ok, "named replay plain")
 
-	local old = T.CopyPlain(base)
-	old.name = nil
-	local oldOk = Replay.Validate(old, stageExists)
-	H.check(oldOk ~= nil, "old record without name still validates")
-	H.eq(oldOk.name, "", "missing name becomes empty string")
-	H.eq(Replay.Describe(oldOk), "Stage 1 - Normal - ReimuA - seed 4660 - 10 ticks - Clear - score 5,000",
+	local unnamed = T.CopyPlain(base)
+	unnamed.name = ""
+	local unnamedOk = Replay.Validate(unnamed, stageExists)
+	H.check(unnamedOk ~= nil, "blank name validates as unnamed")
+	H.eq(unnamedOk.name, "", "blank name stays empty")
+	H.eq(Replay.Describe(unnamedOk), "Stage 1 - Normal - ReimuA - seed 4660 - 10 ticks - Clear - score 5,000",
 		"unnamed describe unchanged")
 
+	local missingName = T.CopyPlain(base)
+	missingName.name = nil
+	H.eq(Replay.Validate(missingName, stageExists), nil, "missing name rejected")
 	local badName = T.CopyPlain(base)
 	badName.name = { evil = true }
-	local badOk = Replay.Validate(badName, stageExists)
-	H.check(badOk ~= nil, "non-string name record stays playable")
-	H.eq(badOk.name, "", "non-string name sanitized to empty")
+	H.eq(Replay.Validate(badName, stageExists), nil, "non-string name rejected")
 	local numName = T.CopyPlain(base)
 	numName.name = 42
-	H.eq(Replay.Validate(numName, stageExists).name, "", "numeric name sanitized to empty")
+	H.eq(Replay.Validate(numName, stageExists), nil, "numeric name rejected")
 	local longName = T.CopyPlain(base)
 	longName.name = string.rep("n", 80)
 	H.eq(#Replay.Validate(longName, stageExists).name, Replay.MAX_NAME, "overlong name truncated")
@@ -101,7 +102,7 @@ do
 	local function mk(i, name)
 		local r = {
 			version = 1, stage = 1, difficulty = 1, character = 0, shot = 0,
-			seed = i, ticks = 3, runs = { { t = 0, m = 0 } },
+			seed = i, name = "", ticks = 3, runs = { { t = 0, m = 0 } },
 			score = i * 100, reason = "clear", savedAt = 1000 + i,
 		}
 		if name ~= nil then r.name = name end
@@ -136,7 +137,7 @@ do
 	H.eq(Replay.Remove(scratch, 5), nil, "Remove out-of-range rejected")
 	H.eq(Replay.Remove(scratch, 0), nil, "Remove index 0 rejected")
 
-	-- Ensure/sanitization keeps named records, cleans corrupt names, keeps old ones.
+	-- Ensure validates records strictly and sanitizes/truncates string names.
 	local raw = { play = { replays = { version = 1, records = {
 		mk(1, "  Good One  "),
 		mk(2, { bad = true }),
@@ -144,11 +145,10 @@ do
 		mk(4, string.rep("z", 40)),
 	} } } }
 	local st = Replay.Ensure(raw)
-	H.eq(#st.records, 4, "all name variants kept as playable records")
+	H.eq(#st.records, 3, "valid name variants kept, corrupt name record dropped")
 	H.eq(st.records[1].name, "Good One", "Ensure normalizes names")
-	H.eq(st.records[2].name, "", "Ensure sanitizes corrupt name")
-	H.eq(st.records[3].name, "", "Ensure adds empty name to old record")
-	H.eq(#st.records[4].name, Replay.MAX_NAME, "Ensure caps overlong names")
+	H.eq(st.records[2].name, "", "Ensure keeps empty name")
+	H.eq(#st.records[3].name, Replay.MAX_NAME, "Ensure caps overlong names")
 	H.assertSerializable(raw, "ensure named replays plain")
 end
 

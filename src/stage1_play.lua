@@ -52,7 +52,7 @@ local bgFill, bombDark
 local layers = {}
 local headerTitle, headerBadge, statusText
 local hud = {}
-local bossTrack, bossFill, hitboxDot, dialogueBox, dialogueText, spellNameBar, bombNameBar
+local bossTrack, bossFill, hitboxDot, dialogueBox, dialogueText
 local overlayTitle, overlayDesc, cardResume, cardRestart, cardContinue, cardClose
 local stagePrevBtn, stageNextBtn, stageSelectLabel
 local shotPrevBtn, shotNextBtn, shotSelectLabel
@@ -2918,19 +2918,6 @@ local function buildUI()
 	dialogueText:SetTextColor(1.0, 0.92, 0.70)
 	dialogueText:Hide()
 
-	-- Enemy spellcard declaration name bar (behind the pooled ARTWORK name text).
-	spellNameBar = uiLayer:CreateTexture(nil, "BACKGROUND")
-	spellNameBar:SetColorTexture(0.04, 0.07, 0.22, 0.78)
-	spellNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", 0, 0)
-	spellNameBar:SetSize(1, 16)
-	spellNameBar:Hide()
-	-- Player bomb declaration name bar (same layering: behind pooled text).
-	bombNameBar = uiLayer:CreateTexture(nil, "BACKGROUND")
-	bombNameBar:SetColorTexture(0.04, 0.07, 0.22, 0.78)
-	bombNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", 0, 0)
-	bombNameBar:SetSize(1, 16)
-	bombNameBar:Hide()
-
 	-- Card overlay (menu, pause, game over, stage clear): opaque solid panel
 	-- above the playfield/HUD so gameplay text never shows through the card.
 	SU.overlayBackdrop = overlay:CreateTexture(nil, "BACKGROUND")
@@ -3668,28 +3655,14 @@ local function newSimulation(opts)
 		score = restored and floor(restored.score or 0) or 0, power = power,
 	})
 	if restored then
-		local restoredFromCheckpoint = false
-		if type(restored.state) == "table" and T.Checkpoint and T.Checkpoint.Restore then
-			local ok, applied = pcall(T.Checkpoint.Restore, sim, combat, restored.state)
-			restoredFromCheckpoint = ok and applied == true
+		if type(restored.state) ~= "table" or not (T.Checkpoint and T.Checkpoint.Restore) then
+			sim, combat = nil, nil
+			return false
 		end
-		if not restoredFromCheckpoint then
-			-- Legacy v1 stage-start snapshot (or checkpoint fallback): restart
-			-- the stage from tick 0 with the saved score/lives/bombs/power.
-			local sc = floor(restored.score or 0)
-			sim.score = sc
-			sim.guiScore = sc
-			sim.nextScoreIncrement = 0
-			if (sim.highScore or 0) < sc then sim.highScore = sc end
-			sim.power = power
-			sim.playerPower = power
-			-- Do not re-award extend lives whose score thresholds were already
-			-- passed in the saved run.
-			local earned = (sim.difficulty >= 4) and (#Sim.EXTRA_LIVES_SCORES - 1) or 0
-			while earned < #Sim.EXTRA_LIVES_SCORES and Sim.EXTRA_LIVES_SCORES[earned + 1] <= sc do
-				earned = earned + 1
-			end
-			sim.livesEarned = earned
+		local ok, applied = pcall(T.Checkpoint.Restore, sim, combat, restored.state)
+		if not (ok and applied == true) then
+			sim, combat = nil, nil
+			return false
 		end
 	end
 	sim.input = {}
@@ -3741,6 +3714,7 @@ local function newSimulation(opts)
 		replayUI.player = nil
 		replayUI.record = nil
 	end
+	return true
 end
 
 function Play.Restart()
@@ -3792,7 +3766,10 @@ function Play.ResumeSavedRun()
 	refreshStageLabels()
 	preloadStageTextures()
 	prewarmPools()
-	newSimulation({ seed = save.seed, restore = save, practice = false })
+	if not newSimulation({ seed = save.seed, restore = save, practice = false }) then
+		if T.Save then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
+		return false
+	end
 	refreshStageLabels()
 	SU.captureProgress("resume")
 	phase = "playing"
@@ -4049,7 +4026,9 @@ function Play.StartReplay(record)
 	refreshStageLabels()
 	preloadStageTextures()
 	prewarmPools()
-	newSimulation({ seed = rec.seed, restore = rec.restore, practice = rec.practice, replay = true, replayRecord = rec })
+	if not newSimulation({ seed = rec.seed, restore = rec.restore, practice = rec.practice, replay = true, replayRecord = rec }) then
+		return false
+	end
 	refreshStageLabels()
 	phase = "playing"
 	if frame then frame:Show() end
@@ -5220,8 +5199,6 @@ function Play.Render()
 		hideTex(hitboxDot)
 		bossTrack:Hide(); bossFill:Hide()
 		bombDark:Hide()
-		if spellNameBar then spellNameBar:Hide() end
-		if bombNameBar then bombNameBar:Hide() end
 		hideDialogue()
 		SU.setHudVisible(false)
 		finishDraws()
@@ -5630,21 +5607,18 @@ function Play.Render()
 
 	-- Player bomb declaration background + left-aligned name
 	-- (Gui::ShowBombNamePortrait; front.anm script 23 sprite 21 with the
-	-- source pos.x/scaleX override, falling back to a solid bar on old packs).
-	local bombNameDrawn = false
+	-- source pos.x/scaleX override).
 	if v.bombNameVM and v.bombNameVM.visible and v.bombNameCell then
 		local vm = v.bombNameVM
 		local cell = v.bombNameCell
 		local len = v.bombNameBarLength or 0
 		local bgVM = v.bombBgVM
-		local useFront = bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile
-		if useFront then
+		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
 			bgVM.posX = vm.posX + len * 16 / 15 / 2 - 128 - 16
 			bgVM.posY = vm.posY
 			bgVM.scaleX = len / 14
 			drawVM("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y, nil)
 			stats.bombBar = true
-			if bombNameBar then bombNameBar:Hide() end
 		end
 		local a = vm.a / 255
 		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
@@ -5660,37 +5634,24 @@ function Play.Render()
 				drawRect("ui", sheetKey, left, top, w, h,
 					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
 					1, 1, 1, a)
-				bombNameDrawn = true
 				stats.bombName = true
-				if not useFront and bombNameBar then
-					local barCx = left + w / 2
-					local barCy = top + h / 2
-					bombNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", PF_X + barCx, -(PF_Y + barCy))
-					bombNameBar:SetSize(max(1, w + 18), max(8, h + 2))
-					bombNameBar:SetAlpha(min(0.85, a * 0.85))
-					bombNameBar:Show()
-				end
 			end
 		end
 	end
-	if not bombNameDrawn and bombNameBar then bombNameBar:Hide() end
 
 	-- Enemy spellcard background + right-aligned name (Gui::ShowSpellcard;
 	-- front.anm script 24 sprite 22 with the source pos.x/scaleX override).
-	local spellNameDrawn = false
 	if v.spellNameVM and v.spellNameVM.visible and v.spellNameCell then
 		local vm = v.spellNameVM
 		local cell = v.spellNameCell
 		local len = v.spellNameBarLength or 0
 		local bgVM = v.spellBgVM
-		local useFront = bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile
-		if useFront then
+		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
 			bgVM.posX = vm.posX + 128 - len * 16 / 15 / 2
 			bgVM.posY = vm.posY
 			bgVM.scaleX = len / 14
 			drawVM("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y, nil)
 			stats.spellBar = true
-			if spellNameBar then spellNameBar:Hide() end
 		end
 		local a = vm.a / 255
 		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
@@ -5706,18 +5667,10 @@ function Play.Render()
 				drawRect("ui", sheetKey, left, top, w, h,
 					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
 					1, 1, 1, a)
-				spellNameDrawn = true
 				stats.spellName = true
-				if not useFront and spellNameBar then
-					spellNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", vm.posX, -vm.posY)
-					spellNameBar:SetSize(max(1, w + 24), max(8, h + 2))
-					spellNameBar:SetAlpha(min(0.85, a * 0.85))
-					spellNameBar:Show()
-				end
 			end
 		end
 	end
-	if not spellNameDrawn and spellNameBar then spellNameBar:Hide() end
 
 	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
 	drawDialogueState(v)
@@ -6092,7 +6045,7 @@ end
 function Play._GetStageLabel() return stageSelectLabel and stageSelectLabel:GetText() or "" end
 function Play._GetShotLabel() return shotSelectLabel and shotSelectLabel:GetText() or "" end
 function Play._GetDifficultyLabel() return diffSelectLabel and diffSelectLabel:GetText() or "" end
-function Play._GetTextBackdrops() return { dialogueBox = dialogueBox, spellNameBar = spellNameBar, bombNameBar = bombNameBar } end
+function Play._GetTextBackdrops() return { dialogueBox = dialogueBox } end
 function Play._IsCapturing() return capturing end
 function Play._GetHeld() return held end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end

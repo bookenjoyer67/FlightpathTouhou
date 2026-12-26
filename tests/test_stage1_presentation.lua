@@ -165,7 +165,7 @@ H.eq(sim.timelineTime, tickSaved, "dialogue freezes the stage clock")
 H.check(Play._GetDialogueShown(), "dialogue box shown")
 local backdrops = Play._GetTextBackdrops()
 H.eq(backdrops.dialogueBox.layer, "BACKGROUND", "dialogue box draws below pooled text")
-H.eq(backdrops.spellNameBar.layer, "BACKGROUND", "spellcard name bar draws below pooled text")
+H.eq(backdrops.spellNameBar, nil, "no solid spellcard bar texture")
 st = Play._GetRenderStats()
 H.check(st.dialogue == true, "dialogue render stats active")
 local dstate = visual.dialogue

@@ -1140,16 +1140,10 @@ local function addRegionRect(list, x, y, w, h, extra)
 end
 
 function Combat:addBombRegion(index, x, y, w, h, damage)
-	if damage == nil then
-		-- Legacy square signature addBombRegion(index, x, y, size, damage).
-		damage = h
-		h = w
-	end
 	addRegionRect(self.bombRegions, x, y, w, h, { index = index, damage = damage })
 end
 
 function Combat:addCancelRegion(x, y, w, h)
-	if h == nil then h = w end
 	addRegionRect(self.cancelRegions, x, y, w, h)
 end
 
@@ -1801,14 +1795,6 @@ function Combat:updatePlayerBullets()
 		end
 	end
 	self.playerBullets = kept
-end
-
--- Legacy helper kept for callers/tests that force a hit; die() is the source path.
-function Combat:playerHit()
-	local pl = self.sim.player
-	if pl.state == Combat.PLAYER_STATE_ALIVE then
-		self:die()
-	end
 end
 
 function Combat:resetItems()

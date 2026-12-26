@@ -1,9 +1,8 @@
 -- 0.38.0 F4 presentation polish: source front.anm declaration name bars
 -- (bomb background script 23 sprite 21, enemy spellcard background script 24
 -- sprite 22). Verifies the data pack 0.8.4 front assets, the source pos/scale
--- formulas in the play window, right-aligned spellcard name canvas, hiding on
--- banner end, and the solid-colour fallback when front.anm is unavailable.
--- Requires the local data pack 0.8.4.
+-- formulas in the play window, right-aligned spellcard name canvas and hiding
+-- on banner end. Requires the local data pack 0.8.4 (front.anm required).
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -17,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, Play = env.M, env.T, env.T.Play
 
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 
 -- 1. Data pack 0.8.4: shared front.anm (24 sprites/25 scripts) + front.tga
 -- with the two 14x16 static bar sprites and the shared declaration scripts.
@@ -40,8 +39,7 @@ H.eq(pack.stage1.sheets.front.caption, "UI front sprites (bomb/spellcard name ba
 H.check(pack.stage7.anmFiles.front == pack.stage1.anmFiles.front, "front ANM shared into stage 7")
 
 -- 2. Play window: bomb and spellcard backgrounds draw from front.anm with the
--- source Gui::DrawStageElements pos.x/scaleX overrides; the solid fallback
--- bars stay hidden while front.anm is available.
+-- source Gui::DrawStageElements pos.x/scaleX overrides.
 Play.Close()
 H.check(Play.SetShotName("ReimuA"), "select ReimuA")
 H.check(Play.Open(), "open play window")
@@ -86,7 +84,7 @@ H.near(visual.bombBgVM.scaleY, 1, 1e-5, "bomb bar scaleY stays 1")
 H.near(visual.bombBgVM.posX, visual.bombNameVM.posX + visual.bombNameBarLength * 16 / 15 / 2 - 128 - 16,
 	1e-4, "bomb bar source pos.x offset")
 H.near(visual.bombBgVM.posY, visual.bombNameVM.posY, 1e-4, "bomb bar tracks name y")
-H.check(not backdrops.bombNameBar:IsShown(), "solid bomb fallback hidden with front.anm")
+H.eq(backdrops.bombNameBar, nil, "no solid bomb bar texture")
 -- Bar tracks the name VM's scale-in and (from t=100) slide animation.
 for _ = 1, 40 do env.step(1 / 60) end
 H.near(visual.bombBgVM.posX, visual.bombNameVM.posX + visual.bombNameBarLength * 16 / 15 / 2 - 128 - 16,
@@ -107,7 +105,7 @@ for _ = 1, 80 do
 end
 H.check(visual.bombNameVM == nil, "bomb banner exited")
 H.check(Play._GetRenderStats().bombBar == false, "front bomb bar hidden after exit")
-H.check(not backdrops.bombNameBar:IsShown(), "solid bomb fallback stays hidden after exit")
+H.eq(backdrops.bombNameBar, nil, "no solid bomb bar texture after exit")
 
 -- Spellcard banner: front sprite 22 spans scaleX = barLength / 14 centered at
 -- name.pos.x + 128 - barLength*16/15/2.
@@ -125,7 +123,7 @@ H.near(visual.spellBgVM.scaleY, 1, 1e-5, "spell bar scaleY stays 1")
 H.near(visual.spellBgVM.posX, visual.spellNameVM.posX + 128 - visual.spellNameBarLength * 16 / 15 / 2,
 	1e-4, "spell bar source pos.x offset")
 H.near(visual.spellBgVM.posY, visual.spellNameVM.posY, 1e-4, "spell bar tracks name y")
-H.check(not backdrops.spellNameBar:IsShown(), "solid spellcard fallback hidden with front.anm")
+H.eq(backdrops.spellNameBar, nil, "no solid spellcard bar texture")
 sim:endSpellcard(fakeEnemy)
 for _ = 1, 90 do
 	env.step(1 / 60)
@@ -134,31 +132,7 @@ end
 H.check(visual.spellNameVM == nil, "spellcard name VM exited")
 H.check(Play._GetRenderStats().spellBar == false, "front spell bar hidden after exit")
 
--- 3. Fallback: if front.anm is unavailable (old 0.8.2 pack), both banners fall
--- back to the solid-colour BACKGROUND bars so the UI stays readable.
-visual.bombBgVM = nil
-visual.spellBgVM = nil
-sim.player.bombs = 3
-sim.player.state = T.Combat.PLAYER_STATE_ALIVE
-sim.player.bulletGracePeriod = 0
-env.keyDown(frame, "X")
-env.step(1 / 60)
-env.keyUp(frame, "X")
-H.check(combat.bomb.active, "second bomb active")
-st = Play._GetRenderStats()
-H.check(st.bombBar == false, "no front bomb bar without front VM")
-H.check(st.bombName == true, "bomb name still drawn in fallback")
-H.check(backdrops.bombNameBar:IsShown(), "solid bomb fallback bar shown")
-H.check(backdrops.bombNameBar:GetAlpha() > 0, "solid fallback bar alpha > 0")
-
-sim:showSpellcard(fakeEnemy, 0, 1, "Test Fallback")
-env.step(1 / 60)
-st = Play._GetRenderStats()
-H.check(st.spellBar == false, "no front spell bar without front VM")
-H.check(st.spellName == true, "spellcard name still drawn in fallback")
-H.check(backdrops.spellNameBar:IsShown(), "solid spellcard fallback bar shown")
-H.eq(sim:FirstError(), nil, "no simulation errors during front bar test")
-
+-- 3. Front VMs finish cleanly and close clears state.
 Play.Close()
 H.eq(Play._GetPhase(), "hidden", "play window closed")
 H.finish("front_bars")

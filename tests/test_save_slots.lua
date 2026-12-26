@@ -1,7 +1,7 @@
--- 0.43.0 optional extra slice: manual save-slot selection (multiple named
--- run-save slots stored under FlightpathTouhouDB.play.saveSlots while the
--- active slot remains backward-compatible at play.save), create/select/
--- rename/clear/delete API, save-slots panel, commands and per-slot run saves.
+-- Manual save-slot selection: multiple named run-save slots stored under
+-- FlightpathTouhouDB.play.saveSlots with the active slot snapshot at
+-- play.save, create/select/rename/clear/delete API, save-slots panel,
+-- commands and per-slot run saves.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Save = T.Save
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 H.check(Save ~= nil, "save module loaded")
 H.eq(Save.VERSION, 2, "save schema stays version 2")
 H.eq(Save.SLOTS_VERSION, 1, "slot schema version 1")
@@ -27,12 +27,30 @@ for _, fn in ipairs({ "EnsureSlots", "ListSlots", "GetSlot", "ActiveSlot", "Crea
 end
 
 local function stageExists(id) return id >= 1 and id <= 7 end
+local pack = T.Stage1.LoadPack()
+local Sim, Combat = T.StageSim, T.Combat
 local function makeSave(seed, score, stage, tick)
-	return {
-		version = 1, stage = stage or 1, difficulty = 1, character = 0, shot = 0,
-		seed = seed, score = score, lives = 3, bombs = 2, power = 64,
-		tick = tick or 10, savedAt = 1000 + seed, reason = "pause",
-	}
+	stage = stage or 1
+	tick = tick or 10
+	local sd = pack.stages[stage]
+	local s = Sim.New(sd.ecl, {
+		difficulty = 1, seed = seed, stageId = stage, dialogue = sd.dialogue,
+		playerPower = 64, character = 0, shotType = 0,
+	})
+	Combat.Attach(s, { lives = 3, bombs = 2, character = 0, shotType = 0, score = score, power = 64 })
+	s.tick = tick
+	s.score = score
+	s.guiScore = score
+	s.power = 64
+	s.playerPower = 64
+	s.player.lives = 3
+	s.player.bombs = 2
+	local out = Save.Capture(s, {
+		stage = stage, difficulty = 1, character = 0, shot = 0, seed = seed,
+		reason = "pause", savedAt = 1000 + seed,
+	})
+	assert(out ~= nil, "makeSave captured a valid v2 save")
+	return out
 end
 
 -- ---------------------------------------------------------- name normalization
@@ -48,18 +66,26 @@ do
 		"prefix kept at slot name cap")
 end
 
--- ---------------------------------------------------------- legacy + slot API
+-- ---------------------------------------------------------- slot API
 do
-	local scratch = { play = { save = makeSave(1, 111) } }
+	-- A bare play.save without slot metadata is not migrated; slots reset clean.
+	local bare = { play = { save = makeSave(1, 111) } }
+	Save.EnsureSlots(bare, stageExists)
+	H.eq(bare.play.save, nil, "bare play.save without slot metadata dropped")
+	H.eq(#bare.play.saveSlots.slots, 1, "one fresh slot after reset")
+
+	local scratch = { play = { saveSlots = {
+		version = 1, active = 1, nextId = 2, slots = { { id = 1, name = "Slot 1" } },
+	}, save = makeSave(1, 111) } }
 	local meta = Save.EnsureSlots(scratch, stageExists)
 	H.check(meta ~= nil, "EnsureSlots returns meta")
-	H.eq(scratch.play.save.score, 111, "legacy play.save preserved")
+	H.eq(scratch.play.save.score, 111, "current play.save preserved")
 	H.eq(scratch.play.saveSlots.version, 1, "saveSlots version 1")
-	H.eq(scratch.play.saveSlots.active, 1, "legacy save migrates to active slot 1")
-	H.eq(#scratch.play.saveSlots.slots, 1, "one slot after migration")
+	H.eq(scratch.play.saveSlots.active, 1, "active slot 1")
+	H.eq(#scratch.play.saveSlots.slots, 1, "one slot after ensure")
 	H.eq(scratch.play.saveSlots.slots[1].name, "Slot 1", "default slot name")
 	H.eq(scratch.play.saveSlots.slots[1].save, nil, "active snapshot not duplicated in slot")
-	H.assertSerializable(scratch, "legacy migrated slots plain")
+	H.assertSerializable(scratch, "ensured slots plain")
 
 	local list = Save.ListSlots(scratch, stageExists)
 	H.eq(#list, 1, "ListSlots length 1")
@@ -147,7 +173,10 @@ do
 	H.check(type(derr) == "string" and derr:find("last", 1, true), "last-slot error message")
 
 	-- Delete inactive preserves active save; delete active promotes neighbor.
-	local dbs = { play = { save = makeSave(10, 101) } }
+	local dbs = { play = {
+		saveSlots = { version = 1, active = 1, nextId = 2, slots = { { id = 1, name = "Slot 1" } } },
+		save = makeSave(10, 101),
+	} }
 	Save.EnsureSlots(dbs, stageExists)
 	Save.CreateSlot(dbs, "Second", stageExists)
 	Save.Write(dbs, makeSave(20, 202, 2))
@@ -182,11 +211,11 @@ do
 	H.assertSerializable(capDb, "full slots plain")
 end
 
--- ---------------------------------------------------------- sanitization / migration
+-- ---------------------------------------------------------- sanitization
 do
 	local valid = makeSave(5, 555)
-	-- Corrupt saveSlots with function/metatable/cycle/future resets to fresh slot 1
-	-- while keeping the legacy play.save.
+	-- Corrupt saveSlots with function/metatable/cycle/future resets to fresh
+	-- slot 1 and drops the unmatched play.save snapshot.
 	local cases = {
 		{ "function", { version = 1, slots = { function() end } } },
 		{ "metatable", setmetatable({ version = 1, slots = {} }, { __index = {} }) },
@@ -200,7 +229,7 @@ do
 		Save.EnsureSlots(db, stageExists)
 		H.eq(#db.play.saveSlots.slots, 1, "corrupt slots (" .. case[1] .. ") reset to one slot")
 		H.eq(db.play.saveSlots.slots[1].name, "Slot 1", "reset slot named Slot 1")
-		H.eq(db.play.save.score, 555, "corrupt slots keep legacy play.save")
+		H.eq(db.play.save, nil, "corrupt slots drop unmatched play.save")
 		H.assertSerializable(db, "sanitized corrupt slots (" .. case[1] .. ") plain")
 	end
 
@@ -595,19 +624,17 @@ H.assertSerializable(db, "DB at end plain")
 
 end
 
--- Legacy boot seed (separate boot at the end): only play.save migrates to
--- active slot 1 and remains resumable.
+-- A bare play.save seed without saveSlots is legacy and is not migrated.
 local envLegacy = H.boot({ dataPack = true, apiCostMs = 0.00005, seed = {
 	play = { save = makeSave(0x1234, 43210, 2, 20) },
 } })
 local dbL = rawget(_G, "FlightpathTouhouDB")
-H.check(dbL.play.saveSlots ~= nil, "legacy boot creates saveSlots")
-H.eq(dbL.play.saveSlots.active, 1, "legacy boot slot 1 active")
-H.eq(dbL.play.saveSlots.slots[1].name, "Slot 1", "legacy boot default slot name")
-H.check(envLegacy.T.Play._GetButtons().continue:IsShown(), "legacy save Resume Run still shown")
-H.contains(envLegacy.T.Play._GetOverlayDesc(), "Saved run: Stage 2", "legacy save summary shown")
-H.eq(dbL.play.save.stage, 2, "legacy save validated during menu open")
-H.assertSerializable(dbL, "legacy boot DB plain")
+H.check(dbL.play.saveSlots ~= nil, "boot creates saveSlots")
+H.eq(dbL.play.saveSlots.active, 1, "boot slot 1 active")
+H.eq(dbL.play.saveSlots.slots[1].name, "Slot 1", "boot default slot name")
+H.eq(dbL.play.save, nil, "bare play.save seed dropped")
+H.check(not envLegacy.T.Play._GetButtons().continue:IsShown(), "dropped save shows no Resume Run")
+H.assertSerializable(dbL, "boot DB plain")
 
 M.messages = {}
 H.finish("save_slots")

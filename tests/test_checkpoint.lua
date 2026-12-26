@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00002 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Sim, Combat, Save, Checkpoint = T.StageSim, T.Combat, T.Save, T.Checkpoint
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 H.check(Checkpoint ~= nil and type(Checkpoint.Capture) == "function", "checkpoint module loaded")
 H.eq(Save.VERSION, 2, "save schema version 2")
 
@@ -362,24 +362,16 @@ do
 		s.state.sim.stageId = 99
 	end)
 
-	-- v1 legacy stage-start saves remain accepted (no embedded state) and v0
-	-- migrates to v1 as before.
-	local legacy = Save.Validate({
+	-- Only current v2 saves with an embedded checkpoint state are accepted.
+	H.eq(Save.Validate({
 		version = 1, stage = 2, difficulty = 2, character = 1, shot = 1,
 		seed = 4660, score = 123450, lives = 2, bombs = 1, power = 96,
 		tick = 321, savedAt = 1790000000, reason = "pause",
-	}, stageExists)
-	H.check(legacy ~= nil, "v1 legacy save still accepted")
-	H.eq(legacy.version, 1, "v1 legacy keeps version 1")
-	H.eq(legacy.state, nil, "v1 legacy has no checkpoint state")
-	local v0 = Save.Validate({
+	}, stageExists), nil, "v1 stage-start save rejected")
+	H.eq(Save.Validate({
 		stage = 3, difficulty = 0, character = 1, shotType = 1,
 		seed = 7, score = 500, lives = 4, bombs = 2, power = 120,
-	}, stageExists)
-	H.check(v0 ~= nil, "v0 save migrates")
-	H.eq(v0.version, 1, "v0 migrates to v1")
-	H.eq(v0.shot, 1, "v0 shotType alias")
-	H.eq(v0.state, nil, "v0 has no checkpoint state")
+	}, stageExists), nil, "unversioned save rejected")
 
 	-- Corrupt v2 save in SavedVariables is discarded by Save.Read.
 	local db = { play = { save = clone() } }
@@ -470,24 +462,17 @@ H.eq(psim.tick, 1201, "replay advances")
 Play.StopReplay()
 H.check(resumedTicks >= 1220, "resumed tick count recorded")
 
--- Legacy v1 save still resumes as a stage-start run (tick 0 + resources).
+-- A v1 stage-start save is incompatible and discarded by the menu.
+Play.Close()
 db.play.replays = { version = 1, records = {} }
 db.play.save = {
 	version = 1, stage = 1, difficulty = 1, character = 0, shot = 0,
 	seed = 0x1234, score = 123456, lives = 2, bombs = 1, power = 64,
 	tick = 50, savedAt = 1, reason = "pause",
 }
-H.check(Play.Open(), "menu with legacy v1 save")
-H.check(Play._GetButtons().continue:IsShown(), "legacy save still shows Resume Run")
-Play._GetButtons().continue:Click()
-H.eq(Play._GetPhase(), "playing", "legacy Resume Run starts")
-sim = Play._GetSim()
-H.eq(sim.tick, 0, "legacy v1 resume restarts at tick 0")
-H.eq(sim.timelineTime, 0, "legacy v1 resume restarts timeline")
-H.eq(sim.score, 123456, "legacy v1 resume restores score")
-H.eq(sim.player.lives, 2, "legacy v1 resume restores lives")
-H.eq(sim.player.bombs, 1, "legacy v1 resume restores bombs")
-H.eq(sim.power, 64, "legacy v1 resume restores power")
+H.check(Play.Open(), "menu with incompatible v1 save")
+H.eq(db.play.save, nil, "v1 save discarded on menu open")
+H.check(not Play._GetButtons().continue:IsShown(), "v1 save shows no Resume Run")
 Play.Close()
 
 -- /fpttouhou save describes the mid-stage checkpoint tick.

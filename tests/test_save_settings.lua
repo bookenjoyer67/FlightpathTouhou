@@ -1,7 +1,7 @@
--- 0.26.0 Phase F3 slice: stage-start run save/restore (plain-data validation,
--- version migration, Resume Run card, stage quirks, periodic checkpoints,
--- landing save) and persisted settings (music/SFX toggles, auto-open/close,
--- keyboard remapping with validation, settings panel, commands).
+-- Run save/restore (plain-data validation, Resume Run card, stage quirks,
+-- periodic checkpoints, landing save) and persisted settings (music/SFX
+-- toggles, auto-open/close, keyboard remapping with validation, settings
+-- panel, commands).
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -16,58 +16,65 @@ local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Sim, Combat, Ecl = T.StageSim, T.Combat, T.Ecl
 local Save, Settings = T.Save, T.Settings
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 H.check(Save ~= nil and Settings ~= nil, "save and settings modules loaded")
 
 -- ---------------------------------------------------------- pure validation
 do
 	local function stageExists(id) return id >= 1 and id <= 7 end
-	local base = {
-		version = 1, stage = 2, difficulty = 2, character = 1, shot = 1,
-		seed = 4660, score = 123450, lives = 2, bombs = 1, power = 96,
-		tick = 321, savedAt = 1790000000, reason = "pause",
-	}
-	local ok = Save.Validate(base, stageExists)
-	H.check(ok ~= nil, "valid v1 save accepted")
+	local pack = T.Stage1.LoadPack()
+	local sim0 = Sim.New(pack.stages[2].ecl, {
+		difficulty = 2, seed = 4660, stageId = 2, dialogue = pack.stages[2].dialogue,
+		playerPower = 96, character = 1, shotType = 1,
+	})
+	local combat0 = Combat.Attach(sim0, {
+		lives = 2, bombs = 1, character = 1, shotType = 1, score = 123450, power = 96,
+	})
+	sim0.tick = 321
+	sim0.score = 123450
+	sim0.guiScore = 123450
+	sim0.player.lives = 2
+	sim0.player.bombs = 1
+	sim0.power = 96
+	sim0.playerPower = 96
+	local base = Save.Capture(sim0, {
+		stage = 2, difficulty = 2, character = 1, shot = 1, seed = 4660,
+		reason = "pause", savedAt = 1790000000,
+	})
+	H.check(base ~= nil, "valid v2 save captured")
+	H.eq(base.version, 2, "valid v2 save version")
+	local ok = Save.Validate(T.CopyPlain(base), stageExists)
+	H.check(ok ~= nil, "valid v2 save accepted")
 	H.eq(ok.stage, 2, "validated stage")
 	H.eq(ok.score, 123450, "validated score")
 	H.assertSerializable(ok, "validated save")
 
-	-- Version 0 migration with shotType alias and defaulted optional fields.
-	local legacy = Save.Validate({
-		stage = 3, difficulty = 0, character = 1, shotType = 1,
-		seed = 7, score = 500, lives = 4, bombs = 2, power = 120,
-	}, stageExists)
-	H.check(legacy ~= nil, "version 0 legacy save migrates")
-	H.eq(legacy.version, 1, "migrated version 1")
-	H.eq(legacy.shot, 1, "migrated shotType alias")
-	H.eq(legacy.reason, "migrated", "migrated reason")
-	H.eq(legacy.tick, 0, "migrated default tick")
-
-	-- Incompatible/corrupt saves are rejected.
-	local bads = {
-		{ "future version", { version = 99, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 0 } },
-		{ "missing stage", { version = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 0 } },
-		{ "stage not in pack", { version = 1, stage = 99, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 0 } },
-		{ "bad difficulty", { version = 1, stage = 1, difficulty = 9, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 0 } },
-		{ "bad character", { version = 1, stage = 1, difficulty = 1, character = 2, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 0 } },
-		{ "bad shot", { version = 1, stage = 1, difficulty = 1, character = 0, shot = -1, seed = 1, score = 0, lives = 3, bombs = 3, power = 0 } },
-		{ "bad seed", { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 70000, score = 0, lives = 3, bombs = 3, power = 0 } },
-		{ "bad score type", { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = "lots", lives = 3, bombs = 3, power = 0 } },
-		{ "negative score", { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = -5, lives = 3, bombs = 3, power = 0 } },
-		{ "bad lives", { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 0, bombs = 3, power = 0 } },
-		{ "bad bombs", { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 99, power = 0 } },
-		{ "bad power", { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 200 } },
-	}
-	for _, case in ipairs(bads) do
-		H.eq(Save.Validate(case[2], stageExists), nil, "reject " .. case[1])
+	local function bad(label, mutate)
+		local s = T.CopyPlain(base)
+		mutate(s)
+		H.eq(Save.Validate(s, stageExists), nil, "reject " .. label)
 	end
+	bad("missing version", function(s) s.version = nil end)
+	bad("old version 1", function(s) s.version = 1; s.state = nil end)
+	bad("stale version 1 with state", function(s) s.version = 1 end)
+	bad("future version", function(s) s.version = 99 end)
+	bad("missing state", function(s) s.state = nil end)
+	bad("missing stage", function(s) s.stage = nil end)
+	bad("stage not in pack", function(s) s.stage = 99 end)
+	bad("bad difficulty", function(s) s.difficulty = 9 end)
+	bad("bad character", function(s) s.character = 2 end)
+	bad("bad shot", function(s) s.shot = -1 end)
+	bad("bad seed", function(s) s.seed = 70000 end)
+	bad("bad score type", function(s) s.score = "lots" end)
+	bad("negative score", function(s) s.score = -5 end)
+	bad("bad lives", function(s) s.lives = 0 end)
+	bad("bad bombs", function(s) s.bombs = 99 end)
+	bad("bad power", function(s) s.power = 200 end)
 	H.eq(Save.Validate("nope", stageExists), nil, "reject non-table save")
-	local fnSave = { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 0, extra = function() end }
-	H.eq(Save.Validate(fnSave, stageExists), nil, "reject function field")
-	local mtSave = setmetatable({ version = 1, stage = 1 }, { __index = {} })
+	bad("function field", function(s) s.extra = function() end end)
+	local mtSave = setmetatable({ version = 2, stage = 1 }, { __index = {} })
 	H.eq(Save.Validate(mtSave, stageExists), nil, "reject metatable")
-	local cyc = { version = 1, stage = 1, difficulty = 1, character = 0, shot = 0, seed = 1, score = 0, lives = 3, bombs = 3, power = 0 }
+	local cyc = T.CopyPlain(base)
 	cyc.self = cyc
 	H.eq(Save.Validate(cyc, stageExists), nil, "reject cycle")
 

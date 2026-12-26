@@ -1,7 +1,7 @@
 -- 0.31.0 F4 presentation polish: player bomb declaration banner (text.anm
 -- script 6 bomb name cell on text3.tga + face script 1 portrait/sprite from
 -- BombData.cpp/Gui::ShowBombNamePortrait), all four shot types, interrupt and
--- hide on bomb end. Requires the local data pack 0.8.2.
+-- hide on bomb end. Requires the local data pack 0.8.4.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, Play = env.M, env.T, env.T.Play
 
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 
 -- 1. Data pack: four bomb names (shotKey 0..3 = ReimuA/ReimuB/MarisaA/MarisaB)
 -- with CP932 byte lengths from the verified exe, source face/sprite mapping
@@ -82,9 +82,7 @@ for _, spec in ipairs(shots) do
 	H.eq(visual.bombPortraitVM, nil, spec.name .. " no bomb portrait before bombing")
 	H.check(not Play._GetRenderStats().bombName, spec.name .. " render stats bombName false before bomb")
 	local backdrops = Play._GetTextBackdrops()
-	H.check(backdrops.bombNameBar ~= nil, "bomb name bar created")
-	H.eq(backdrops.bombNameBar.layer, "BACKGROUND", "bomb name bar draws below pooled text")
-	H.check(not backdrops.bombNameBar:IsShown(), "bomb name bar hidden before bombing")
+	H.eq(backdrops.bombNameBar, nil, "no solid bomb bar texture")
 
 	-- Press X: bomb starts on the next simulation tick.
 	env.keyDown(frame, "X")
@@ -112,7 +110,6 @@ for _, spec in ipairs(shots) do
 	H.near(visual.bombBgVM.posX,
 		visual.bombNameVM.posX + visual.bombNameBarLength * 16 / 15 / 2 - 128 - 16, 1e-4,
 		spec.name .. " source bomb background pos.x formula")
-	H.check(not backdrops.bombNameBar:IsShown(), spec.name .. " solid fallback bar not shown with front.anm")
 
 	local nameVM = visual.bombNameVM
 	local portraitVM = visual.bombPortraitVM
@@ -151,7 +148,6 @@ for _, spec in ipairs(shots) do
 	end
 	H.check(gone, spec.name .. " bomb name VM exits after interrupt")
 	H.check(Play._GetRenderStats().bombName == false, spec.name .. " bomb name hidden after exit")
-	H.check(not backdrops.bombNameBar:IsShown(), spec.name .. " solid fallback bar hidden after exit")
 	H.check(Play._GetRenderStats().bombBar == false, spec.name .. " front bomb bar hidden after exit")
 	local portraitGone = false
 	for _ = 1, 140 do

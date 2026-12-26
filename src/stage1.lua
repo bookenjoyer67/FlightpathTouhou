@@ -7,6 +7,8 @@ local S1 = {}
 T.Stage1 = S1
 
 local PACK_NAME = "FlightpathTouhou_Data"
+S1.MIN_PACK_SCHEMA = 2
+S1.MIN_PACK_VERSION = "0.8.4"
 local FRAME_W, FRAME_H = 700, 490
 local CELL_W, CELL_H, SHEET_SIZE = 128, 140, 112
 local GRID_COLS = 5
@@ -28,10 +30,49 @@ local COLORS = {
 	cell = { 0.085, 0.09, 0.12, 0.98 },
 }
 
+local function parsePackVersion(value)
+	if type(value) ~= "string" then return nil end
+	local parts = {}
+	for digits in value:gmatch("%d+") do
+		parts[#parts + 1] = tonumber(digits)
+	end
+	if #parts < 2 then return nil end
+	return parts
+end
+
+local function packVersionAtLeast(value, minimum)
+	local a, b = parsePackVersion(value), parsePackVersion(minimum)
+	if not a or not b then return false end
+	for i = 1, math.max(#a, #b) do
+		local x, y = a[i] or 0, b[i] or 0
+		if x ~= y then return x > y end
+	end
+	return true
+end
+
+-- Only the current data pack schema/version is supported.
+function S1.CheckPack(data)
+	if type(data) ~= "table" then return false, "data pack is not a table" end
+	if data.schema ~= S1.MIN_PACK_SCHEMA then
+		return false, "unsupported data pack schema " .. tostring(data.schema)
+			.. " (requires schema " .. tostring(S1.MIN_PACK_SCHEMA) .. ")"
+	end
+	if not packVersionAtLeast(data.packVersion, S1.MIN_PACK_VERSION) then
+		return false, "data pack " .. tostring(data.packVersion)
+			.. " is too old (requires " .. S1.MIN_PACK_VERSION .. " or newer)"
+	end
+	if type(data.stages) ~= "table" then return false, "data pack has no stages table" end
+	return true
+end
+
 -- Loads the local data pack on demand. Returns the pack table or nil plus a reason.
 function S1.LoadPack()
 	local existing = rawget(_G, "FlightpathTouhouData")
-	if type(existing) == "table" then return existing end
+	if type(existing) == "table" then
+		local ok, reason = S1.CheckPack(existing)
+		if not ok then return nil, reason end
+		return existing
+	end
 	if not packTried then
 		packTried = true
 		local loader = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
@@ -43,7 +84,11 @@ function S1.LoadPack()
 		end
 	end
 	existing = rawget(_G, "FlightpathTouhouData")
-	if type(existing) == "table" then return existing end
+	if type(existing) == "table" then
+		local ok, reason = S1.CheckPack(existing)
+		if not ok then return nil, reason end
+		return existing
+	end
 	return nil, packError or (PACK_NAME .. " is not installed")
 end
 

@@ -1,4 +1,4 @@
--- 0.48.0 closed-window persistence + delayed GC slice: every close path
+-- 0.49.0 closed-window persistence + delayed GC slice: every close path
 -- (menu, gameplay, pause, /fpttouhou close, practice) saves the same state a
 -- pause/close does; pooled textures/warm textures/sprite/ANM/background/HUD
 -- caches are released only after the configured idle delay while the window
@@ -17,7 +17,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings, Save, Replay, Anm, Bg = T.Settings, T.Save, T.Replay, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 H.check(Play ~= nil and Settings ~= nil and Replay ~= nil, "modules loaded")
 H.eq(Play.DEFAULT_GC_DELAY, 60, "default closed-window GC delay constant 60s")
 H.eq(Settings.DEFAULT_GC_DELAY, 60, "settings default GC delay 60s")

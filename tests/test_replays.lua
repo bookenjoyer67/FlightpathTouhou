@@ -13,7 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Replay, Scores = env.M, env.T, env.T.Play, env.T.Replay, env.T.Scores
-H.eq(T.VERSION, "0.48.0", "addon version")
+H.eq(T.VERSION, "0.49.0", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.check(type(db.play.replays) == "table", "replay table created on boot")
@@ -39,7 +39,7 @@ end
 do
 	local rec = Replay.NewRecorder({
 		stage = 2, difficulty = 2, character = 1, shot = 1, seed = 4660,
-		practice = false, restore = { score = 12345, lives = 2, bombs = 1, power = 96 },
+		practice = false,
 	})
 	Replay.RecordInput(rec, 0, 0)
 	Replay.RecordInput(rec, 1, 0)
@@ -68,8 +68,6 @@ do
 	H.eq(record.ticks, 20, "finished ticks")
 	H.eq(record.score, 123450, "finished score")
 	H.eq(record.reason, "stopped", "finished reason")
-	H.eq(record.restore.score, 12345, "restore score kept")
-	H.eq(record.restore.lives, 2, "restore lives kept")
 	H.eq(#record.runs, 3, "finished input runs")
 	H.eq(#record.advances, 2, "finished advances")
 	H.assertSerializable(record, "finished replay plain")
@@ -94,7 +92,7 @@ do
 	local function stageExists(id) return id >= 1 and id <= 7 end
 	local base = {
 		version = 1, stage = 2, difficulty = 1, character = 0, shot = 1,
-		seed = 4660, practice = false, ticks = 10,
+		seed = 4660, practice = false, name = "", ticks = 10,
 		runs = { { t = 0, m = 0 }, { t = 5, m = 32 } },
 		advances = { 7 }, score = 5000, reason = "clear", savedAt = 1790000000,
 	}
@@ -106,13 +104,10 @@ do
 
 	local legacy = Replay.Validate({ stage = 1, difficulty = 0, character = 1, shot = 0,
 		seed = 7, ticks = 3, runs = { { t = 0, m = 0 } } }, stageExists)
-	H.check(legacy ~= nil, "version 0 replay migrates")
-	H.eq(legacy.version, 1, "migrated to version 1")
-	H.eq(legacy.reason, "unknown", "missing reason becomes unknown")
-	H.eq(legacy.practice, false, "missing practice defaults false")
+	H.eq(legacy, nil, "unversioned replay rejected")
 
 	local extra = Replay.Validate({ version = 1, stage = 1, difficulty = 1, character = 0,
-		shot = 0, seed = 1, ticks = 2, runs = { { t = 0, m = 0 } },
+		shot = 0, seed = 1, name = "", ticks = 2, runs = { { t = 0, m = 0 } },
 		reason = "weird", unknownField = 42, runs2 = {} }, stageExists)
 	H.check(extra ~= nil, "unknown fields ignored")
 	H.eq(extra.reason, "unknown", "unknown reason coerced")
@@ -124,8 +119,12 @@ do
 		H.eq(Replay.Validate(r, stageExists), nil, "reject " .. reason)
 	end
 	H.eq(Replay.Validate("nope", stageExists), nil, "reject non-table replay")
+	bad("missing version", function(r) r.version = nil end)
+	bad("old version 0", function(r) r.version = 0 end)
 	bad("future version", function(r) r.version = 99 end)
 	bad("non-integer version", function(r) r.version = 1.5 end)
+	bad("missing name", function(r) r.name = nil end)
+	bad("non-string name", function(r) r.name = 42 end)
 	bad("bad stage", function(r) r.stage = 0 end)
 	bad("stage not in pack", function(r) r.stage = 99 end)
 	bad("bad difficulty", function(r) r.difficulty = 5 end)
@@ -147,6 +146,7 @@ do
 	bad("negative advance", function(r) r.advances = { -1 } end)
 	bad("advance past ticks", function(r) r.advances = { 11 } end)
 	bad("advances not increasing", function(r) r.advances = { 3, 3 } end)
+	bad("restore missing state", function(r) r.restore = { score = 0, lives = 3, bombs = 0, power = 0 } end)
 	bad("bad restore lives", function(r) r.restore = { score = 0, lives = 0, bombs = 0, power = 0 } end)
 	bad("bad restore power", function(r) r.restore = { score = 0, lives = 3, bombs = 0, power = 200 } end)
 	bad("negative score", function(r) r.score = -1 end)
@@ -170,7 +170,7 @@ do
 	local function makeRecord(i, overrides)
 		local r = {
 			version = 1, stage = 1, difficulty = 1, character = 0, shot = 0,
-			seed = i, ticks = 3, runs = { { t = 0, m = 0 } },
+			seed = i, name = "", ticks = 3, runs = { { t = 0, m = 0 } },
 			score = i * 100, reason = "clear", savedAt = 1000 + i,
 		}
 		if overrides then for k, v in pairs(overrides) do r[k] = v end end
@@ -202,7 +202,7 @@ do
 			makeRecord(3, { evil = function() end }),
 			makeRecord(4, { score = 400 }),
 			{ version = 1, stage = 1, difficulty = 1, character = 0, shot = 0,
-				seed = 5, ticks = 3, runs = { { t = 0, m = 0 } } }, -- not plain? it is
+				seed = 5, name = "", ticks = 3, runs = { { t = 0, m = 0 } } },
 		},
 		extra = function() end,
 	} } }
@@ -218,6 +218,18 @@ do
 	local future = { play = { replays = { version = 99, records = { makeRecord(1) } } } }
 	local fs = Replay.Ensure(future)
 	H.eq(#fs.records, 0, "future replay version resets records")
+	for label, container in pairs({
+		bare = { makeRecord(1) },
+		wrapper = { version = 1, replays = { makeRecord(1) } },
+		newestFirst = { version = 1, newestFirst = true, records = { makeRecord(1) } },
+	}) do
+		local dbt = { play = { replays = container } }
+		local st = Replay.Ensure(dbt)
+		H.eq(#st.records, 0, "non-current replay container resets: " .. label)
+		H.eq(st.version, Replay.VERSION, "reset container version: " .. label)
+	end
+	local singular = { play = { replay = makeRecord(1) } }
+	H.eq(#Replay.Ensure(singular).records, 0, "singular play.replay is not read")
 	Replay.Clear(scratch)
 	H.eq(#Replay.List(scratch), 0, "Clear empties replay records")
 end
@@ -486,7 +498,7 @@ do
 	-- Short synthetic clear record: clear detection ends playback at 30 ticks.
 	local clearRec = Replay.Validate({
 		version = 1, stage = 1, difficulty = 1, character = 0, shot = 0,
-		seed = 1234, practice = false, ticks = 60,
+		seed = 1234, practice = false, name = "", ticks = 60,
 		runs = { { t = 0, m = 0 } }, advances = {}, score = 0,
 		reason = "clear", savedAt = 1,
 	}, function(id) return id >= 1 and id <= 7 end)
