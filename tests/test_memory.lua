@@ -23,13 +23,14 @@ end
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
-H.eq(T.VERSION, "0.53.0", "addon version")
+H.eq(T.VERSION, "0.54.0", "addon version")
 H.eq(Play.DEFAULT_GC_DELAY, 0, "close release immediate by default")
 H.eq(T.Settings.DEFAULT_GC_DELAY, 0, "settings default delay 0")
 
 local caps, defaultCap = Play._GetPoolCaps()
 H.eq(caps["bg:bg_objects"], 256, "bg pool cap")
-H.eq(caps["bullet:bullets"], 640, "bullet pool cap")
+H.eq(caps["bullet:bullets"], 1536, "bullet pool cap covers items + lasers + all bullets")
+H.eq(caps["entity:player"], 192, "player pool cap covers player + options + all bullets")
 H.eq(caps["bg:fogSolid"], 256, "fog pool cap")
 H.eq(defaultCap, 128, "default pool cap")
 
@@ -175,7 +176,7 @@ H.eq(Play._GetMemStats(false).livePools, 0, "reopen menu still no prewarm")
 H.check(Play._GetMemStats(false).warmTextures > 0, "reopen menu rebuilds warm sheets")
 Play.RefreshMenu()
 
--- ---- pool cap enforcement: 700 forced active bullets stop at cap 640
+-- ---- pool cap enforcement: 1800 forced active bullets stop at cap 1536
 Play.SetStage(1)
 Play.RefreshMenu()
 Play._GetButtons().resume:Click()
@@ -185,7 +186,7 @@ local bullets = combat2.enemyBullets
 for i = 1, #bullets do
 	if bullets[i] then bullets[i].active = false end
 end
-for i = 1, 700 do
+for i = 1, 1800 do
 	local b = bullets[i]
 	if not b then b = {}; bullets[i] = b end
 	b.active = true; b.state = 1; b.sprite = 0
@@ -196,8 +197,9 @@ Play._GetPerfMetrics().poolCapped = 0
 Play.Render()
 local bulletPool = Play._GetTexturePools()["bullet:bullets"]
 H.check(bulletPool ~= nil, "bullet pool exists for cap check")
-H.eq(#bulletPool.items, 640, "bullet pool capped at 640")
+H.eq(#bulletPool.items, 1536, "bullet pool capped at 1536")
 H.check(Play._GetPerfMetrics().poolCapped > 0, "poolCapped counter reports skipped over-cap draws")
+H.check((Play._GetRenderStats().poolCapped or 0) > 0, "per-frame poolCapped stat reports skipped draws")
 H.contains(Play.GetPerfSummary(), "poolCapped=", "perf summary exposes poolCapped")
 Play.Close()
 H.eq(Play._GetMemStats(true).livePools, 0, "cap-check close releases pools")

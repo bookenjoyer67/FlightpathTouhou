@@ -98,16 +98,24 @@ SU.POOL_CAPS = {
 	["bg:effects"] = 32,
 	["bg:fx_cloud_alt"] = 16,
 	["bg:effects_alt"] = 16,
-	["entity:enemies"] = 192,
-	["entity:enemies2"] = 64,
-	["entity:player"] = 16,
-	["entity:player_marisa"] = 16,
-	["bullet:bullets"] = 640,
-	["bullet:bullet_fx"] = 128,
-	["fx:player"] = 32,
-	["fx:player_marisa"] = 32,
-	["fx:bullet_fx"] = 256,
-	["fx:effects"] = 128,
+	-- Caps are safety guards for unbounded growth, not draw limits: they must
+	-- cover the worst-case simultaneous draws of each layer/sheet so a busy
+	-- frame never silently drops later draws. Pools still allocate lazily, so
+	-- raising a cap costs no client memory unless those draws really exist.
+	-- Player bullets share entity:player/player_marisa with the player and
+	-- both options (at full power ReimuA can have 80 player bullets + 3).
+	["entity:enemies"] = 2304,
+	["entity:enemies2"] = 2304,
+	["entity:player"] = 192,
+	["entity:player_marisa"] = 192,
+	-- Items (513 slots) + lasers (64x2) + enemy bullets (640) share the
+	-- bullets sheet; bubble bullets use bullet_fx (up to 640).
+	["bullet:bullets"] = 1536,
+	["bullet:bullet_fx"] = 640,
+	["fx:player"] = 512,
+	["fx:player_marisa"] = 512,
+	["fx:bullet_fx"] = 1024,
+	["fx:effects"] = 1024,
 	["fx:fx_cloud"] = 64,
 	["ui:text"] = 32,
 	["ui:text2"] = 16,
@@ -959,6 +967,7 @@ local function poolTake(pool, index)
 end
 
 local function poolFinish(pool, used)
+	if used > #pool.items then used = #pool.items end
 	for i = used + 1, pool.shown do
 		local t = pool.items[i]
 		if t and t._shown then
@@ -5746,7 +5755,9 @@ function Play.Render()
 	stats.bombPortrait = false
 	stats.bombBar = false
 	stats.bombSprites = nil
+	stats.poolCapped = 0
 	stats.dialogue = (sim.msgActive and v.dialogue and v.dialogue.active) and true or false
+	local capped0 = SU.perf.poolCapped or 0
 
 	-- Source clear colour is the stage sky/fog colour (dark indigo at start).
 	local fogPacked = v.bg.fogColor
@@ -6350,6 +6361,7 @@ function Play.Render()
 	stats.apiRotate = P.rotationUpdates - p0Rot
 	stats.apiShow = P.showUpdates - p0Show
 	stats.apiHide = P.hideUpdates - p0Hide
+	stats.poolCapped = (P.poolCapped or 0) - capped0
 	P.frames = P.frames + 1
 	P.bgCellsTotal = P.bgCellsTotal + stats.bgCells
 	P.bgDrawnTotal = P.bgDrawnTotal + stats.bgDrawn
