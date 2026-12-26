@@ -56,86 +56,319 @@ Combat.OPTION_MAX_AGE = 360
 Combat.OPTION_TURN_RATE = 0.12
 Combat.ITEM_COLLECT_DIST = 24.0
 
--- ReimuA shot tables, transcribed from 1.02h g_CharacterPowerDataReimuA /
--- g_CharacterPowerBulletDataReimuARank1..9 (BulletData.cpp). Entry fields:
--- { fireRate, delay, offsetX, offsetY, angle, speed, damage, spawnIndex, bulletType }
+-- Character/shot selection: character 0 Reimu, 1 Marisa; shotType 0 A, 1 B.
+-- CharacterShotType = character * 2 + shotType (0 ReimuA, 1 ReimuB, 2 MarisaA,
+-- 3 MarisaB), matching GameManager::CharacterShotType().
+Combat.CHARACTER_REIMU = 0
+Combat.CHARACTER_MARISA = 1
+Combat.SHOT_A = 0
+Combat.SHOT_B = 1
+Combat.SHOT_NAMES = { [0] = "ReimuA", [1] = "ReimuB", [2] = "MarisaA", [3] = "MarisaB" }
+Combat.CHARACTER_ANM = { [0] = "player", [1] = "player_marisa" }
+Combat.CHARACTER_FACE_KEYS = {
+	[0] = { "face_chara_a", "face_chara_b", "face_chara_c" },
+	[1] = { "face_chara_m_a", "face_chara_m_b", "face_chara_m_c" },
+}
+-- CharacterData from Player.cpp: orthogonal speed and focused speed
+-- (diagonal = orthogonal / sqrt(2), applied by normalising input).
+Combat.CHARACTER_SPEEDS = {
+	[0] = { orthogonal = 4.0, focus = 2.0 },
+	[1] = { orthogonal = 5.0, focus = 2.5 },
+}
+Combat.PLAYER_LASER_DURATION = 60
+
+-- Shot tables transcribed from 1.02h BulletData.cpp
+-- (g_CharacterPowerDataReimuA/B, g_CharacterPowerDataMarisaA/B). Entry fields:
+-- { fireRate, delay/bulletFrame, offsetX, offsetY, angle, speed, damage,
+--   spawnIndex, bulletType, spriteScript, soundIdx, sizeX, sizeY,
+--   spriteW, spriteH }
 -- spawnIndex 0 = player, 1 = option 0, 2 = option 1. The first level whose
 -- nextPowerThreshold is greater than current power is used.
 Combat.REIMUA_LEVELS = {
 	{ nextPowerThreshold = 8, entries = {
-		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 48, 0, 0 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 48, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 16, entries = {
-		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 48, 0, 0 },
-		{ 30, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 14, 1, 1 },
-		{ 30, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 14, 2, 1 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 48, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 14, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 14, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 32, entries = {
-		{ 5, 0, -4.0, 0.0, math.rad(-91.0), 12.0, 30, 0, 0 },
-		{ 5, 0, 4.0, 0.0, math.rad(-89.0), 12.0, 30, 0, 0 },
-		{ 30, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 14, 1, 1 },
-		{ 30, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 14, 2, 1 },
+		{ 5, 0, -4.0, 0.0, math.rad(-91.0), 12.0, 30, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 4.0, 0.0, math.rad(-89.0), 12.0, 30, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 14, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 14, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 48, entries = {
-		{ 5, 0, 0.0, 0.0, math.rad(-96.0), 12.0, 24, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 30, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-84.0), 12.0, 24, 0, 0 },
-		{ 30, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 14, 1, 1 },
-		{ 30, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 14, 2, 1 },
+		{ 5, 0, 0.0, 0.0, math.rad(-96.0), 12.0, 24, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 30, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-84.0), 12.0, 24, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 14, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 14, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 64, entries = {
-		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 30, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0 },
-		{ 15, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 12, 1, 1 },
-		{ 15, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 12, 2, 1 },
+		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 30, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 12, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 12, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 80, entries = {
-		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 29, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0 },
-		{ 15, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 9, 1, 1 },
-		{ 15, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 9, 2, 1 },
-		{ 30, 0, 0.0, 0.0, math.rad(-150.0), 10.0, 12, 1, 1 },
-		{ 30, 0, 0.0, 0.0, math.rad(-30.0), 10.0, 12, 2, 1 },
+		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 29, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 0, 0.0, 0.0, math.rad(-120.0), 10.0, 9, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 0, 0.0, 0.0, math.rad(-60.0), 10.0, 9, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-150.0), 10.0, 12, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-30.0), 10.0, 12, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 96, entries = {
-		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 28, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0 },
-		{ 30, 0, 0.0, 0.0, math.rad(-110.0), 10.0, 10, 1, 1 },
-		{ 30, 0, 0.0, 0.0, math.rad(-70.0), 10.0, 10, 2, 1 },
-		{ 30, 10, 0.0, 0.0, math.rad(-130.0), 10.0, 9, 1, 1 },
-		{ 30, 10, 0.0, 0.0, math.rad(-50.0), 10.0, 9, 2, 1 },
-		{ 30, 20, 0.0, 0.0, math.rad(-150.0), 10.0, 11, 1, 1 },
-		{ 30, 20, 0.0, 0.0, math.rad(-30.0), 10.0, 11, 2, 1 },
+		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 28, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-110.0), 10.0, 10, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 0, 0.0, 0.0, math.rad(-70.0), 10.0, 10, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 10, 0.0, 0.0, math.rad(-130.0), 10.0, 9, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 10, 0.0, 0.0, math.rad(-50.0), 10.0, 9, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 20, 0.0, 0.0, math.rad(-150.0), 10.0, 11, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 30, 20, 0.0, 0.0, math.rad(-30.0), 10.0, 11, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 127, entries = {
-		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 28, 0, 0 },
-		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0 },
-		{ 15, 0, 0.0, 0.0, math.rad(-110.0), 10.0, 8, 1, 1 },
-		{ 15, 0, 0.0, 0.0, math.rad(-70.0), 10.0, 8, 2, 1 },
-		{ 15, 5, 0.0, 0.0, math.rad(-130.0), 10.0, 8, 1, 1 },
-		{ 15, 5, 0.0, 0.0, math.rad(-50.0), 10.0, 8, 2, 1 },
-		{ 15, 10, 0.0, 0.0, math.rad(-150.0), 10.0, 8, 1, 1 },
-		{ 15, 10, 0.0, 0.0, math.rad(-30.0), 10.0, 8, 2, 1 },
+		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 24, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 28, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 24, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 0, 0.0, 0.0, math.rad(-110.0), 10.0, 8, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 0, 0.0, 0.0, math.rad(-70.0), 10.0, 8, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 5, 0.0, 0.0, math.rad(-130.0), 10.0, 8, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 5, 0.0, 0.0, math.rad(-50.0), 10.0, 8, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 10, 0.0, 0.0, math.rad(-150.0), 10.0, 8, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 15, 10, 0.0, 0.0, math.rad(-30.0), 10.0, 8, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 	{ nextPowerThreshold = 999, entries = {
-		{ 5, 0, -8.0, 0.0, math.rad(-97.0), 12.0, 23, 0, 0 },
-		{ 5, 0, -8.0, 0.0, math.rad(-90.0), 12.0, 24, 0, 0 },
-		{ 5, 0, 8.0, 0.0, math.rad(-90.0), 12.0, 24, 0, 0 },
-		{ 5, 0, 8.0, 0.0, math.rad(-83.0), 12.0, 23, 0, 0 },
-		{ 16, 0, 0.0, 0.0, math.rad(-110.0), 10.0, 10, 1, 1 },
-		{ 16, 0, 0.0, 0.0, math.rad(-70.0), 10.0, 10, 2, 1 },
-		{ 16, 4, 0.0, 0.0, math.rad(-130.0), 10.0, 8, 1, 1 },
-		{ 16, 4, 0.0, 0.0, math.rad(-50.0), 10.0, 8, 2, 1 },
-		{ 16, 8, 0.0, 0.0, math.rad(-150.0), 10.0, 7, 1, 1 },
-		{ 16, 8, 0.0, 0.0, math.rad(-30.0), 10.0, 7, 2, 1 },
-		{ 16, 12, 0.0, 0.0, math.rad(-170.0), 10.0, 10, 1, 1 },
-		{ 16, 12, 0.0, 0.0, math.rad(-9.9999979), 10.0, 10, 2, 1 },
+		{ 5, 0, -8.0, 0.0, math.rad(-97.0), 12.0, 23, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, -8.0, 0.0, math.rad(-90.0), 12.0, 24, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 8.0, 0.0, math.rad(-90.0), 12.0, 24, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 8.0, 0.0, math.rad(-83.0), 12.0, 23, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 0, 0.0, 0.0, math.rad(-110.0), 10.0, 10, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 0, 0.0, 0.0, math.rad(-70.0), 10.0, 10, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 4, 0.0, 0.0, math.rad(-130.0), 10.0, 8, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 4, 0.0, 0.0, math.rad(-50.0), 10.0, 8, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 8, 0.0, 0.0, math.rad(-150.0), 10.0, 7, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 8, 0.0, 0.0, math.rad(-30.0), 10.0, 7, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 12, 0.0, 0.0, math.rad(-170.0), 10.0, 10, 1, 1, 65, -1, 12.0, 12.0, 14, 14 },
+		{ 16, 12, 0.0, 0.0, math.rad(-9.9999979), 10.0, 10, 2, 1, 65, -1, 12.0, 12.0, 14, 14 },
 	}},
 }
+
+Combat.REIMUB_LEVELS = {
+	{ nextPowerThreshold = 8, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 48, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 16, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 48, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 15, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 15, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+	{ nextPowerThreshold = 32, entries = {
+		{ 5, 0, -4.0, 0.0, math.rad(-91.0), 12.0, 32, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 4.0, 0.0, math.rad(-89.0), 12.0, 32, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 10, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 10, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+	{ nextPowerThreshold = 48, entries = {
+		{ 5, 0, -4.0, 0.0, math.rad(-91.0), 12.0, 30, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 4.0, 0.0, math.rad(-89.0), 12.0, 30, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 8, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 8, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+	{ nextPowerThreshold = 64, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 20, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 28, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 20, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 8, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 8, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 12, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+	{ nextPowerThreshold = 80, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-97.0), 12.0, 16, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 27, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-83.0), 12.0, 16, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 8.0, -16.0, math.rad(-90.0), 22.0, 12, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 5, 0, 8.0, -16.0, math.rad(-90.0), 22.0, 12, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 8, 0, -8.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 8, 0, -8.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+	{ nextPowerThreshold = 96, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-98.0), 12.0, 16, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 22, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-82.0), 12.0, 16, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 3, 0, 8.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, 0, 12.0, 40.0, 14, 46 },
+		{ 3, 0, 8.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 5, 0, -8.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 5, 0, -8.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+	{ nextPowerThreshold = 127, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-106.0), 12.0, 9, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-98.0), 12.0, 17, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 20, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-82.0), 12.0, 17, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-74.0), 12.0, 9, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 3, 0, 12.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, 0, 12.0, 40.0, 14, 46 },
+		{ 3, 0, 12.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 5, 0, -12.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 5, 0, -12.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 10, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 10, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+	{ nextPowerThreshold = 999, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-106.0), 12.0, 9, 0, 0, 64, 0, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-98.0), 12.0, 17, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 20, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-82.0), 12.0, 17, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 5, 0, 0.0, 0.0, math.rad(-74.0), 12.0, 9, 0, 0, 64, -1, 12.0, 12.0, 14, 14 },
+		{ 3, 0, 12.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, 0, 12.0, 40.0, 14, 46 },
+		{ 3, 0, 12.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 3, 0, -12.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 3, 0, -12.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 5, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 10, 1, 0, 66, -1, 12.0, 40.0, 14, 46 },
+		{ 5, 0, 0.0, -16.0, math.rad(-90.0), 22.0, 10, 2, 0, 66, -1, 12.0, 40.0, 14, 46 },
+	}},
+}
+
+Combat.MARISAA_LEVELS = {
+	{ nextPowerThreshold = 8, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 48, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+	}},
+	{ nextPowerThreshold = 16, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 36, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 30, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 18, 1, 2, 65, -1, 12.0, 12.0, 16, 16 },
+		{ 30, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 18, 2, 2, 65, -1, 12.0, 12.0, 16, 16 },
+	}},
+	{ nextPowerThreshold = 32, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 32, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 30, 0, 0.0, 0.0, math.rad(-95.0), 3.0, 16, 1, 2, 65, -1, 12.0, 12.0, 16, 16 },
+		{ 30, 0, 0.0, 0.0, math.rad(-85.0), 3.0, 16, 2, 2, 65, -1, 12.0, 12.0, 16, 16 },
+		{ 30, 15, 0.0, 0.0, math.rad(-85.0), 3.0, 10, 1, 2, 65, -1, 12.0, 12.0, 16, 16 },
+		{ 30, 15, 0.0, 0.0, math.rad(-95.0), 3.0, 10, 2, 2, 65, -1, 12.0, 12.0, 16, 16 },
+	}},
+	{ nextPowerThreshold = 48, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 32, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 15, 0, 0.0, 0.0, math.rad(-95.0), 3.0, 15, 1, 2, 65, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 0, 0.0, 0.0, math.rad(-85.0), 3.0, 15, 2, 2, 65, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 15, 0.0, 0.0, math.rad(-85.0), 3.0, 10, 1, 2, 65, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 15, 0.0, 0.0, math.rad(-95.0), 3.0, 10, 2, 2, 65, -1, 12.0, 12.0, 16, 16 },
+	}},
+	{ nextPowerThreshold = 64, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 32, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 15, 0, 0.0, 0.0, math.rad(-95.0), 3.0, 16, 1, 2, 66, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 0, 0.0, 0.0, math.rad(-85.0), 3.0, 16, 2, 2, 66, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 20, 0.0, 0.0, math.rad(-85.0), 3.0, 11, 1, 2, 66, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 20, 0.0, 0.0, math.rad(-95.0), 3.0, 11, 2, 2, 66, -1, 12.0, 12.0, 16, 16 },
+	}},
+	{ nextPowerThreshold = 80, entries = {
+		{ 5, 0, -8.0, -8.0, math.rad(-90.0), 12.0, 16, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 5, 0, 8.0, -8.0, math.rad(-90.0), 12.0, 16, 0, 0, 64, -1, 12.0, 24.0, 16, 32 },
+		{ 10, 0, 0.0, 0.0, math.rad(-95.0), 3.0, 16, 1, 2, 66, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 0, 0.0, 0.0, math.rad(-85.0), 3.0, 16, 2, 2, 66, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 5, 0.0, 0.0, math.rad(-85.0), 3.0, 10, 1, 2, 66, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 5, 0.0, 0.0, math.rad(-95.0), 3.0, 10, 2, 2, 66, -1, 12.0, 12.0, 16, 16 },
+	}},
+	{ nextPowerThreshold = 96, entries = {
+		{ 5, 0, -8.0, -8.0, math.rad(-90.0), 12.0, 13, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 5, 0, 8.0, -8.0, math.rad(-90.0), 12.0, 13, 0, 0, 64, -1, 12.0, 24.0, 16, 32 },
+		{ 10, 0, 0.0, 0.0, math.rad(-98.0), 3.0, 16, 1, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 0, 0.0, 0.0, math.rad(-82.0), 3.0, 16, 2, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 5, 0.0, 0.0, math.rad(-82.0), 3.0, 10, 1, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 5, 0.0, 0.0, math.rad(-98.0), 3.0, 10, 2, 2, 67, -1, 12.0, 12.0, 16, 16 },
+	}},
+	{ nextPowerThreshold = 127, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-94.0), 12.0, 8, 0, 0, 64, 0, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 12, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-86.0), 12.0, 8, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 10, 0, 0.0, 0.0, math.rad(-98.0), 3.0, 15, 1, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 0, 0.0, 0.0, math.rad(-82.0), 3.0, 15, 2, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 5, 0.0, 0.0, math.rad(-82.0), 3.0, 10, 1, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 5, 0.0, 0.0, math.rad(-98.0), 3.0, 10, 2, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 0, 0.0, 0.0, math.rad(-78.0), 3.0, 9, 1, 2, 67, -1, 12.0, 12.0, 16, 16 },
+		{ 15, 0, 0.0, 0.0, math.rad(-102.0), 3.0, 9, 2, 2, 67, -1, 12.0, 12.0, 16, 16 },
+	}},
+	{ nextPowerThreshold = 999, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-94.0), 12.0, 8, 0, 0, 64, 0, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 12, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-86.0), 12.0, 8, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 10, 0, 0.0, 0.0, math.rad(-98.0), 3.0, 14, 1, 2, 68, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 0, 0.0, 0.0, math.rad(-82.0), 3.0, 14, 2, 2, 68, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 5, 0.0, 0.0, math.rad(-82.0), 3.0, 10, 1, 2, 68, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 5, 0.0, 0.0, math.rad(-98.0), 3.0, 10, 2, 2, 68, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 0, 0.0, 0.0, math.rad(-75.0), 3.0, 10, 1, 2, 68, -1, 12.0, 12.0, 16, 16 },
+		{ 10, 0, 0.0, 0.0, math.rad(-105.0), 3.0, 10, 2, 2, 68, -1, 12.0, 12.0, 16, 16 },
+	}},
+}
+
+Combat.MARISAB_LEVELS = {
+	{ nextPowerThreshold = 8, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 48, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+	}},
+	{ nextPowerThreshold = 16, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 32, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 120, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 1, 3, 69, -1, 10.0, 480.0, 14, 14 },
+		{ 120, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 2, 3, 69, -1, 10.0, 480.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 32, entries = {
+		{ 5, 0, 0.0, -8.0, math.rad(-90.0), 12.0, 32, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 170, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 1, 3, 69, -1, 10.0, 480.0, 14, 14 },
+		{ 170, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 2, 3, 69, -1, 10.0, 480.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 48, entries = {
+		{ 5, 0, -8.0, -8.0, math.rad(-92.0), 12.0, 22, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 5, 0, 8.0, -8.0, math.rad(-88.0), 12.0, 22, 0, 0, 64, -1, 12.0, 24.0, 16, 32 },
+		{ 200, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 1, 3, 69, -1, 10.0, 480.0, 14, 14 },
+		{ 200, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 2, 3, 69, -1, 10.0, 480.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 64, entries = {
+		{ 5, 0, -8.0, -8.0, math.rad(-92.0), 12.0, 22, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 5, 0, 8.0, -8.0, math.rad(-88.0), 12.0, 22, 0, 0, 64, -1, 12.0, 24.0, 16, 32 },
+		{ 210, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 1, 3, 70, -1, 10.0, 480.0, 14, 14 },
+		{ 210, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 3, 2, 3, 70, -1, 10.0, 480.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 80, entries = {
+		{ 5, 0, -8.0, -8.0, math.rad(-92.0), 12.0, 20, 0, 0, 64, 0, 12.0, 24.0, 16, 32 },
+		{ 5, 0, 8.0, -8.0, math.rad(-88.0), 12.0, 20, 0, 0, 64, -1, 12.0, 24.0, 16, 32 },
+		{ 230, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 4, 1, 3, 70, -1, 15.0, 480.0, 14, 14 },
+		{ 230, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 4, 2, 3, 70, -1, 15.0, 480.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 96, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-95.0), 12.0, 15, 0, 0, 64, 0, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 20, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-85.0), 12.0, 15, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 250, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 4, 1, 3, 70, -1, 15.0, 480.0, 14, 14 },
+		{ 250, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 4, 2, 3, 70, -1, 15.0, 480.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 127, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-95.0), 12.0, 15, 0, 0, 64, 0, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 20, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-85.0), 12.0, 15, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 270, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 5, 1, 3, 71, -1, 20.0, 480.0, 14, 14 },
+		{ 270, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 5, 2, 3, 71, -1, 20.0, 480.0, 14, 14 },
+	}},
+	{ nextPowerThreshold = 999, entries = {
+		{ 5, 0, 0.0, 0.0, math.rad(-100.0), 12.0, 12, 0, 0, 64, 0, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-95.0), 12.0, 15, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-90.0), 12.0, 20, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-85.0), 12.0, 15, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 5, 0, 0.0, 0.0, math.rad(-80.0), 12.0, 12, 0, 0, 64, -1, 12.0, 12.0, 16, 32 },
+		{ 330, 0, 0.0, 0.0, math.rad(-90.0), 3.0, 6, 1, 3, 71, -1, 20.0, 480.0, 14, 14 },
+		{ 330, 1, 0.0, 0.0, math.rad(-90.0), 3.0, 6, 2, 3, 71, -1, 20.0, 480.0, 14, 14 },
+	}},
+}
+
+Combat.SHOT_LEVELS = {
+	[0] = Combat.REIMUA_LEVELS,
+	[1] = Combat.REIMUB_LEVELS,
+	[2] = Combat.MARISAA_LEVELS,
+	[3] = Combat.MARISAB_LEVELS,
+}
+Combat.REIMUA_LEVELS = Combat.REIMUA_LEVELS
+
 -- ItemType enum order from ItemManager.hpp (0 power small, 1 point, 2 power
 -- big, 3 bomb, 4 full power, 5 life, 6 point bullet, -1 random/no item).
 Combat.ITEM_POWER_SMALL = 0
@@ -222,6 +455,18 @@ function Combat.Attach(sim, opts)
 	C.randomItemTableIndex = sim.randomItemTableIndex or 0
 	C.events = {}
 
+	C.character = tonumber(opts.character) or tonumber(sim.character) or 0
+	C.shotType = tonumber(opts.shotType) or tonumber(sim.shotType) or 0
+	if C.character ~= 0 and C.character ~= 1 then C.character = 0 end
+	if C.shotType ~= 0 and C.shotType ~= 1 then C.shotType = 0 end
+	sim.character = C.character
+	sim.shotType = C.shotType
+	if sim.playerShot == nil then sim.playerShot = C.character * 2 + C.shotType end
+	C.shotKey = C.character * 2 + C.shotType
+	C.laserTimers = { [0] = 0, [1] = 0 }
+	C.laserHitCounter = 0
+	C.speedMultiplierX, C.speedMultiplierY = 1.0, 1.0
+
 	local pl = sim.player
 	pl.x, pl.y, pl.z = Combat.PLAYER_START_X, Combat.PLAYER_START_Y, 0.49
 	pl.hitbox = Combat.PLAYER_HITBOX_HALF
@@ -249,7 +494,8 @@ function Combat.Attach(sim, opts)
 	C.startBombs = pl.bombs
 	C.bomb = {
 		active = false, timer = 0, duration = Combat.BOMB_START_DURATION, started = false,
-		projectiles = {},
+		projectiles = {}, positions = {}, basePositions = {}, velocities = {},
+		movingPositions = {}, count = 0,
 	}
 	for i = 0, Combat.REIMU_A_PROJECTILES - 1 do
 		C.bomb.projectiles[i] = { state = 0, custom = 0, x = 0, y = 0, vx = 0, vy = 0 }
@@ -884,14 +1130,39 @@ local function isMsgActive(self)
 	return self.sim.msgActive and true or false
 end
 
-function Combat:addBombRegion(index, x, y, size, damage)
-	local list = self.bombRegions
-	list[#list + 1] = { index = index, x = x, y = y, size = size, damage = damage }
+local function addRegionRect(list, x, y, w, h, extra)
+	local r = extra or {}
+	r.x, r.y = x, y
+	r.w, r.h = w, h
+	r.size = w
+	list[#list + 1] = r
 end
 
-function Combat:addCancelRegion(x, y, size)
-	local list = self.cancelRegions
-	list[#list + 1] = { x = x, y = y, size = size }
+function Combat:addBombRegion(index, x, y, w, h, damage)
+	if damage == nil then
+		-- Legacy square signature addBombRegion(index, x, y, size, damage).
+		damage = h
+		h = w
+	end
+	addRegionRect(self.bombRegions, x, y, w, h, { index = index, damage = damage })
+end
+
+function Combat:addCancelRegion(x, y, w, h)
+	if h == nil then h = w end
+	addRegionRect(self.cancelRegions, x, y, w, h)
+end
+
+function Combat:removeAllItems()
+	local slots = self.itemSlots
+	local changed = false
+	for i = 1, #slots do
+		local it = slots[i]
+		if it and it.active then
+			it.active = false
+			changed = true
+		end
+	end
+	if changed then self:syncItems() end
 end
 
 function Combat:startFireBulletTimer()
@@ -921,7 +1192,8 @@ function Combat:handlePlayerInputs(input)
 	local len = math.sqrt(dx * dx + dy * dy)
 	if len > 0 then
 		dx, dy = dx / len, dy / len
-		local speed = pl.focus and Combat.PLAYER_SPEED_FOCUSED or Combat.PLAYER_SPEED_UNFOCUSED
+		local chats = Combat.CHARACTER_SPEEDS[self.character or 0] or Combat.CHARACTER_SPEEDS[0]
+		local speed = pl.focus and chats.focus or chats.orthogonal
 		local multX = self.speedMultiplierX or 1.0
 		local multY = self.speedMultiplierY or 1.0
 		local dt = sim:gameSpeed()
@@ -1064,7 +1336,7 @@ function Combat:playerPreStep()
 	-- Bomb activation: rising edge, not during a dialogue, deathbomb window open.
 	local bomb = self.bomb
 	if bomb.active then
-		self:bombReimuACalc()
+		self:bombCalc()
 	elseif not isMsgActive(self) and pl.respawnTimer ~= 0 and pl.bombs > 0
 		and input.bomb and not pl.prevBomb then
 		pl.bombs = pl.bombs - 1
@@ -1073,7 +1345,7 @@ function Combat:playerPreStep()
 		bomb.timer = 0
 		bomb.duration = Combat.BOMB_START_DURATION
 		bomb.started = false
-		self:bombReimuACalc()
+		self:bombCalc()
 		local info = sim.spellcardInfo
 		if info then
 			info.isCapturing = false
@@ -1139,6 +1411,14 @@ function Combat:playerPreStep()
 	pl.prevBomb = input.bomb and true or false
 end
 
+function Combat:bombCalc()
+	local key = (self.character or 0) * 2 + (self.shotType or 0)
+	if key == 1 then return self:bombReimuBCalc() end
+	if key == 2 then return self:bombMarisaACalc() end
+	if key == 3 then return self:bombMarisaBCalc() end
+	return self:bombReimuACalc()
+end
+
 function Combat:bombReimuACalc()
 	local sim, pl, bomb = self.sim, self.sim.player, self.bomb
 	if bomb.timer >= bomb.duration then
@@ -1150,11 +1430,11 @@ function Combat:bombReimuACalc()
 		bomb.duration = Combat.BOMB_DURATION
 		pl.stateTimer = 360
 		sim:playSfx(14) -- Gui::ShowBombNamePortrait SOUND_BOMB
+		self:removeAllItems()
 		for i = 0, Combat.REIMU_A_PROJECTILES - 1 do
 			bomb.projectiles[i].state = 0
 		end
-		-- g_ItemManager.MagnetAllItems() is still simplified (items F1.3).
-		self:addCancelRegion(pl.x, pl.y, 256.0)
+		self:addCancelRegion(pl.x, pl.y, 256.0, 256.0)
 	end
 	if bomb.timer >= 60 and bomb.timer < 180 and (bomb.timer % 16) == 0 then
 		local i = floor((bomb.timer - 60) / 16)
@@ -1199,8 +1479,8 @@ function Combat:bombReimuACalc()
 					regSize, regDamage, cancelSize = 256.0, 200, 256.0
 					sim:playSfx(15) -- SOUND_F
 				end
-				self:addBombRegion(i, p.x, p.y, regSize, regDamage)
-				self:addCancelRegion(p.x, p.y, cancelSize)
+				self:addBombRegion(i, p.x, p.y, regSize, regSize, regDamage)
+				self:addCancelRegion(p.x, p.y, cancelSize, cancelSize)
 			else
 				p.state = p.state + 1
 				if p.state >= 30 then p.state = 0 end
@@ -1212,50 +1492,204 @@ function Combat:bombReimuACalc()
 	bomb.timer = bomb.timer + 1
 end
 
+-- BombData::BombReimuBCalc: four expanding screen-wide beams (two vertical,
+-- two horizontal) sweeping out from the player over 140 ticks. The sprites'
+-- ANM posOffset timelines (scripts 137..140: start moving at t=60, linear
+-- 120-tick ±192 x / ±320 y) drive both the drawn beams and the hit regions.
+local REIMUB_BOMB_SIZES = {
+	[0] = { 62.0, 448.0 }, [1] = { 384.0, 62.0 },
+	[2] = { 62.0, 448.0 }, [3] = { 384.0, 62.0 },
+}
+function Combat:bombReimuBCalc()
+	local sim, pl, bomb = self.sim, self.sim.player, self.bomb
+	if bomb.timer >= bomb.duration then
+		bomb.active = false
+		return
+	end
+	local t = bomb.timer
+	if t == 0 and not bomb.started then
+		bomb.started = true
+		bomb.duration = 140
+		pl.stateTimer = 200
+		self:removeAllItems()
+		sim:playSfx(6) -- SOUND_BOMB_REIMARI
+		bomb.basePositions[0] = { x = pl.x, y = 224.0, z = 0.42 }
+		bomb.basePositions[1] = { x = 192.0, y = pl.y, z = 0.415 }
+		bomb.basePositions[2] = { x = pl.x, y = 224.0, z = 0.41 }
+		bomb.basePositions[3] = { x = 192.0, y = pl.y, z = 0.405 }
+	end
+	local k = t - 60
+	if k < 0 then k = 0 end
+	local f = k / 120.0
+	if f > 1 then f = 1 end
+	local base = bomb.basePositions
+	if base[0] then
+		bomb.positions[0] = { x = base[0].x - 192.0 * f, y = base[0].y, z = base[0].z }
+		bomb.positions[1] = { x = base[1].x, y = base[1].y - 320.0 * f, z = base[1].z }
+		bomb.positions[2] = { x = base[2].x + 192.0 * f, y = base[2].y, z = base[2].z }
+		bomb.positions[3] = { x = base[3].x, y = base[3].y + 320.0 * f, z = base[3].z }
+	end
+	if t >= 1 and (t % 2) == 1 and t < bomb.duration then
+		for i = 0, 3 do
+			local p = bomb.positions[i]
+			local sz = REIMUB_BOMB_SIZES[i]
+			if p and sz then
+				self:addBombRegion(i, p.x, p.y, sz[1], sz[2], 8)
+				self:addCancelRegion(p.x, p.y, sz[1], sz[2])
+			end
+		end
+	end
+	pl.state = Combat.PLAYER_STATE_INVULNERABLE
+	bomb.timer = t + 1
+end
+
+-- BombData::BombMarisaACalc: eight coloured star sprites fly out in a ring at
+-- speed 2, each a 128×128 (radius-64) damage/cancel region except every 3rd
+-- tick (timer % 3 == 0), lasting 250 ticks.
+function Combat:bombMarisaACalc()
+	local sim, pl, bomb = self.sim, self.sim.player, self.bomb
+	if bomb.timer >= bomb.duration then
+		bomb.active = false
+		return
+	end
+	local t = bomb.timer
+	if t == 0 and not bomb.started then
+		bomb.started = true
+		bomb.duration = 250
+		pl.stateTimer = 300
+		self:removeAllItems()
+		sim:playSfx(6) -- SOUND_BOMB_REIMARI
+		bomb.count = 8
+		for i = 0, 7 do
+			bomb.positions[i] = { x = pl.x, y = pl.y, z = pl.z }
+			bomb.velocities[i] = { x = 0, y = 0, z = 0 }
+			local starAngle = i * TWO_PI / 8.0
+			bomb.velocities[i].x = cos(starAngle) * 2.0
+			bomb.velocities[i].y = sin(starAngle) * 2.0
+			bomb.velocities[i].z = 0.0
+		end
+	elseif t >= 1 then
+		local dt = sim:gameSpeed()
+		for i = 0, 7 do
+			local p, v = bomb.positions[i], bomb.velocities[i]
+			if p and v then
+				p.x = p.x + v.x * dt
+				p.y = p.y + v.y * dt
+			end
+			if t < bomb.duration and (t % 3) ~= 0 and p then
+				self:addBombRegion(i, p.x, p.y, 128.0, 128.0, 8)
+				self:addCancelRegion(p.x, p.y, 128.0, 128.0)
+			end
+		end
+	end
+	pl.state = Combat.PLAYER_STATE_INVULNERABLE
+	bomb.timer = t + 1
+end
+
+-- BombData::BombMarisaBCalc: Master Spark, a full-width beam from the top of
+-- the playfield to the player's current y, active except every 4th tick, for
+-- 300 ticks; player movement is slowed to 30% while active.
+function Combat:bombMarisaBCalc()
+	local sim, pl, bomb = self.sim, self.sim.player, self.bomb
+	if bomb.timer >= bomb.duration then
+		bomb.active = false
+		self.speedMultiplierX, self.speedMultiplierY = 1.0, 1.0
+		return
+	end
+	local t = bomb.timer
+	if t == 0 and not bomb.started then
+		bomb.started = true
+		bomb.duration = 300
+		pl.stateTimer = 360
+		self:removeAllItems()
+		sim:playSfx(19) -- SOUND_BOMB_MARISA_B
+		bomb.count = 4
+		for i = 0, 3 do
+			bomb.positions[i] = { x = pl.x, y = pl.y, z = pl.z }
+		end
+		self.speedMultiplierX, self.speedMultiplierY = 0.3, 0.3
+	elseif t >= 1 then
+		for i = 0, 3 do
+			bomb.positions[i] = { x = pl.x, y = pl.y, z = pl.z }
+		end
+		if t < bomb.duration and (t % 4) ~= 0 then
+			local cy = pl.y / 2.0
+			self:addBombRegion(0, 192.0, cy, 384.0, pl.y, 12)
+			self:addCancelRegion(192.0, cy, 384.0, pl.y)
+		end
+	end
+	pl.state = Combat.PLAYER_STATE_INVULNERABLE
+	bomb.timer = t + 1
+end
+
+-- Player::FireSingleBullet. For BULLET_TYPE_LASER the entry's bulletFrame is
+-- the laserTimer slot index (0/1) and firing only happens when that timer is
+-- zero; otherwise the entry fires when timer % waitBetweenBullets == frame.
 function Combat:spawnPlayerBullet(entry)
 	local pl = self.sim.player
 	if #self.playerBullets >= Combat.MAX_PLAYER_BULLETS then return false end
-	local fireRate, delay, ox, oy, angle, speed, dmg, spawnIdx, btype = entry[1], entry[2], entry[3], entry[4],
-		entry[5], entry[6], entry[7], entry[8], entry[9]
+	local wait, frame, ox, oy, angle, speed, dmg, spawnIdx, btype =
+		entry[1], entry[2], entry[3], entry[4], entry[5], entry[6], entry[7], entry[8], entry[9]
+	local scriptId, soundIdx = entry[10] or 64, entry[11] or -1
+	local sizeX, sizeY = entry[12] or Combat.PLAYER_BULLET_SIZE, entry[13] or Combat.PLAYER_BULLET_SIZE
+	local spriteW, spriteH = entry[14] or Combat.PLAYER_BULLET_SPRITE_SIZE, entry[15] or Combat.PLAYER_BULLET_SPRITE_SIZE
+	if btype == Combat.PLAYER_BULLET_LASER then
+		local slot = frame or 0
+		if (self.laserTimers[slot] or 0) ~= 0 then return false end
+		self.laserTimers[slot] = wait
+	end
 	local px, py
 	if spawnIdx == 0 then
 		px, py = pl.x, pl.y
 	else
-		local opt = pl.optionPosition[spawnIdx]
+		local opt = pl.optionPosition[spawnIdx] or pl
 		px, py = opt.x, opt.y
 	end
 	px, py = px + ox, py + oy
 	local b = {
 		x = px, y = py, z = 0.495,
-		size = Combat.PLAYER_BULLET_SIZE, sizeX = Combat.PLAYER_BULLET_SIZE, sizeY = Combat.PLAYER_BULLET_SIZE,
-		angle = angle, speed = speed,
+		size = sizeX, sizeX = sizeX, sizeY = sizeY,
+		angle = angle, direction = angle, speed = speed,
 		vx = cos(angle) * speed, vy = sin(angle) * speed,
 		damage = dmg, bulletType = btype, spawnIdx = spawnIdx,
+		spriteScript = scriptId, scriptId = scriptId, soundIdx = soundIdx,
+		spriteW = spriteW, spriteH = spriteH,
+		frame = frame, laserFrame = (btype == Combat.PLAYER_BULLET_LASER) and frame or nil,
+		sidewaysMotion = (btype == Combat.PLAYER_BULLET_LASER) and ox or nil,
 		lifetime = 0, age = 0, active = true, state = "fired", hit = false,
-		homing = (btype == Combat.PLAYER_BULLET_HOMING),
+		collidedTicks = 0, homing = (btype == Combat.PLAYER_BULLET_HOMING),
+		spriteInterrupt = 0,
 	}
 	self.playerBullets[#self.playerBullets + 1] = b
 	if spawnIdx == 0 then
 		pl.shotsFired = pl.shotsFired + 1
 		self.shotsFired = self.shotsFired + 1
-		self.sim:playSfx(0) -- SOUND_SHOOT (deduped per frame by the player)
 	else
 		self.optionShotsFired = self.optionShotsFired + 1
+	end
+	if soundIdx >= 0 then
+		self.sim:playSfx(soundIdx)
 	end
 	return true
 end
 
--- Player::SpawnBullets + FireSingleBullet: walk the current power level's
--- entries in order and spawn every entry whose fireRate/delay matches timer.
+-- Player::SpawnBullets: walk the current power level's entries in order and
+-- spawn every entry due on this timer (lasers use their per-orb timers).
 function Combat:spawnPlayerBullets(timer)
 	local power = self.sim.power or 0
-	local levels = Combat.REIMUA_LEVELS
+	local levels = Combat.SHOT_LEVELS[self.shotKey or 0] or Combat.REIMUA_LEVELS
 	local idx = 1
 	while idx < #levels and power >= levels[idx].nextPowerThreshold do idx = idx + 1 end
 	local entries = levels[idx].entries
 	for i = 1, #entries do
 		local e = entries[i]
-		if (timer % e[1]) == e[2] then
+		local due
+		if e[9] == Combat.PLAYER_BULLET_LASER then
+			due = ((self.laserTimers[e[2] or 0] or 0) == 0)
+		else
+			due = (timer % e[1]) == e[2]
+		end
+		if due then
 			if not self:spawnPlayerBullet(e) then break end
 		end
 	end
@@ -1265,7 +1699,12 @@ function Combat:updateFireBulletsTimer()
 	local pl = self.sim.player
 	if pl.shotTimer < 0 then return end
 	if pl.shotTimer ~= pl.shotTimerPrev then
-		self:spawnPlayerBullets(pl.shotTimer)
+		-- Player::UpdateFireBulletsTimer: MarisaB does not spawn shots while a
+		-- bomb (Master Spark) is active, though the 30-tick timer still runs.
+		local blockMarisaB = self.bomb.active and (self.character == 1 and self.shotType == 1)
+		if not blockMarisaB then
+			self:spawnPlayerBullets(pl.shotTimer)
+		end
 	end
 	pl.shotTimerPrev = pl.shotTimer
 	pl.shotTimer = pl.shotTimer + 1
@@ -1275,51 +1714,84 @@ function Combat:updateFireBulletsTimer()
 	end
 end
 
-local function inBounds(x, y, size)
-	local half = size / 2
-	if x + half < 0 or x - half > Sim.PLAYFIELD_W then return false end
-	if y + half < 0 or y - half > Sim.PLAYFIELD_H then return false end
+local function inBoundsSize(x, y, w, h)
+	local halfW, halfH = w / 2, h / 2
+	if x + halfW < 0 or x - halfW > Sim.PLAYFIELD_W then return false end
+	if y + halfH < 0 or y - halfH > Sim.PLAYFIELD_H then return false end
 	return true
 end
 
 -- Player::UpdatePlayerBullets: move player bullets, steer homing amulets,
--- accelerate Marisa's missiles and retire bullets that leave the field.
+-- accelerate Marisa's missiles, keep MarisaB orb lasers attached to the orbs
+-- and retire bullets that leave the field or finish their ANM script.
 function Combat:updatePlayerBullets()
 	local sim, pl = self.sim, self.sim.player
+	for slot = 0, 1 do
+		if (self.laserTimers[slot] or 0) ~= 0 then
+			self.laserTimers[slot] = self.laserTimers[slot] - 1
+		end
+	end
 	local kept = {}
 	local dt = sim:gameSpeed()
 	for i = 1, #self.playerBullets do
 		local b = self.playerBullets[i]
 		if b.active then
+			local remove = false
 			if b.bulletType == Combat.PLAYER_BULLET_HOMING then
-				if pl.homingPosition.x > -100.0 and b.lifetime < 40 then
-					local vectorX = pl.homingPosition.x - b.x
-					local vectorY = pl.homingPosition.y - b.y
-					local vecLength = math.sqrt(vectorX * vectorX + vectorY * vectorY) / (b.speed / 4.0)
-					if vecLength < 1.0 then vecLength = 1.0 end
-					vectorX = vectorX / vecLength + b.vx
-					vectorY = vectorY / vecLength + b.vy
-					vecLength = math.sqrt(vectorX * vectorX + vectorY * vectorY)
-					b.speed = math.min(vecLength, 10.0)
-					if b.speed < 1.0 then b.speed = 1.0 end
-					b.vx = vectorX * b.speed / vecLength
-					b.vy = vectorY * b.speed / vecLength
-				else
-					if b.speed < 10.0 then
-						b.speed = b.speed + 1.0 / 3.0
-						local vecLength = math.sqrt(b.vx * b.vx + b.vy * b.vy)
-						b.vx = b.vx * b.speed / vecLength
-						b.vy = b.vy * b.speed / vecLength
+				if b.state == "fired" then
+					if pl.homingPosition.x > -100.0 and b.lifetime < 40 then
+						local vectorX = pl.homingPosition.x - b.x
+						local vectorY = pl.homingPosition.y - b.y
+						local vecLength = math.sqrt(vectorX * vectorX + vectorY * vectorY) / (b.speed / 4.0)
+						if vecLength < 1.0 then vecLength = 1.0 end
+						vectorX = vectorX / vecLength + b.vx
+						vectorY = vectorY / vecLength + b.vy
+						vecLength = math.sqrt(vectorX * vectorX + vectorY * vectorY)
+						b.speed = math.min(vecLength, 10.0)
+						if b.speed < 1.0 then b.speed = 1.0 end
+						b.vx = vectorX * b.speed / vecLength
+						b.vy = vectorY * b.speed / vecLength
+					else
+						if b.speed < 10.0 then
+							b.speed = b.speed + 1.0 / 3.0
+							local vecLength = math.sqrt(b.vx * b.vx + b.vy * b.vy)
+							b.vx = b.vx * b.speed / vecLength
+							b.vy = b.vy * b.speed / vecLength
+						end
 					end
 				end
 			elseif b.bulletType == Combat.PLAYER_BULLET_ACCELERATE then
 				if b.state == "fired" then b.vy = b.vy - 0.3 end
+			elseif b.bulletType == Combat.PLAYER_BULLET_LASER then
+				local slot = b.laserFrame or 0
+				local timerVal = self.laserTimers[slot] or 0
+				if timerVal == 70 or timerVal == 1 then
+					b.spriteInterrupt = (b.spriteInterrupt or 0) + 1
+				end
+				local opt = pl.optionPosition[b.spawnIdx] or pl
+				b.x = opt.x + (b.sidewaysMotion or 0)
+				b.y = opt.y / 2.0
+				b.z = 0.44
+				b.sizeY = b.y * 2.0
+				b.scaleY = (b.y * 2.0) / 14.0
+				if b.y == 0 then
+					-- Source leaves bullet->position.y at 0 / scale 0 in this edge case.
+				end
 			end
 			b.x = b.x + b.vx * dt
 			b.y = b.y + b.vy * dt
 			b.age = b.lifetime
-			local spriteSize = Combat.PLAYER_BULLET_SPRITE_SIZE
-			if not inBounds(b.x, b.y, spriteSize) then
+			if b.state == "collided" then b.collidedTicks = (b.collidedTicks or 0) + 1 end
+			if b.bulletType == Combat.PLAYER_BULLET_LASER then
+				if b.lifetime >= Combat.PLAYER_LASER_DURATION - 1 then remove = true end
+			elseif not inBoundsSize(b.x, b.y, b.spriteW or Combat.PLAYER_BULLET_SPRITE_SIZE,
+					b.spriteH or Combat.PLAYER_BULLET_SPRITE_SIZE) then
+				remove = true
+			elseif b.bulletType == Combat.PLAYER_BULLET_ACCELERATE and b.state == "collided"
+				and (b.collidedTicks or 0) >= 20 then
+				remove = true
+			end
+			if remove then
 				b.active = false
 			else
 				b.lifetime = b.lifetime + 1
@@ -1727,7 +2199,8 @@ function Combat:checkGraze(b)
 	local gx, gy = b.x, b.y
 	for i = 1, #self.cancelRegions do
 		local r = self.cancelRegions[i]
-		if centerBoxesOverlap(gx, gy, half * 2, half * 2, r.x, r.y, r.size, r.size) then
+		local rw, rh = r.w or r.size, r.h or r.size
+		if centerBoxesOverlap(gx, gy, half * 2, half * 2, r.x, r.y, rw, rh) then
 			return "cancel"
 		end
 	end
@@ -1749,7 +2222,8 @@ function Combat:checkCollision(b)
 	local gs = b.grazeSize or Combat.BULLET_HIT_SIZE
 	for i = 1, #self.cancelRegions do
 		local r = self.cancelRegions[i]
-		if centerBoxesOverlap(b.x, b.y, gs, gs, r.x, r.y, r.size, r.size) then
+		local rw, rh = r.w or r.size, r.h or r.size
+		if centerBoxesOverlap(b.x, b.y, gs, gs, r.x, r.y, rw, rh) then
 			return "cancel"
 		end
 	end
@@ -1770,10 +2244,10 @@ function Combat:calcDamageToEnemy(enemy)
 	local hitByBomb = false
 	for i = 1, #self.playerBullets do
 		local b = self.playerBullets[i]
-		if b.active and not b.hit
-			and (b.state == "fired" or b.bulletType == Combat.PLAYER_BULLET_ACCELERATE) then
-			local bs = Combat.PLAYER_BULLET_SIZE
-			if centerBoxesOverlap(b.x, b.y, bs, bs, ep.x, ep.y, esx, esy) then
+		if b.active and (b.state == "fired" or b.bulletType == Combat.PLAYER_BULLET_ACCELERATE) then
+			local bsx = b.sizeX or Combat.PLAYER_BULLET_SIZE
+			local bsy = b.sizeY or Combat.PLAYER_BULLET_SIZE
+			if centerBoxesOverlap(b.x, b.y, bsx, bsy, ep.x, ep.y, esx, esy) then
 				if not self.bomb.active then
 					damage = damage + b.damage
 				else
@@ -1784,6 +2258,12 @@ function Combat:calcDamageToEnemy(enemy)
 				if b.bulletType == Combat.PLAYER_BULLET_ACCELERATE then
 					b.damage = floor(b.damage / 4)
 					if b.damage == 0 then b.damage = 1 end
+					if not b.sizeUpdated then
+						b.sizeUpdated = true
+						local scriptId = b.spriteScript or 65
+						local sz = (scriptId == 65 and 32.0) or (scriptId == 66 and 42.0) or (scriptId == 67 and 48.0) or (scriptId == 68 and 48.0) or 32.0
+						b.sizeX, b.sizeY = sz, sz
+					end
 					if b.lifetime % 6 == 0 then
 						self.sim:spawnParticles(5, { x = b.x, y = b.y, z = 0 }, 1, 0)
 					end
@@ -1792,26 +2272,32 @@ function Combat:calcDamageToEnemy(enemy)
 					if b.state == "fired" then
 						self.sim:spawnParticles(5, { x = b.x, y = b.y, z = 0 }, 1, 0)
 						-- Source switches the bullet to its collision script
-						-- (+0x20: 64->96 main talisman, 65->97 orb amulet)
-						-- and slows it to 1/8 velocity for the 30/20-tick fade.
+						-- (+0x20: 64->96 main, 65->97, 66->98, 67->99,
+						-- 68->100) and slows it to 1/8 velocity.
 						self.collisionCues[#self.collisionCues + 1] = {
 							tick = self.sim.timelineTime, gameTick = self.sim.tick,
 							x = b.x, y = b.y,
 							vx = b.vx / 8.0, vy = b.vy / 8.0,
-							script = (b.spawnIdx == 0) and 96 or 97,
+							script = (b.spriteScript or 64) + 32,
 						}
 					end
 					b.state = "collided"
 					b.hit = true
 					b.vx = b.vx / 8.0
 					b.vy = b.vy / 8.0
+				else
+					self.particleTimer = self.particleTimer + 1
+					if self.particleTimer % 8 == 0 then
+						self.sim:spawnParticles(5, { x = b.x, y = ep.y, z = 0 }, 1, 0)
+					end
 				end
 			end
 		end
 	end
 	for i = 1, #self.bombRegions do
 		local r = self.bombRegions[i]
-		if r.size > 0 and centerBoxesOverlap(r.x, r.y, r.size, r.size, ep.x, ep.y, esx, esy) then
+		local rw, rh = r.w or r.size or 0, r.h or r.size or 0
+		if rw > 0 and rh > 0 and centerBoxesOverlap(r.x, r.y, rw, rh, ep.x, ep.y, esx, esy) then
 			damage = damage + r.damage
 			self.bombDamageDealt[r.index] = (self.bombDamageDealt[r.index] or 0) + r.damage
 			if self.bomb.active then hitByBomb = true end
@@ -1834,7 +2320,8 @@ function Combat:calcKillBoxCollision(enemy)
 	local ep = enemy.position
 	for i = 1, #self.bombRegions do
 		local r = self.bombRegions[i]
-		if r.size > 0 and centerBoxesOverlap(r.x, r.y, r.size, r.size, ep.x, ep.y, esx, esy) then
+		local rw, rh = r.w or r.size or 0, r.h or r.size or 0
+		if rw > 0 and rh > 0 and centerBoxesOverlap(r.x, r.y, rw, rh, ep.x, ep.y, esx, esy) then
 			return 2
 		end
 	end
@@ -1915,12 +2402,17 @@ function Combat:applyEnemyDamage(enemy)
 	end
 end
 
--- Collided bullets leave the pool (their hit animation is presentation F1.5).
+-- Collided ordinary bullets leave the pool after their hit cue (presentation
+-- draws the +0x20 collision animation). Collided MarisaA accelerator bullets
+-- stay fired-through-collided in the source and keep hitting overlapping
+-- enemies with reduced damage until their 20-tick collision script ends.
 function Combat:cleanupCollidedPlayerBullets()
 	local kept = {}
 	for i = 1, #self.playerBullets do
 		local b = self.playerBullets[i]
-		if b.active and not b.hit then kept[#kept + 1] = b end
+		if b.active and (not b.hit or b.bulletType == Combat.PLAYER_BULLET_ACCELERATE) then
+			kept[#kept + 1] = b
+		end
 	end
 	self.playerBullets = kept
 end
@@ -2321,8 +2813,86 @@ function Combat.SelfTest(eclData)
 		if cdb.deaths ~= 1 then error("hit still counted as a death counter increment") end
 		if #cdb.items ~= 0 then error("deathbomb should not drop death power items") end
 
+		-- 5. ReimuB / MarisaA / MarisaB shot tables, option behaviors, lasers.
+		local srb = Sim.New(staticData, { difficulty = 1, seed = 0x1234 })
+		local crb = Combat.Attach(srb, { godMode = true, character = 0, shotType = 1 })
+		ready(srb, crb)
+		srb.power = 8
+		srb.input = { shoot = true }
+		srb:Step()
+		if crb.shotsFired ~= 1 or crb.optionShotsFired ~= 2 then error("ReimuB power 8 volley mismatch") end
+		if #crb.playerBullets ~= 3 or crb.playerBullets[2].vy ~= -22.0 then
+			error("ReimuB needle velocity mismatch")
+		end
+		if crb.playerBullets[2].spriteScript ~= 66 or crb.playerBullets[2].sizeY ~= 40.0 then
+			error("ReimuB needle script/size mismatch")
+		end
+
+		local sma = Sim.New(staticData, { difficulty = 1, seed = 0x1234 })
+		local cma = Combat.Attach(sma, { godMode = true, character = 1, shotType = 0 })
+		ready(sma, cma)
+		sma.power = 8
+		sma.input = { shoot = true }
+		sma:Step()
+		if #cma.playerBullets ~= 3 then error("MarisaA power 8 volley mismatch") end
+		if cma.playerBullets[2].bulletType ~= Combat.PLAYER_BULLET_ACCELERATE
+			or cma.playerBullets[2].spriteScript ~= 65 then
+			error("MarisaA accelerator bullet mismatch")
+		end
+
+		local smb = Sim.New(staticData, { difficulty = 1, seed = 0x1234 })
+		local cmb = Combat.Attach(smb, { godMode = true, character = 1, shotType = 1 })
+		ready(smb, cmb)
+		smb.power = 8
+		smb.input = { shoot = true }
+		smb:Step()
+		if #cmb.playerBullets ~= 3 then error("MarisaB power 8 volley mismatch") end
+		if cmb.playerBullets[2].bulletType ~= Combat.PLAYER_BULLET_LASER
+			or cmb.playerBullets[2].laserFrame ~= 0 or cmb.laserTimers[0] ~= 120 then
+			error("MarisaB orb laser 0 mismatch")
+		end
+		if cmb.playerBullets[3].laserFrame ~= 1 or cmb.laserTimers[1] ~= 120 then
+			error("MarisaB orb laser 1 mismatch")
+		end
+		smb.input = { shoot = false }
+		smb:Step()
+		local laserBullet = cmb.playerBullets[2]
+		if not laserBullet or math.abs(laserBullet.y - (384 / 2 - 3)) > 1e-4 then
+			error("MarisaB laser position update mismatch")
+		end
+
+		-- Character movement speeds (Marisa 5 / 2.5, Reimu 4 / 2).
+		local smv = Sim.New(staticData, { difficulty = 1, seed = 0x1234 })
+		Combat.Attach(smv, { godMode = true, character = 1, shotType = 0 })
+		smv.player.x, smv.player.y = 100, 300
+		smv.input = { right = true }
+		smv:Step()
+		if math.abs(smv.player.x - 105) > 1e-6 then error("Marisa unfocused speed should be 5") end
+		smv.input = { right = true, focus = true }
+		smv:Step()
+		if math.abs(smv.player.x - 107.5) > 1e-6 then error("Marisa focused speed should be 2.5") end
+
+		-- Bomb durations/regions for the three additional shot types.
+		local bombCases = {
+			{ 0, 1, 140, "ReimuB" }, { 1, 0, 250, "MarisaA" }, { 1, 1, 300, "MarisaB" },
+		}
+		for _, bc in ipairs(bombCases) do
+			local sb2 = Sim.New(staticData, { difficulty = 1, seed = 0x1234 })
+			local cb2 = Combat.Attach(sb2, { character = bc[1], shotType = bc[2] })
+			ready(sb2, cb2)
+			sb2.player.x, sb2.player.y = 192, 300
+			sb2.input = { bomb = true }
+			sb2:Step()
+			if not cb2.bomb.active or cb2.bomb.duration ~= bc[3] then
+				error(bc[4] .. " bomb duration mismatch")
+			end
+			if sb2.player.bombs ~= 2 or sb2.player.state ~= Combat.PLAYER_STATE_INVULNERABLE then
+				error(bc[4] .. " bomb activation mismatch")
+			end
+		end
+
 		return string.format(
-			"fan/circle formulas OK, cap 640, hit test OK, ReimuA tables OK, bomb/death OK, power-128 volley %d shots",
+			"fan/circle formulas OK, cap 640, hit test OK, ReimuA tables OK, bomb/death OK, power-128 volley %d shots, shot types OK",
 			cp.shotsFired)
 	end)
 	if ok then return true, detail end

@@ -38,6 +38,8 @@ local seed = tonumber(args["--seed"] or "0") or 0
 local maxTicks = tonumber(args["--max-ticks"] or "0") or 0
 local stageIndex = tonumber(args["--practice-stage"] or "1") or 1
 local difficulty = tonumber(args["--difficulty"] or "1") or 1
+local character = tonumber(args["--character"] or "0") or 0
+local shotType = tonumber(args["--shot-type"] or "0") or 0
 local actionsPath = args["--actions"]
 local tracePath = args["--trace"]
 local autoShoot = args["--auto-shoot"] and true or false
@@ -144,11 +146,15 @@ local sim = Sim.New(stage.ecl, {
 	timedDialogue = true,
 	dialogue = stage.dialogue,
 	stageId = stageIndex,
+	character = character, shotType = shotType,
 	playerX = 192, playerY = 384,
 	anmFiles = stage.anmFiles,
 	playerPower = startPower,
 })
-local combat = Combat.Attach(sim, { lives = 3, bombs = 3, godMode = godMode })
+local combat = Combat.Attach(sim, {
+	lives = 3, bombs = 3, godMode = godMode,
+	character = character, shotType = shotType,
+})
 
 local function esc(s)
 	return '"' .. s:gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n") .. '"'
@@ -223,11 +229,11 @@ for tick = 1, (maxTicks > 0 and maxTicks or 1e9) do
 		end
 	end
 	out:write(string.format(
-		'{"tick":%d,"terminal_reason":%s,"scope":{"difficulty":%d,"character":0,"shot_type":0,"stage":%d},'
+		'{"tick":%d,"terminal_reason":%s,"scope":{"difficulty":%d,"character":%d,"shot_type":%d,"stage":%d},'
 			.. '"initial_seed":%d,"rng_seed":%d,"rng_generation":%d,"input":%d,'
 			.. '"player":{"x":%s,"y":%s,"state":%d},"lives":%d,"bombs":%d,"score":%d,"power":%d,'
 			.. '"ecl_timeline":{"time":%d},"items":[%s],"bullets":[%s],"lasers":[%s]}\n',
-		tick, terminal, difficulty, stageIndex, seed % 65536,
+		tick, terminal, difficulty, character, shotType, stageIndex, seed % 65536,
 		sim.rngSeed % 65536, sim.rngGeneration or 0, mask,
 		num(pl.x), num(pl.y), pl.state or 0,
 		math.max(0, (pl.lives or 0) - 1), pl.bombs or 0, sim.score or 0, sim.power or 0,

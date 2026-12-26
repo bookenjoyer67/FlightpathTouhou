@@ -1,4 +1,4 @@
--- 0.24.0 real-client fixes: stage sheet preloading + pool rebinding across
+-- 0.25.0 real-client fixes: stage sheet preloading + pool rebinding across
 -- stages, enemy ANM file/pose/auto-rotate sprite correctness, bullet
 -- spriteOffset rendering and player sprite tracking across ticks (including
 -- during the frozen-timeline boss wait).
@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Anm = T.Anm
-H.eq(T.VERSION, "0.24.0", "addon version")
+H.eq(T.VERSION, "0.25.0", "addon version")
 
 local function sheetList(stageId)
 	local pack = T.Stage1.LoadPack()

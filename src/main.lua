@@ -518,6 +518,51 @@ local function stage1Command(message)
 		else
 			T.Print("Play window module is not loaded.")
 		end
+	elseif cmd == "shot" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		local name = arg:match("^%s*(%S+)")
+		local ok
+		if not name or name == "" then
+			T.Print("Shot: " .. T.Play.GetShotName() .. " (use /fpttouhou shot reimua|reimub|marisaa|marisab, or a|b)")
+			return
+		elseif name == "a" then
+			ok = T.Play.SetShotType(0)
+		elseif name == "b" then
+			ok = T.Play.SetShotType(1)
+		else
+			ok = T.Play.SetShotName(name)
+		end
+		if ok then
+			T.Print("Shot: " .. T.Play.GetShotName())
+		else
+			T.Print("Unknown shot '" .. name .. "'. Use reimua, reimub, marisaa or marisab.")
+		end
+	elseif cmd == "character" or cmd == "chara" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		local name = arg:match("^%s*(%S+)")
+		if not name or name == "" then
+			T.Print("Character: " .. (T.Play.GetCharacter() == 1 and "Marisa" or "Reimu") .. " (use reimu|marisa)")
+			return
+		end
+		local ch
+		if name == "reimu" then ch = 0 elseif name == "marisa" then ch = 1 end
+		if ch and T.Play.SetCharacter(ch) then
+			T.Print("Character: " .. (ch == 1 and "Marisa" or "Reimu") .. "  -  shot " .. T.Play.GetShotName())
+		else
+			T.Print("Unknown character '" .. name .. "'. Use reimu or marisa.")
+		end
+	elseif cmd == "difficulty" or cmd == "diff" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		local name = arg:match("^%s*(%S+)")
+		if not name or name == "" then
+			T.Print("Difficulty: " .. T.Play.GetDifficultyName() .. " (use easy|normal|hard|lunatic)")
+			return
+		end
+		if T.Play.SetDifficulty(name) then
+			T.Print("Difficulty: " .. T.Play.GetDifficultyName())
+		else
+			T.Print("Unknown difficulty '" .. name .. "'. Use easy, normal, hard or lunatic.")
+		end
 	elseif cmd == "autoopen" or cmd == "autoclose" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
 		local key = cmd == "autoopen" and "autoOpen" or "autoClose"
@@ -550,12 +595,15 @@ local function stage1Command(message)
 		T.Print("/fpttouhou open|close|status - control or inspect the local data pack")
 		T.Print("/fpttouhou play [N] - open the playable preview window for stage N (also /fptplay [N])")
 		T.Print("/fpttouhou stage [N] - select an imported stage (e.g. /fpttouhou stage 2)")
+		T.Print("/fpttouhou shot [reimua|reimub|marisaa|marisab] - select character/shot type")
+		T.Print("/fpttouhou character [reimu|marisa] - select character (keeps shot letter)")
+		T.Print("/fpttouhou difficulty [easy|normal|hard|lunatic] - select difficulty for Stages 1-6")
 		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
 		T.Print("/fpttouhou autoclose on|off - close on landing (off leaves the paused card open)")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")
-		T.Print("/fpttouhou combattest - run enemy bullets, player hit/graze, ReimuA shooting, drops and score checks")
+		T.Print("/fpttouhou combattest - run enemy bullets, player hit/graze, all four shot types, bombs, drops and score checks")
 		T.Print("The data pack is generated locally by tools/extract_stage1.py; it is never distributed.")
 	else
 		T.Print("Unknown command '" .. cmd .. "'. Use /fpttouhou help.")

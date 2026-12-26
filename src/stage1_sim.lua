@@ -101,8 +101,10 @@ function Sim.New(eclData, opts)
 	-- currentStage (stageId - 1) >= 6, i.e. for the Extra stage (7).
 	if (self.stageId or 0) >= 7 and self.difficulty < 4 then self.difficulty = 4 end
 	self.player = { x = opts.playerX or 192.0, y = opts.playerY or 416.0, z = 0.0 }
-	self.playerShot = opts.playerShot or 0
 	self.character = opts.character or 0
+	self.shotType = opts.shotType or 0
+	-- ECL_VAR_PLAYER_SHOT exposes GameManager::CharacterShotType().
+	self.playerShot = opts.playerShot or ((self.character or 0) * 2 + (self.shotType or 0))
 	self.isTimeStopped = false
 	self.playerPower = opts.playerPower or 0
 	self.power = self.playerPower

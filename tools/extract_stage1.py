@@ -53,7 +53,7 @@ DAT_NAMES = [
     "紅魔郷TL.DAT",
 ]
 PACK_NAME = "FlightpathTouhou_Data"
-PACK_VERSION = "0.8.0"
+PACK_VERSION = "0.8.1"
 PACK_SCHEMA = 2
 
 # Stage n uses bgm/th06_(2n).wav (stage) and bgm/th06_(2n+1).wav (boss) as
@@ -116,11 +116,15 @@ SFX_LIST = ["plst00", "enep00", "pldead00", "power0", "power1", "tan00", "tan01"
 # combines colour and mask into one RGBA TGA so WoW can alpha-blend it directly.
 SHARED_SHEETS = [
     ("player", "CM", "player00.png", "player00_a.png", "Reimu sprites"),
+    ("player_marisa", "CM", "player01.png", "player01_a.png", "Marisa sprites"),
     ("bullets", "CM", "etama3.png", "etama3_a.png", "Bullets & items"),
     ("bullet_fx", "CM", "etama4.png", "etama4_a.png", "Large effect orbs"),
     ("face_chara_a", "CM", "face00a.png", "face00a_a.png", "Reimu dialogue portrait A"),
     ("face_chara_b", "CM", "face00b.png", "face00b_a.png", "Reimu dialogue portrait B"),
     ("face_chara_c", "CM", "face00c.png", "face00c_a.png", "Reimu dialogue portrait C"),
+    ("face_chara_m_a", "CM", "face01a.png", "face01a_a.png", "Marisa dialogue portrait A"),
+    ("face_chara_m_b", "CM", "face01b.png", "face01b_a.png", "Marisa dialogue portrait B"),
+    ("face_chara_m_c", "CM", "face01c.png", "face01c_a.png", "Marisa dialogue portrait C"),
 ]
 
 # Face ANM sheets loaded at ANM_OFFSET_FACE_STAGE_A/B/C for each stage
@@ -862,12 +866,16 @@ def build_pack(args) -> Path:
         shared_anm, shared_anm_full = {}, {}
         shared_anm_specs = [
             ("player", "CM", "player00.anm", "player"),
+            ("player_marisa", "CM", "player01.anm", "player_marisa"),
             ("bullets", "CM", "etama3.anm", "bullets"),
             ("bullet_fx", "CM", "etama4.anm", "bullet_fx"),
             ("text", "IN", "text.anm", "text"),
             ("face_chara_a", "CM", "face00a.anm", "face_chara_a"),
             ("face_chara_b", "CM", "face00b.anm", "face_chara_b"),
             ("face_chara_c", "CM", "face00c.anm", "face_chara_c"),
+            ("face_chara_m_a", "CM", "face01a.anm", "face_chara_m_a"),
+            ("face_chara_m_b", "CM", "face01b.anm", "face_chara_m_b"),
+            ("face_chara_m_c", "CM", "face01c.anm", "face_chara_m_c"),
         ]
         for anm_id, archive_key, filename, sheet_id in shared_anm_specs:
             add_anm(extracted, archive_key, filename, anm_id, sheet_id, shared_anm, shared_anm_full)

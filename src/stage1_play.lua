@@ -55,6 +55,8 @@ local hud = {}
 local bossTrack, bossFill, hitboxDot, dialogueBox, dialogueText, spellNameBar
 local overlayTitle, overlayDesc, cardResume, cardRestart, cardClose
 local stagePrevBtn, stageNextBtn, stageSelectLabel
+local shotPrevBtn, shotNextBtn, shotSelectLabel
+local diffPrevBtn, diffNextBtn, diffSelectLabel
 local pauseBtn, restartBtn, closeBtn
 local stageRestored = false
 local pools = {}
@@ -63,6 +65,9 @@ local preloadStats = { stage = nil, sheets = 0, added = 0 }
 
 local data, stageData, sim, combat, visual
 local activeStageId = 1
+local activeCharacter, activeShotType = 0, 0 -- 0 Reimu/1 Marisa, 0 A/1 B
+local activeDifficulty = 1 -- 0 Easy, 1 Normal, 2 Hard, 3 Lunatic
+local DIFFICULTY_NAMES = { [0] = "Easy", [1] = "Normal", [2] = "Hard", [3] = "Lunatic", [4] = "Extra" }
 local lastRenderStats = {}
 local phase = "hidden" -- hidden | menu | playing | paused | gameover | clear
 local capturing = false
@@ -75,6 +80,26 @@ local function clamp(v, lo, hi)
 	if v < lo then return lo end
 	if v > hi then return hi end
 	return v
+end
+
+local function persistSelection(key, value)
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if type(db) == "table" and type(db.play) == "table" then
+		db.play[key] = value
+	end
+end
+
+local function shotName(character, shotType)
+	character = tonumber(character or activeCharacter) or 0
+	shotType = tonumber(shotType or activeShotType) or 0
+	if character == 1 then return shotType == 1 and "MarisaB" or "MarisaA" end
+	return shotType == 1 and "ReimuB" or "ReimuA"
+end
+
+local difficultyName
+local function setupTag()
+	local sid = (stageData and stageData.id) or activeStageId
+	return difficultyName(sid) .. "  -  " .. shotName()
 end
 
 local function resolveStage(d, id)
@@ -95,6 +120,12 @@ local function ensureData()
 			local db = rawget(_G, "FlightpathTouhouDB")
 			local saved = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.stage) or nil
 			if saved and resolveStage(d, saved) then activeStageId = saved end
+			local savedDiff = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.difficulty) or nil
+			if savedDiff and savedDiff >= 0 and savedDiff <= 3 then activeDifficulty = floor(savedDiff) end
+			local savedChar = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.character) or nil
+			if savedChar == 0 or savedChar == 1 then activeCharacter = floor(savedChar) end
+			local savedShot = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.shot) or nil
+			if savedShot == 0 or savedShot == 1 then activeShotType = floor(savedShot) end
 		end
 		local s = resolveStage(d, activeStageId)
 		if not s then
@@ -121,10 +152,27 @@ local function stageInfo()
 	return sid, short, full
 end
 
-local function difficultyName(sid)
+difficultyName = function(sid)
 	if sid == nil then sid = stageInfo() end
 	if (tonumber(sid) or 1) >= 7 then return "Extra" end
-	return "Normal"
+	return DIFFICULTY_NAMES[activeDifficulty] or "Normal"
+end
+
+local function selectedDifficultyFor(sid)
+	if (tonumber(sid) or 1) >= 7 then return 4 end
+	return activeDifficulty
+end
+
+local function playerAnmKey()
+	return activeCharacter == 1 and "player_marisa" or "player"
+end
+
+local function characterFaceKeys(character)
+	character = tonumber(character or activeCharacter) or 0
+	if character == 1 then
+		return { "face_chara_m_a", "face_chara_m_b", "face_chara_m_c" }
+	end
+	return { "face_chara_a", "face_chara_b", "face_chara_c" }
 end
 
 local function stageSheets()
@@ -174,6 +222,25 @@ local function cycleStage(dir)
 	Play.SetStage(list[nxt])
 end
 
+local function menuDescription(sid, shortName)
+	return difficultyName(sid) .. " difficulty  -  " .. shotName() ..
+		"\n\nPlaying Stage " .. sid ..
+		" on the verified headless core.\n\nArrows/WASD move  -  Z shoot  -  X bomb  -  Shift focus  -  Esc pause\n\n" ..
+		"Pick another stage with the < Prev / Next > buttons, Shot < > to change character/shot, Diff < > for difficulty (or /fpttouhou stage N, /fpttouhou shot ReimuA|ReimuB|MarisaA|MarisaB, /fpttouhou difficulty easy|normal|hard|lunatic)."
+end
+
+local function refreshSetupChoice()
+	if not shotSelectLabel then return end
+	setText(shotSelectLabel, shotName())
+	local diffLabel = difficultyName()
+	setText(diffSelectLabel, diffLabel)
+	local extra = ((stageData and stageData.id) or activeStageId) >= 7
+	if diffPrevBtn then diffPrevBtn:SetEnabled(not extra) end
+	if diffNextBtn then diffNextBtn:SetEnabled(not extra) end
+	if shotPrevBtn then shotPrevBtn:SetEnabled(true) end
+	if shotNextBtn then shotNextBtn:SetEnabled(true) end
+end
+
 local function refreshStageChoice()
 	if not stageSelectLabel then return end
 	local text, _, list = stageChoiceText()
@@ -181,6 +248,51 @@ local function refreshStageChoice()
 	local enabled = #list > 1
 	if stagePrevBtn then stagePrevBtn:SetEnabled(enabled) end
 	if stageNextBtn then stageNextBtn:SetEnabled(enabled) end
+	refreshSetupChoice()
+end
+
+local function refreshSetupLabels()
+	if not frame then return end
+	local sid = stageInfo()
+	if hud and hud.sub then setText(hud.sub, difficultyName(sid) .. "  -  " .. shotName()) end
+	refreshSetupChoice()
+	if overlay and overlay:IsShown() and phase == "menu" and overlayDesc then
+		overlayDesc:SetText(menuDescription(sid, select(2, stageInfo())))
+	end
+	if overlay and overlay:IsShown() and (phase == "paused" or phase == "gameover" or phase == "clear") then
+		local old = overlayDesc:GetText() or ""
+		local tag = setupTag()
+		-- Keep the card description's setup tag in sync with the selector.
+		local updated = old:gsub("Easy  %-  %w+", tag, 1)
+			:gsub("Normal  %-  %w+", tag, 1)
+			:gsub("Hard  %-  %w+", tag, 1)
+			:gsub("Lunatic  %-  %w+", tag, 1)
+			:gsub("Extra  %-  %w+", tag, 1)
+		if updated == old then
+			updated = old:gsub("Easy difficulty  %-  %w+", difficultyName() .. " difficulty  -  " .. shotName(), 1)
+				:gsub("Normal difficulty  %-  %w+", difficultyName() .. " difficulty  -  " .. shotName(), 1)
+				:gsub("Hard difficulty  %-  %w+", difficultyName() .. " difficulty  -  " .. shotName(), 1)
+				:gsub("Lunatic difficulty  %-  %w+", difficultyName() .. " difficulty  -  " .. shotName(), 1)
+				:gsub("Extra difficulty  %-  %w+", difficultyName() .. " difficulty  -  " .. shotName(), 1)
+		end
+		if updated ~= old then overlayDesc:SetText(updated) end
+	end
+end
+
+local function cycleShot(dir)
+	local idx = activeCharacter * 2 + activeShotType
+	idx = ((idx + dir) % 4 + 4) % 4
+	activeCharacter, activeShotType = floor(idx / 2), idx % 2
+	persistSelection("character", activeCharacter)
+	persistSelection("shot", activeShotType)
+	refreshSetupLabels()
+end
+
+local function cycleDifficulty(dir)
+	if ((stageData and stageData.id) or activeStageId) >= 7 then return end
+	activeDifficulty = ((activeDifficulty + dir) % 4 + 4) % 4
+	persistSelection("difficulty", activeDifficulty)
+	refreshSetupLabels()
 end
 
 local function sheetPath(id)
@@ -378,16 +490,23 @@ local POOL_PREWARM = {
 	["entity:enemies"] = 48,
 	["entity:enemies2"] = 12,
 	["entity:player"] = 48,
+	["entity:player_marisa"] = 48,
+	["fx:player"] = 16,
+	["fx:player_marisa"] = 16,
 	["bullet:bullets"] = 128,
 	["bullet:bullet_fx"] = 16,
 	["fx:bullet_fx"] = 40,
 	["fx:effects"] = 8,
 	["fx:fx_cloud"] = 8,
-	["fx:player"] = 16,
 	["ui:text"] = 6,
 	["ui:text2"] = 3,
 	["ui:text3"] = 2,
 	["ui:face_chara_a"] = 4,
+	["ui:face_chara_b"] = 2,
+	["ui:face_chara_c"] = 2,
+	["ui:face_chara_m_a"] = 4,
+	["ui:face_chara_m_b"] = 2,
+	["ui:face_chara_m_c"] = 2,
 	["ui:face_stage_a"] = 4,
 	["ui:face_stage_b"] = 2,
 	["ui:face_stage_c"] = 2,
@@ -616,7 +735,8 @@ local function startSpellcardVisuals(v)
 	v.spellNameVM = Anm.NewVM("text", 7)
 	v.spellEnded = false
 	local fileKey, localId = stageFaceSprite(sprite, v.faceAKey)
-	v.spellPortraitVM = Anm.NewVM("face_chara_a", 3)
+	local faceKeys = v.faceCharKeys or characterFaceKeys()
+	v.spellPortraitVM = Anm.NewVM(faceKeys[1], 3)
 	fileKey, localId = resolveFaceSprite(fileKey, localId)
 	if fileKey then Anm.SetStaticSprite(v.spellPortraitVM, fileKey, localId) end
 end
@@ -624,23 +744,25 @@ end
 local function setDialoguePortraitScript(d, idx, scriptArg)
 	if idx < 0 or idx > 1 then return end
 	local sid = (idx == 0) and scriptArg or (2 + scriptArg)
-	d.portraits[idx + 1] = Anm.NewVM("face_chara_a", sid)
+	local faceKeys = d.faceKeys or characterFaceKeys()
+	d.portraits[idx + 1] = Anm.NewVM(faceKeys[1], sid)
 end
 
 local function setDialoguePortraitSprite(d, idx, spriteArg)
 	if idx < 0 or idx > 1 then return end
+	local faceKeys = d.faceKeys or characterFaceKeys()
 	local fileKey, localId
 	if idx == 0 then
-		if spriteArg < 2 then fileKey, localId = "face_chara_a", spriteArg
-		elseif spriteArg < 4 then fileKey, localId = "face_chara_b", spriteArg - 2
-		else fileKey, localId = "face_chara_c", spriteArg - 4 end
+		if spriteArg < 2 then fileKey, localId = faceKeys[1], spriteArg
+		elseif spriteArg < 4 then fileKey, localId = faceKeys[2], spriteArg - 2
+		else fileKey, localId = faceKeys[3], spriteArg - 4 end
 	else
 		fileKey, localId = stageFaceSprite(spriteArg, d.faceAKey)
 	end
 	fileKey, localId = resolveFaceSprite(fileKey, localId)
 	local vm = d.portraits[idx + 1]
 	if not vm then
-		vm = Anm.NewVM("face_chara_a", idx == 0 and 0 or 2)
+		vm = Anm.NewVM(faceKeys[1], idx == 0 and 0 or 2)
 		d.portraits[idx + 1] = vm
 	end
 	if fileKey then Anm.SetStaticSprite(vm, fileKey, localId) end
@@ -658,6 +780,7 @@ local function startDialogueState(v, scriptId)
 		active = true, script = scriptId, sim = sim, timer = 0, pause = 0,
 		ignoreWait = 0, skippable = true, cursor = 1,
 		faceAKey = v.faceAKey or "face_stage_a",
+		faceKeys = v.faceCharKeys or characterFaceKeys(),
 		lines = {}, portraits = {}, instrs = nil, fallback = true,
 	}
 	local dlg = stageData and stageData.dialogue
@@ -908,6 +1031,48 @@ function Play.RefreshLayoutScale()
 	return s
 end
 
+local function buildOverlayWidgets(ov)
+	local overlay = ov
+	local sid = stageInfo()
+	overlayTitle = label(overlay, "GameFontNormalLarge", "CENTER", 0, 118, "", COLORS.gold)
+	overlayDesc = label(overlay, "GameFontNormal", "CENTER", 0, 34, "", COLORS.text, 520)
+	overlayDesc:SetJustifyH("CENTER")
+	cardResume = makeButton(overlay, "Start Stage " .. sid, 230, 32, "primary", function()
+		if phase == "menu" or phase == "paused" then
+			Play.Resume()
+		else
+			Play.Restart()
+		end
+	end)
+	cardResume:SetPoint("CENTER", overlay, "CENTER", 0, -24)
+	cardRestart = makeButton(overlay, "Restart Stage " .. sid, 230, 30, "secondary", function()
+		Play.Restart()
+	end)
+	cardRestart:SetPoint("CENTER", overlay, "CENTER", 0, -64)
+	cardClose = makeButton(overlay, "Close", 230, 28, "secondary", function()
+		Play.Close()
+	end)
+	cardClose:SetPoint("CENTER", overlay, "CENTER", 0, -102)
+	-- Stage selector row (mouse): cycle through the imported stages.
+	stageSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -143, "", COLORS.dim)
+	stagePrevBtn = makeButton(overlay, "< Prev", 74, 26, "secondary", function() cycleStage(-1) end)
+	stagePrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -143)
+	stageNextBtn = makeButton(overlay, "Next >", 74, 26, "secondary", function() cycleStage(1) end)
+	stageNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -143)
+	-- Character/shot selector (ReimuA/ReimuB/MarisaA/MarisaB) and difficulty selector.
+	shotSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -179, "", COLORS.text)
+	shotPrevBtn = makeButton(overlay, "< Shot", 74, 24, "secondary", function() cycleShot(-1) end)
+	shotPrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -179)
+	shotNextBtn = makeButton(overlay, "Shot >", 74, 24, "secondary", function() cycleShot(1) end)
+	shotNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -179)
+	diffSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -211, "", COLORS.text)
+	diffPrevBtn = makeButton(overlay, "< Diff", 74, 24, "secondary", function() cycleDifficulty(-1) end)
+	diffPrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -211)
+	diffNextBtn = makeButton(overlay, "Diff >", 74, 24, "secondary", function() cycleDifficulty(1) end)
+	diffNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -211)
+	overlay:Hide()
+end
+
 local function buildUI()
 	if frame then return true end
 	data = ensureData()
@@ -1004,7 +1169,7 @@ local function buildUI()
 
 	-- HUD text on the right-hand panel.
 	hud.title = label(uiLayer, "GameFontNormalLarge", "TOPLEFT", HUD_X, -24, "STAGE " .. sid, COLORS.gold)
-	hud.sub = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -50, difficultyName(sid) .. "  -  ReimuA", COLORS.dim)
+	hud.sub = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -50, difficultyName(sid) .. "  -  " .. shotName(), COLORS.dim)
 	hud.scoreCaption = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -86, "SCORE", COLORS.dim)
 	hud.score = label(uiLayer, "GameFontHighlightLarge", "TOPLEFT", HUD_X, -102, "0", COLORS.text)
 	hud.lives = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -142, "Lives 3   Bombs 3", COLORS.text)
@@ -1061,32 +1226,7 @@ local function buildUI()
 	local obg = overlay:CreateTexture(nil, "BACKGROUND")
 	obg:SetAllPoints(overlay)
 	obg:SetColorTexture(0.015, 0.018, 0.030, 0.86)
-	overlayTitle = label(overlay, "GameFontNormalLarge", "CENTER", 0, 118, "", COLORS.gold)
-	overlayDesc = label(overlay, "GameFontNormal", "CENTER", 0, 34, "", COLORS.text, 520)
-	overlayDesc:SetJustifyH("CENTER")
-	cardResume = makeButton(overlay, "Start Stage " .. sid, 230, 32, "primary", function()
-		if phase == "menu" or phase == "paused" then
-			Play.Resume()
-		else
-			Play.Restart()
-		end
-	end)
-	cardResume:SetPoint("CENTER", overlay, "CENTER", 0, -24)
-	cardRestart = makeButton(overlay, "Restart Stage " .. sid, 230, 30, "secondary", function()
-		Play.Restart()
-	end)
-	cardRestart:SetPoint("CENTER", overlay, "CENTER", 0, -64)
-	cardClose = makeButton(overlay, "Close", 230, 28, "secondary", function()
-		Play.Close()
-	end)
-	cardClose:SetPoint("CENTER", overlay, "CENTER", 0, -102)
-	-- Stage selector row (mouse): cycle through the imported stages.
-	stageSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -143, "", COLORS.dim)
-	stagePrevBtn = makeButton(overlay, "< Prev", 74, 26, "secondary", function() cycleStage(-1) end)
-	stagePrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -143)
-	stageNextBtn = makeButton(overlay, "Next >", 74, 26, "secondary", function() cycleStage(1) end)
-	stageNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -143)
-	overlay:Hide()
+	buildOverlayWidgets(overlay)
 
 	-- Footer.
 	statusText = label(frame, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
@@ -1135,8 +1275,9 @@ local function refreshStageLabels()
 	local sid, shortName = stageInfo()
 	if headerTitle then setText(headerTitle, "STAGE " .. sid .. "  -  " .. string.upper(shortName)) end
 	if hud.title then setText(hud.title, "STAGE " .. sid) end
-	if hud.sub then setText(hud.sub, difficultyName(sid) .. "  -  ReimuA") end
+	if hud.sub then setText(hud.sub, difficultyName(sid) .. "  -  " .. shotName()) end
 	refreshStageChoice()
+	refreshSetupChoice()
 end
 
 ------------------------------------------------------------------------ capture / phases
@@ -1251,7 +1392,7 @@ function Play.Pause(reason)
 	accumulator = 0
 	local sid = stageInfo()
 	showCard("PAUSED",
-		"Stage " .. sid .. "  -  " .. difficultyName(sid) .. "  -  ReimuA\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
+		"Stage " .. sid .. "  -  " .. difficultyName(sid) .. "  -  " .. shotName() .. "\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
 		"Resume", true, true)
 	refreshFooter()
 end
@@ -1263,7 +1404,7 @@ local function onGameOver()
 	hideDialogue()
 	local sid = stageInfo()
 	showCard("GAME OVER",
-		string.format("Stage %d  -  %s  -  ReimuA\n\n%s\n\nThe boss wins this time. Try again?", sid, difficultyName(sid), summaryText()),
+		string.format("Stage %d  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?", sid, difficultyName(sid), shotName(), summaryText()),
 		"Try Again", false, true)
 	refreshFooter()
 end
@@ -1275,8 +1416,8 @@ local function onStageClear()
 	hideDialogue()
 	local sid, shortName = stageInfo()
 	showCard("STAGE " .. sid .. " CLEAR",
-		string.format("%s cleared on %s!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
-			shortName, difficultyName(sid), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0),
+		string.format("%s cleared on %s (%s)!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
+			shortName, difficultyName(sid), shotName(), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0),
 		"Play Again", false, true)
 	refreshFooter()
 end
@@ -1289,13 +1430,14 @@ local function newSimulation()
 	-- starts at 64 power, stage 3+ at 128 (stage 1 at 0).
 	local startPower = (sid == 2) and 64 or ((sid >= 3) and 128 or 0)
 	sim = Sim.New(stageData.ecl, {
-		difficulty = 1, seed = (now % 65536), autoAdvanceDialogue = false,
+		difficulty = selectedDifficultyFor(sid), seed = (now % 65536), autoAdvanceDialogue = false,
 		stageId = sid, dialogue = stageData.dialogue,
 		playerX = Combat.PLAYER_START_X, playerY = Combat.PLAYER_START_Y,
 		anmFiles = stageData.anmFiles,
 		playerPower = startPower,
+		character = activeCharacter, shotType = activeShotType,
 	})
-	combat = Combat.Attach(sim, { lives = 3, bombs = 3 })
+	combat = Combat.Attach(sim, { lives = 3, bombs = 3, character = activeCharacter, shotType = activeShotType })
 	sim.input = {}
 	visual = nil
 	lastRenderStats = {}
@@ -1354,7 +1496,7 @@ function Play.Open()
 		hideDialogue()
 		local sid, shortName = stageInfo()
 		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
-			difficultyName(sid) .. " difficulty  -  ReimuA\n\nPlaying Stage " .. sid .. " on the verified headless core.\n\nArrows/WASD move  -  Z shoot  -  X bomb  -  Shift focus  -  Esc pause\n\nPick another imported stage with the < Prev / Next > buttons below (or /fpttouhou stage N).",
+			menuDescription(sid, shortName),
 			"Start Stage " .. sid, false, true)
 		frame:Show()
 		refreshFooter()
@@ -1392,6 +1534,56 @@ end
 
 function Play.GetStage()
 	return activeStageId
+end
+
+function Play.GetCharacter() return activeCharacter end
+function Play.GetShotType() return activeShotType end
+function Play.GetDifficulty() return activeDifficulty end
+function Play.GetShotName() return shotName() end
+function Play.GetDifficultyName() return difficultyName() end
+
+function Play.SetCharacter(character)
+	character = tonumber(character)
+	if character ~= 0 and character ~= 1 then return false end
+	activeCharacter = character
+	persistSelection("character", activeCharacter)
+	refreshSetupLabels()
+	return true
+end
+
+function Play.SetShotType(shotType)
+	shotType = tonumber(shotType)
+	if shotType ~= 0 and shotType ~= 1 then return false end
+	activeShotType = shotType
+	persistSelection("shot", activeShotType)
+	refreshSetupLabels()
+	return true
+end
+
+function Play.SetShotName(name)
+	name = tostring(name or ""):lower()
+	local map = { reimua = { 0, 0 }, reimub = { 0, 1 }, marisaa = { 1, 0 }, marisab = { 1, 1 } }
+	local m = map[name]
+	if not m then return false end
+	activeCharacter, activeShotType = m[1], m[2]
+	persistSelection("character", activeCharacter)
+	persistSelection("shot", activeShotType)
+	refreshSetupLabels()
+	return true
+end
+
+function Play.SetDifficulty(value)
+	if type(value) == "string" then
+		local map = { easy = 0, normal = 1, hard = 2, lunatic = 3 }
+		value = map[tostring(value):lower()]
+	else
+		value = tonumber(value)
+	end
+	if value == nil or value < 0 or value > 3 then return false end
+	activeDifficulty = floor(value)
+	persistSelection("difficulty", activeDifficulty)
+	refreshSetupLabels()
+	return true
 end
 
 function Play.ListStages()
@@ -1576,8 +1768,12 @@ local function ensureVisual()
 		orbits = {},
 		orbitCursor = 1,
 		templates = buildBulletTemplates(),
-		playerVM = Anm.NewVM("player", 0),
-		orbs = { Anm.NewVM("player", 128), Anm.NewVM("player", 129) },
+		playerKey = playerAnmKey(),
+		faceCharKeys = characterFaceKeys(),
+		playerVM = Anm.NewVM(playerAnmKey(), 0),
+		orbs = { Anm.NewVM(playerAnmKey(), 128), Anm.NewVM(playerAnmKey(), 129) },
+		playerBulletVMs = {},
+		bombOther = nil,
 		playerDir = 0,
 		prevPlayerX = sim.player.x,
 		spellCount = 0,
@@ -1910,7 +2106,7 @@ local function stepVisualTick(v, t)
 		elseif v.playerDir > 0 then script = 4
 		elseif v.playerDir < 0 then script = 2
 		else script = 0 end
-		Anm.SetScript(v.playerVM, "player", script)
+		Anm.SetScript(v.playerVM, v.playerKey or "player", script)
 		v.playerDir = dir
 	end
 	v.prevPlayerX = pl.x
@@ -1923,10 +2119,10 @@ local function stepVisualTick(v, t)
 	for i = 0, Combat.REIMU_A_PROJECTILES - 1 do
 		local p = combat.bomb and combat.bomb.projectiles[i]
 		local entry = v.bombVMs[i]
-		if p and p.state ~= 0 then
+		if p and p.state ~= 0 and combat.shotKey == 0 then
 			if not entry then
 				entry = { state = 0, vms = {} }
-				for b = 0, 3 do entry.vms[b + 1] = Anm.NewVM("player", 133 + b) end
+				for b = 0, 3 do entry.vms[b + 1] = Anm.NewVM(v.playerKey or "player", 133 + b) end
 				v.bombVMs[i] = entry
 			end
 			if p.state == 2 and entry.state ~= 2 then
@@ -1937,6 +2133,55 @@ local function stepVisualTick(v, t)
 		else
 			v.bombVMs[i] = nil
 		end
+	end
+
+	-- ReimuB (scripts 137..140), MarisaA (star scripts 5..7) and MarisaB
+	-- (Master Spark scripts 8..11) bomb sprites.
+	if combat.bomb and combat.bomb.active and combat.shotKey ~= 0 then
+		local key = combat.shotKey
+		local ob = v.bombOther
+		if not ob or ob.key ~= key then
+			ob = { key = key, vms = {} }
+			if key == 1 then
+				for b = 0, 3 do ob.vms[b + 1] = Anm.NewVM(v.playerKey or "player", 137 + b) end
+			elseif key == 2 then
+				for b = 0, 7 do ob.vms[b + 1] = Anm.NewVM(v.playerKey or "player", 5 + (b % 3)) end
+			elseif key == 3 then
+				for b = 0, 3 do ob.vms[b + 1] = Anm.NewVM(v.playerKey or "player", 8 + b) end
+			end
+			v.bombOther = ob
+		end
+		for i = 1, #ob.vms do Anm.Step(ob.vms[i]) end
+	else
+		v.bombOther = nil
+	end
+
+	-- Player shot ANM VMs (scripts 64..71 per character sheet; MarisaB orb
+	-- lasers run the fading beam scripts and respond to the source
+	-- pendingInterrupt at laserTimer 70/1).
+	local seenBullets = {}
+	for i = 1, #combat.playerBullets do
+		local b = combat.playerBullets[i]
+		if b.active then
+			local entry = v.playerBulletVMs[b]
+			if not entry then
+				entry = { vm = Anm.NewVM(v.playerKey or "player", b.spriteScript or 64), interrupt = 0 }
+				v.playerBulletVMs[b] = entry
+			end
+			seenBullets[b] = true
+			local vm = entry.vm
+			if b.bulletType == Combat.PLAYER_BULLET_LASER then
+				vm.scaleY = b.scaleY or vm.scaleY
+				if (b.spriteInterrupt or 0) ~= entry.interrupt then
+					if (b.spriteInterrupt or 0) > 0 then Anm.Interrupt(vm, 1) end
+					entry.interrupt = b.spriteInterrupt or 0
+				end
+			end
+			Anm.Step(vm)
+		end
+	end
+	for b, entry in pairs(v.playerBulletVMs) do
+		if not seenBullets[b] then v.playerBulletVMs[b] = nil end
 	end
 
 	spawnOrbitVisuals(v, t)
@@ -2002,7 +2247,7 @@ local function stepVisualTick(v, t)
 			local cue = combat.collisionCues[v.collisionCursor]
 			v.collisionCursor = v.collisionCursor + 1
 			v.collisions[#v.collisions + 1] = {
-				vm = Anm.NewVM("player", cue.script),
+				vm = Anm.NewVM(v.playerKey or "player", cue.script),
 				x = cue.x, y = cue.y, vx = cue.vx or 0, vy = cue.vy or 0,
 			}
 		end
@@ -2205,17 +2450,16 @@ function Play.Render()
 		end
 	end
 
-	-- Player shots (player00 script 64 talisman / script 65 orb amulet).
+	-- Player shots: per-bullet ANM VMs on the active character's sheet
+	-- (ReimuA/B: player00 scripts 64..66; MarisaA: player01 64..68;
+	-- MarisaB: player01 64 main shot + 69..71 orb lasers).
 	for i = 1, #combat.playerBullets do
 		local b = combat.playerBullets[i]
-		if b.active then
-			local main = (b.spawnIdx == 0)
-			local spriteId = main and 64 or 65
-			local age = (b.lifetime or b.age or 0) + 1
-			local rot = (main and 0.1 or -0.15) * age
-			drawSprite("entity", "player", spriteId, b.x, b.y, {
-				scale = 1.5, a = main and (128 / 255) or (96 / 255), rot = rot,
-			})
+		if b.active and b.state ~= "collided" then
+			local entry = v.playerBulletVMs[b]
+			if entry and entry.vm then
+				drawVM("entity", entry.vm, b.x, b.y, nil)
+			end
 			stats.playerBullets = stats.playerBullets + 1
 		end
 	end
@@ -2319,7 +2563,7 @@ function Play.Render()
 		end
 	end
 
-	-- ReimuA bomb viewport darkening + projectile sprites.
+	-- Bomb viewport darkening (all four bombs) + shot-type sprites.
 	if combat.bomb and combat.bomb.active then
 		local t = combat.bomb.timer or 0
 		local dur = combat.bomb.duration or 300
@@ -2338,14 +2582,57 @@ function Play.Render()
 		else
 			bombDark:Hide()
 		end
-		for i = 0, Combat.REIMU_A_PROJECTILES - 1 do
-			local p = combat.bomb.projectiles[i]
-			local entry = v.bombVMs[i]
-			if p and p.state ~= 0 and entry then
-				for b = 1, 4 do
-					local vm = entry.vms[b]
+		local key = combat.shotKey or 0
+		if key == 0 then
+			for i = 0, Combat.REIMU_A_PROJECTILES - 1 do
+				local p = combat.bomb.projectiles[i]
+				local entry = v.bombVMs[i]
+				if p and p.state ~= 0 and entry then
+					for b = 1, 4 do
+						local vm = entry.vms[b]
+						if vm and not vm.finished then
+							drawVM("fx", vm, p.x + vm.posOffsetX, p.y + vm.posOffsetY)
+						end
+					end
+				end
+			end
+		elseif v.bombOther and v.bombOther.key == key then
+			local vms = v.bombOther.vms
+			local positions = combat.bomb.positions or {}
+			if key == 1 then
+				-- Four sweeping beams; combat already includes the ANM posOffset.
+				for i = 1, 4 do
+					local vm, p = vms[i], positions[i - 1]
+					if vm and p and not vm.finished then
+						drawVM("fx", vm, p.x, p.y, nil)
+						stats.bombSprites = (stats.bombSprites or 0) + 1
+					end
+				end
+			elseif key == 2 then
+				-- Eight star sprites with the two trailing ghosts.
+				for i = 1, 8 do
+					local vm, p = vms[i], positions[i - 1]
+					local vel = combat.bomb.velocities and combat.bomb.velocities[i - 1]
+					if vm and p and not vm.finished then
+						drawVM("fx", vm, p.x, p.y, { scaleX = 3.2, scaleY = 3.2 })
+						if vel then
+							drawVM("fx", vm, p.x - vel.x * 6 - 32, p.y - vel.y * 6 - 32, { scaleX = 2.2, scaleY = 2.2 })
+							drawVM("fx", vm, p.x - vel.x * 10, p.y - vel.y * 10, { scaleX = 1.0, scaleY = 1.0 })
+						end
+						stats.bombSprites = (stats.bombSprites or 0) + 1
+					end
+				end
+			elseif key == 3 then
+				-- Master Spark orbs orbit the live player position.
+				for i = 1, 4 do
+					local vm = vms[i]
 					if vm and not vm.finished then
-						drawVM("fx", vm, p.x + vm.posOffsetX, p.y + vm.posOffsetY)
+						local spriteAngle = (((PI / 5) * (i - 1)) / 3.0 - PI) + ((2 * PI) / 5)
+						local h = (vm.sprite and vm.sprite.h or 94) * (vm.scaleY or 1)
+						local px = pl.x + cos(spriteAngle) * h / 2
+						local py = pl.y + sin(spriteAngle) * h / 2
+						drawVM("fx", vm, px, py, nil)
+						stats.bombSprites = (stats.bombSprites or 0) + 1
 					end
 				end
 			end
@@ -2473,10 +2760,14 @@ function Play._GetButtons()
 	return {
 		resume = cardResume, restart = cardRestart, close = cardClose,
 		stagePrev = stagePrevBtn, stageNext = stageNextBtn,
+		shotPrev = shotPrevBtn, shotNext = shotNextBtn,
+		diffPrev = diffPrevBtn, diffNext = diffNextBtn,
 		pause = pauseBtn, restartFooter = restartBtn, closeFooter = closeBtn,
 	}
 end
 function Play._GetStageLabel() return stageSelectLabel and stageSelectLabel:GetText() or "" end
+function Play._GetShotLabel() return shotSelectLabel and shotSelectLabel:GetText() or "" end
+function Play._GetDifficultyLabel() return diffSelectLabel and diffSelectLabel:GetText() or "" end
 function Play._GetTextBackdrops() return { dialogueBox = dialogueBox, spellNameBar = spellNameBar } end
 function Play._IsCapturing() return capturing end
 function Play._GetHeld() return held end
