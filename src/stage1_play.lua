@@ -324,6 +324,95 @@ local function setText(fs, text)
 	end
 end
 
+-- Score records (0.28.0): high scores per shot x difficulty and the stage
+-- practice best table (pscr), persisted by T.Scores in SavedVariables.
+function SU.diffKeyFor(sid)
+	sid = tonumber(sid) or (stageData and stageData.id) or activeStageId or 1
+	return DIFFICULTY_NAMES[selectedDifficultyFor(sid)] or "Normal"
+end
+
+function SU.highScoreForSelection(sid, shot, diff)
+	local Scores = T.Scores
+	if not Scores then return 0 end
+	sid = tonumber(sid) or (stageData and stageData.id) or activeStageId or 1
+	shot = shot or shotName()
+	diff = diff or SU.diffKeyFor(sid)
+	local practice = SU.practiceMenuActive and SU.practiceMenuActive() or false
+	return Scores.HighScoreForRun(shot, diff, sid, practice) or 0
+end
+
+function SU.updateHudHigh()
+	if not hud or not hud.high then return end
+	local value
+	if sim then
+		value = sim.highScore or 0
+	else
+		value = SU.highScoreForSelection()
+	end
+	setText(hud.high, "High " .. formatScore(value))
+end
+
+function SU.scoreSummaryLines(sid, shot, diff)
+	local Scores = T.Scores
+	if not Scores then return "" end
+	sid = tonumber(sid) or (stageData and stageData.id) or activeStageId or 1
+	shot = shot or shotName()
+	diff = diff or SU.diffKeyFor(sid)
+	local high = Scores.GetHighScore(shot, diff)
+	local text = "\nHigh score (" .. diff .. " - " .. shot .. "): " .. formatScore(high)
+	if sid >= 1 and sid <= 6 and diff ~= "Extra" then
+		local best = Scores.GetPscr(shot, sid, diff)
+		text = text .. "\nPractice best Stage " .. sid .. " (" .. diff .. " - " .. shot .. "): " ..
+			(best > 0 and formatScore(best) or "none")
+	end
+	return text
+end
+
+function SU.recordRun()
+	if not sim or not T.Scores then return nil end
+	if saveState.recorded then return saveState.lastScoreResult end
+	saveState.recorded = true
+	local sid = (stageData and stageData.id) or activeStageId or 1
+	local practice = saveState.practice == true
+	local result = T.Scores.RecordRun({
+		shot = shotName(activeCharacter, activeShotType),
+		difficulty = SU.diffKeyFor(sid),
+		stage = sid,
+		score = sim.score or 0,
+		practice = practice,
+		name = T.Scores.GetPlayerName(),
+	})
+	if result and not practice and result.highScore and (sim.highScore or 0) < result.highScore then
+		sim.highScore = result.highScore
+	end
+	saveState.lastScoreResult = result
+	return result
+end
+
+function SU.scoreResultLines(result)
+	if not result or not T.Scores then return "" end
+	local shot = result.shot or shotName(activeCharacter, activeShotType)
+	local diff = result.difficulty or SU.diffKeyFor(activeStageId)
+	local text = ""
+	if result.practice then
+		if result.stage >= 1 and result.stage <= 6 and diff ~= "Extra" then
+			text = text .. "\n\nPractice best Stage " .. tostring(result.stage) .. " (" .. diff .. " - " .. shot .. "): " ..
+				formatScore(result.pscrScore or 0)
+			if result.pscrUpdated then text = text .. "  (new practice best!)" end
+		end
+	else
+		text = text .. "\n\nHigh score (" .. diff .. " - " .. shot .. "): " .. formatScore(result.highScore or 0)
+		if result.highRank and result.highEntry then
+			text = text .. "\nNew high score!  Rank #" .. tostring(result.highRank) .. " - " ..
+				formatScore(result.highEntry.score) .. " (" .. tostring(result.highEntry.name) .. ")"
+		end
+		if result.pscrScore ~= nil and result.pscrScore > 0 and result.stage >= 1 and result.stage <= 6 and diff ~= "Extra" then
+			text = text .. "\nStage best Stage " .. tostring(result.stage) .. " (" .. diff .. " - " .. shot .. "): " .. formatScore(result.pscrScore)
+		end
+	end
+	return text
+end
+
 local function stageChoiceText()
 	local sid, shortName = stageInfo()
 	local list = SU.selectableStages()
@@ -370,6 +459,7 @@ local function menuDescription(sid, shortName)
 	else
 		text = text .. "\nExtra: unlocked (Stage 7 available; always Extra difficulty)."
 	end
+	text = text .. SU.scoreSummaryLines(sid)
 	local save = SU.currentSave()
 	if save then
 		text = text .. "\n\n" .. SU.saveSummary(save) ..
@@ -436,6 +526,7 @@ local function refreshSetupLabels()
 		end
 		if updated ~= old then overlayDesc:SetText(updated) end
 	end
+	SU.updateHudHigh()
 end
 
 local function cycleShot(dir)
@@ -1441,6 +1532,7 @@ local function buildUI()
 	hud.sub = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -50, difficultyName(sid) .. "  -  " .. shotName(), COLORS.dim)
 	hud.scoreCaption = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -86, "SCORE", COLORS.dim)
 	hud.score = label(uiLayer, "GameFontHighlightLarge", "TOPLEFT", HUD_X, -102, "0", COLORS.text)
+	hud.high = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -124, "High 1,000,000", COLORS.dim)
 	hud.lives = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -142, "Lives 3   Bombs 3", COLORS.text)
 	hud.power = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -164, "Power 0 / 128", COLORS.text)
 	hud.graze = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -186, "Graze 0   Items 0", COLORS.text)
@@ -1554,6 +1646,7 @@ local function refreshStageLabels()
 	if hud.sub then setText(hud.sub, SU.hudTag(sid)) end
 	refreshStageChoice()
 	refreshSetupChoice()
+	SU.updateHudHigh()
 end
 
 ------------------------------------------------------------------------ capture / phases
@@ -1639,6 +1732,7 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, sh
 	end
 	cardClose:Show()
 	refreshStageChoice()
+	SU.updateHudHigh()
 	overlay:Show()
 end
 
@@ -1711,10 +1805,12 @@ local function onGameOver()
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
+	local scoreResult = SU.recordRun()
 	local sid = stageInfo()
-	showCard("GAME OVER",
-		string.format("Stage %d%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?", sid, practice and " (Practice)" or "", difficultyName(sid), shotName(), summaryText()),
-		"Try Again", false, true)
+	local desc = string.format("Stage %d%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
+		sid, practice and " (Practice)" or "", difficultyName(sid), shotName(), summaryText())
+	desc = desc .. SU.scoreResultLines(scoreResult)
+	showCard("GAME OVER", desc, "Try Again", false, true)
 	refreshFooter()
 end
 
@@ -1725,6 +1821,7 @@ local function onStageClear()
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
+	if sim and sim.stageResultsFinished == 1 then sim:applyStageResultsBonus() end
 	local sid, shortName = stageInfo()
 	local justUnlocked = false
 	if not practice and sid == 6 and not SU.extraUnlocked() then
@@ -1734,6 +1831,7 @@ local function onStageClear()
 			justUnlocked = true
 		end
 	end
+	local scoreResult = SU.recordRun()
 	local desc = string.format("%s cleared on %s (%s)!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
 		shortName, difficultyName(sid), shotName(), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0)
 	if practice then
@@ -1741,6 +1839,7 @@ local function onStageClear()
 	elseif justUnlocked then
 		desc = desc .. "\n\nExtra stage unlocked! Stage 7 (Extra) is now available."
 	end
+	desc = desc .. SU.scoreResultLines(scoreResult)
 	showCard(practice and ("STAGE " .. sid .. " PRACTICE CLEAR") or ("STAGE " .. sid .. " CLEAR"),
 		desc, "Play Again", false, true)
 	refreshFooter()
@@ -1805,6 +1904,9 @@ local function newSimulation(opts)
 		playerPower = power,
 		character = activeCharacter, shotType = activeShotType,
 	})
+	if T.Scores then
+		sim.highScore = T.Scores.HighScoreForRun(shotName(activeCharacter, activeShotType), SU.diffKeyFor(sid), sid, isPractice) or 0
+	end
 	combat = Combat.Attach(sim, {
 		lives = lives, bombs = bombs, character = activeCharacter, shotType = activeShotType,
 		score = restored and floor(restored.score or 0) or 0, power = power,
@@ -1827,6 +1929,8 @@ local function newSimulation(opts)
 	end
 	sim.input = {}
 	saveState.seed = seed
+	saveState.recorded = false
+	saveState.lastScoreResult = nil
 	visual = nil
 	lastRenderStats = {}
 	accumulator, clearTicks = 0, 0
@@ -2836,6 +2940,7 @@ function Play.Render()
 		drawCounts = {}
 		finishDraws()
 		setText(hud.score, "0")
+		setText(hud.high, "High " .. formatScore(SU.highScoreForSelection()))
 		setText(hud.lives, "Lives 3   Bombs 3")
 		setText(hud.power, "Power 0 / 128")
 		setText(hud.graze, "Graze 0   Items 0")
@@ -3266,6 +3371,7 @@ function Play.Render()
 
 	-- HUD values (only update changed strings).
 	setText(hud.score, formatScore(sim.score))
+	setText(hud.high, "High " .. formatScore(sim.highScore or 0))
 	setText(hud.lives, string.format("Lives %d   Bombs %d", pl.lives, pl.bombs))
 	setText(hud.power, string.format("Power %d / 128", sim.power or 0))
 	setText(hud.graze, string.format("Graze %d   Items %d", sim.graze or 0, sim.itemsCollected or 0))
@@ -3354,6 +3460,9 @@ function Play._GetSettingsButtons()
 end
 function Play._GetSave()
 	return SU.currentSave()
+end
+function Play._GetLastScoreResult()
+	return saveState.lastScoreResult
 end
 function Play._GetStageLabel() return stageSelectLabel and stageSelectLabel:GetText() or "" end
 function Play._GetShotLabel() return shotSelectLabel and shotSelectLabel:GetText() or "" end

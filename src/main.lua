@@ -111,6 +111,7 @@ local function ensureDB()
 	FlightpathTouhouDB = db
 	T.DB = db
 	if T.Settings and T.Settings.Ensure then T.Settings.Ensure() end
+	if T.Scores and T.Scores.Ensure then T.Scores.Ensure() end
 	return db
 end
 
@@ -458,6 +459,7 @@ UI._GetButtons = function() return buttons end
 
 local function stage1Command(message)
 	local cmd, arg = tostring(message or ""):match("^%s*(%S*)%s*(.-)%s*$")
+	local rawArg = arg or ""
 	cmd = (cmd or ""):lower()
 	arg = (arg or ""):lower()
 	if cmd == "" or cmd == "toggle" then
@@ -603,6 +605,63 @@ local function stage1Command(message)
 		else
 			T.Print("Unknown difficulty '" .. name .. "'. Use easy, normal, hard or lunatic.")
 		end
+	elseif cmd == "scores" or cmd == "score" then
+		if not T.Scores then T.Print("Scores module is not loaded.") return end
+		local a1, a2 = rawArg:match("^%s*(%S*)%s*(%S*)")
+		a1 = (a1 or ""):lower()
+		a2 = (a2 or ""):lower()
+		if a1 == "clear" or a1 == "reset" then
+			T.Scores.Clear()
+			if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
+			T.Print("High scores and practice bests cleared.")
+		else
+			local shot
+			if a1 ~= "" then
+				shot = T.Scores.NormalizeShot(a1)
+				if not shot then
+					T.Print("Unknown shot '" .. a1 .. "'. Use reimua, reimub, marisaa or marisab.")
+					return
+				end
+			else
+				shot = (T.Play and T.Play.GetShotName and T.Play.GetShotName()) or "ReimuA"
+			end
+			local diff
+			if a2 ~= "" then
+				diff = T.Scores.NormalizeDifficulty(a2)
+				if not diff then
+					T.Print("Unknown difficulty '" .. a2 .. "'. Use easy, normal, hard, lunatic or extra.")
+					return
+				end
+			else
+				diff = (T.Play and T.Play.GetDifficultyName and T.Play.GetDifficultyName()) or "Normal"
+			end
+			T.Print("High scores - " .. diff .. " - " .. shot)
+			local list = T.Scores.GetHighScores(shot, diff)
+			for i = 1, #list do
+				local e = list[i]
+				T.Print(string.format("%2d. %s  Stage %s  %s", i, T.Scores.FormatScore(e.score),
+					tostring(e.stage), tostring(e.name)))
+			end
+			local stage = (T.Play and T.Play.GetStage and T.Play.GetStage()) or 1
+			if stage >= 1 and stage <= 6 and diff ~= "Extra" then
+				local best = T.Scores.GetPscr(shot, stage, diff)
+				T.Print(string.format("Practice best Stage %d (%s - %s): %s", stage, diff, shot, T.Scores.FormatScore(best)))
+			end
+		end
+	elseif cmd == "name" then
+		if not T.Scores then T.Print("Scores module is not loaded.") return end
+		local rawName = rawArg:match("^%s*(.-)%s*$")
+		if rawName == "" then
+			T.Print("Player name: " .. T.Scores.GetPlayerName() .. " (use /fpttouhou name <name>, max 8 chars)")
+		else
+			local stored = T.Scores.SetPlayerName(rawName)
+			if stored then
+				if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
+				T.Print("Player name: " .. stored)
+			else
+				T.Print("Invalid player name; use 1-8 visible characters.")
+			end
+		end
 	elseif cmd == "autoopen" or cmd == "autoclose" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
 		local key = cmd == "autoopen" and "autoOpen" or "autoClose"
@@ -712,6 +771,8 @@ local function stage1Command(message)
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the saved stage-start run")
 		T.Print("/fpttouhou resume - resume the saved stage-start run")
+		T.Print("/fpttouhou scores [shot] [difficulty|clear] - show high scores + practice bests, or clear them")
+		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")
