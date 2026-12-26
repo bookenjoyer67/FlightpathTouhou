@@ -76,7 +76,7 @@ SU.perf = {
 	blendUpdates = 0, rotationUpdates = 0, showUpdates = 0, hideUpdates = 0,
 	textUpdates = 0, poolCreated = 0, drawCalls = 0, frames = 0,
 	bgCellsTotal = 0, bgDrawnTotal = 0, bgCoarsenedTotal = 0, bgDroppedTotal = 0,
-	bgFogAddTotal = 0,
+	bgRefinedTotal = 0, bgFogAddTotal = 0,
 	hudFormats = 0, footerFormats = 0, footerSkips = 0,
 }
 -- Solid-colour additive fog overlay pool (0.37.0): one tiny white
@@ -4804,8 +4804,10 @@ function Play.Render()
 	local bgInfo = Bg.lastStats
 	stats.bgCoarsened = bgInfo and bgInfo.coarsened or 0
 	stats.bgDropped = bgInfo and bgInfo.dropped or 0
+	stats.bgRefined = bgInfo and bgInfo.refined or 0
 	stats.bgBudget = Bg.CELL_BUDGET
 	stats.bgTolerance = Bg.CELL_TOLERANCE
+	stats.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
 	table.sort(quads, function(a, b)
 		if a.z == b.z then return (a.zLevel or 0) < (b.zLevel or 0) end
 		return a.z < b.z
@@ -5374,6 +5376,7 @@ function Play.Render()
 	P.bgFogAddTotal = P.bgFogAddTotal + stats.bgFogAdd
 	P.bgCoarsenedTotal = P.bgCoarsenedTotal + stats.bgCoarsened
 	P.bgDroppedTotal = P.bgDroppedTotal + stats.bgDropped
+	P.bgRefinedTotal = (P.bgRefinedTotal or 0) + (stats.bgRefined or 0)
 	lastRenderStats = stats
 end
 
@@ -5704,12 +5707,13 @@ function Play.GetPerfSummary()
 	local f = p.frames > 0 and p.frames or 1
 	return string.format(
 		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
-		"bgCoarsened=%d bgDropped=%d " ..
+		"bgCoarsened=%d bgDropped=%d bgRefined=%d " ..
 		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
 		"blend=%.1f/f rotate=%.1f/f show=%.1f/f hide=%.1f/f text=%.2f/f poolCreated=%d " ..
 		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d",
 		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f,
 		(p.bgFogAddTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
+		(p.bgRefinedTotal or 0),
 		p.drawCalls / f, p.pointUpdates / f, p.sizeUpdates / f, p.texcoordUpdates / f,
 		p.colorUpdates / f, p.blendUpdates / f, p.rotationUpdates / f, p.showUpdates / f,
 		p.hideUpdates / f, p.textUpdates / f, p.poolCreated, p.hudFormats / f,
