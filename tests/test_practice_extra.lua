@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Settings = T.Settings
-H.eq(T.VERSION, "0.31.0", "addon version")
+H.eq(T.VERSION, "0.32.0", "addon version")
 
 -- ------------------------------------------------------------ defaults
 H.eq(Settings.GetExtraUnlocked(), false, "Extra locked by default")
@@ -50,7 +50,7 @@ H.check(H.findMessage(env, "practice: off") ~= nil, "practice status off")
 
 -- Stage selector cycles Stages 1-6 while locked (wraps without Stage 7).
 H.check(Play.SetStage(6), "select stage 6 while locked")
-H.eq(Play._GetStageLabel(), "Stage 6 of 6  -  エリュシオンに血の雨", "Stage 6 of 6 while locked")
+H.eq(Play._GetStageLabel(), "Stage 6 of 6  -  Rain of Blood over Elysium", "Stage 6 of 6 while locked")
 H.contains(Play._GetOverlayDesc(), "Extra: locked", "Stage 6 menu notes locked Extra")
 buttons = Play._GetButtons()
 buttons.stageNext:Click()
@@ -164,7 +164,7 @@ H.eq(db.play.extraUnlocked, true, "extraUnlocked persisted true")
 H.eq(Play._GetOverlayTitle(), "STAGE 6 CLEAR", "normal clear card title")
 H.contains(Play._GetOverlayDesc(), "Extra stage unlocked!", "Stage 6 clear mentions Extra unlock")
 H.eq(db.play.save, nil, "normal Stage 6 clear clears the run save")
-H.eq(Play._GetStageLabel(), "Stage 6 of 7  -  エリュシオンに血の雨", "selector now lists 7 stages")
+H.eq(Play._GetStageLabel(), "Stage 6 of 7  -  Rain of Blood over Elysium", "selector now lists 7 stages")
 Play.Close()
 
 -- Stage 7 selectable after unlock; still forced Extra; practice unavailable.

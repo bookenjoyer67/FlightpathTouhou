@@ -319,7 +319,8 @@ function S1.GetStats()
 		sheetCount = sheetTextures and #sheetTextures or 0,
 		registeredSheetCount = registered,
 		stats = buildSummary(data),
-		stageName = s.std and s.std.stageName or "",
+		stageName = T.StageDisplayName and T.StageDisplayName(1, s.std and s.std.stageName or "")
+			or (s.std and s.std.stageName or ""),
 		ecl = s.ecl,
 	}
 end

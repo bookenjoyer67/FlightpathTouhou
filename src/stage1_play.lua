@@ -289,9 +289,10 @@ local function stageInfo()
 	local sd = stageData or (data and resolveStage(data, activeStageId))
 	local sid = sd and sd.id or activeStageId
 	local std = sd and sd.std or {}
-	local full = tostring(std.stageName or ("Stage " .. tostring(sid)))
-	local short = full:match("～%s*(.+)$") or full
-	return sid, short, full
+	local raw = tostring(std.stageName or ("Stage " .. tostring(sid)))
+	local display = T.StageDisplayName and T.StageDisplayName(sid, raw) or raw
+	local short = display:match("～%s*(.+)$") or display
+	return sid, short, display
 end
 
 difficultyName = function(sid)
@@ -462,26 +463,103 @@ local function cycleStage(dir)
 	Play.SetStage(list[nxt])
 end
 
+-- Deterministic approximate text metrics for fitting the card/selector labels
+-- to their available space without relying on WoW's async font measurement
+-- (and so mock tests can assert non-overlapping layout).
+function SU.measureText(text, template)
+	local size = 11
+	if template == "GameFontNormalLarge" then size = 15
+	elseif template == "GameFontNormalSmall" then size = 10 end
+	text = tostring(text or "")
+	local total = 0
+	for ch in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+		local b = string.byte(ch, 1) or 0
+		if b < 128 then
+			if ch == " " then total = total + size * 0.30
+			elseif ch == "i" or ch == "l" or ch == "I" or ch == "." or ch == ","
+				or ch == ":" or ch == "'" or ch == "!" or ch == ";" or ch == "|" then
+				total = total + size * 0.28
+			elseif ch == "m" or ch == "w" or ch == "M" or ch == "W" then
+				total = total + size * 0.86
+			elseif ch:match("%u") then
+				total = total + size * 0.68
+			else
+				total = total + size * 0.54
+			end
+		else
+			total = total + size * 1.0
+		end
+	end
+	return total
+end
+
+function SU.fitText(text, maxWidth, template)
+	text = tostring(text or "")
+	if SU.measureText(text, template) <= maxWidth then return text end
+	local ellipsis = "..."
+	local maxBody = maxWidth - SU.measureText(ellipsis, template)
+	if maxBody <= 0 then return ellipsis end
+	local out = ""
+	for ch in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+		if SU.measureText(out .. ch, template) > maxBody then break end
+		out = out .. ch
+	end
+	out = out:gsub("%s+$", "")
+	if out == "" then return ellipsis end
+	return out .. ellipsis
+end
+
+function SU.wrapLineCount(text, maxWidth, template)
+	text = tostring(text or "")
+	local total = 0
+	for rawLine in (text .. "\n"):gmatch("(.-)\n") do
+		if rawLine == "" then
+			total = total + 1
+		else
+			local lines = 1
+			local cur = ""
+			for word in rawLine:gmatch("%S+") do
+				local candidate = (cur == "") and word or (cur .. " " .. word)
+				if SU.measureText(candidate, template) <= maxWidth then
+					cur = candidate
+				else
+					if cur ~= "" then lines = lines + 1 end
+					local piece = ""
+					for ch in word:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+						if SU.measureText(piece .. ch, template) > maxWidth and piece ~= "" then
+							lines = lines + 1
+							piece = ch
+						else
+							piece = piece .. ch
+						end
+					end
+					cur = piece
+				end
+			end
+			total = total + lines
+		end
+	end
+	return total
+end
+
 local function menuDescription(sid, shortName)
 	local move, shoot, bomb, focus, pause = SU.keyHelpParts()
 	local text = difficultyName(sid) .. " difficulty  -  " .. shotName() ..
-		"\nPlaying Stage " .. sid ..
-		" on the verified headless core."
+		"  -  Stage " .. sid .. " (" .. tostring(shortName or "") .. ")"
 	if SU.practiceMenuActive() then
-		text = text .. "  [Practice mode: no run save; clears do not unlock Extra]"
+		text = text .. "\n[Practice mode: no run save; clears do not unlock Extra]"
 	end
 	text = text .. "\n" .. move .. " move  -  " .. shoot .. " shoot  -  " ..
-		bomb .. " bomb  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause" ..
-		"\n< Prev / Next > stage  -  Shot < > character  -  Diff < > difficulty  -  Practice toggle" ..
-		"  (or /fpttouhou stage N, /fpttouhou shot ReimuA|ReimuB|MarisaA|MarisaB, /fpttouhou difficulty easy|normal|hard|lunatic, /fpttouhou practice on|off)."
+		bomb .. " bomb  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause"
+	text = text .. "\n< Prev / Next > stage  -  < Shot >  -  < Diff >  -  Practice toggle  -  /fpttouhou practice on|off"
 	if (tonumber(sid) or 1) >= 7 then
 		if SU.extraUnlocked() then
 			text = text .. "\nExtra unlocked: Stage 7 always runs Extra difficulty."
 		else
-			text = text .. "\nStage 7 (Extra) is locked: clear Stage 6 on Normal/Hard/Lunatic without continues, or use /fpttouhou extra unlock."
+			text = text .. "\nExtra: locked - clear Stage 6 Normal/Hard/Lunatic or /fpttouhou extra unlock."
 		end
 	elseif not SU.extraUnlocked() then
-		text = text .. "\nExtra: locked (clear Stage 6 on Normal/Hard/Lunatic, or /fpttouhou extra unlock)."
+		text = text .. "\nExtra: locked (clear Stage 6 Normal/Hard/Lunatic, or /fpttouhou extra unlock)."
 	else
 		text = text .. "\nExtra: unlocked (Stage 7 available; always Extra difficulty)."
 	end
@@ -490,13 +568,13 @@ local function menuDescription(sid, shortName)
 	if T.Settings and T.Settings.GetEndingUnlocked then
 		text = text .. "\nEndings: Stage 6 " .. (s6 and "unlocked" or "locked") ..
 			", Extra " .. (ex and "unlocked" or "locked") ..
-			"  -  Music room button (14 stage/boss tracks)  -  /fpttouhou ending / musicroom"
+			"  -  Music room (14 tracks)  -  /fpttouhou ending / musicroom"
 	end
 	text = text .. SU.scoreSummaryLines(sid)
 	local save = SU.currentSave()
 	if save then
-		text = text .. "\n\n" .. SU.saveSummary(save) ..
-			"\nClick Resume Run to continue from that stage's start, or Start Stage " .. sid .. " for a new run."
+		text = text .. "\n" .. SU.saveSummary(save) ..
+			"\nClick Resume Run to continue, or Start Stage " .. sid .. " for a new run."
 	end
 	return text
 end
@@ -526,7 +604,8 @@ end
 local function refreshStageChoice()
 	if not stageSelectLabel then return end
 	local text, _, list = stageChoiceText()
-	setText(stageSelectLabel, text)
+	local L = SU.OVERLAY_LAYOUT
+	setText(stageSelectLabel, SU.fitText(text, L and L.stageLabelWidth or 420, "GameFontNormal"))
 	local enabled = #list > 1
 	if stagePrevBtn then stagePrevBtn:SetEnabled(enabled) end
 	if stageNextBtn then stageNextBtn:SetEnabled(enabled) end
@@ -1344,63 +1423,115 @@ function Play.RefreshLayoutScale()
 	return s
 end
 
+-- Shared card geometry (center-relative logical view coordinates, y up). The
+-- help/description block sits strictly above the Start button; buttons and
+-- selectors never overlap, and Prev/Next sit far enough apart that a fitted
+-- stage label between them cannot collide.
+SU.OVERLAY_LAYOUT = {
+	headerY = 224,
+	badgeY = 206,
+	titleY = 182,
+	titleWidth = 600,
+	descTopOffset = 80,
+	descWidth = 600,
+	descHeight = 138,
+	descMaxLines = 11,
+	startY = -8, startH = 32, startW = 230,
+	secondY = -48, secondH = 30, secondW = 230,
+	closeY = -80, closeH = 28, closeW = 230,
+	stageY = -109, stageRowH = 26,
+	stageBtnX = 250, stageBtnW = 74,
+	stageLabelWidth = 420,
+	shotY = -137, shotRowH = 24, selectorBtnX = 250, selectorBtnW = 74,
+	diffY = -163, diffRowH = 24,
+	practiceY = -188, practiceH = 22, practiceW = 150,
+	overlayBgAlpha = 1.0,
+}
+
+SU.HUD_WIDGETS = {
+	"title", "sub", "scoreCaption", "score", "high", "lives", "power",
+	"graze", "boss", "spell", "hint1", "hint2", "hint3", "hint4",
+}
+
+function SU.setHudVisible(visible)
+	for i = 1, #SU.HUD_WIDGETS do
+		local w = hud[SU.HUD_WIDGETS[i]]
+		if w then
+			if visible then w:Show() else w:Hide() end
+		end
+	end
+	if not visible then
+		if bossTrack then bossTrack:Hide() end
+		if bossFill then bossFill:Hide() end
+		if hitboxDot then hitboxDot:Hide() end
+	end
+end
+
 local function buildOverlayWidgets(ov)
 	local overlay = ov
 	local sid = stageInfo()
+	local L = SU.OVERLAY_LAYOUT
 	-- Title/extra-start menu styling: a series header and mode badge above the
 	-- stage card; hidden on pause/game-over/clear cards (showCard toggles them).
-	SU.menuHeader = label(overlay, "GameFontNormalLarge", "CENTER", 0, 190,
-		"TOUHOU 6  -  THE EMBODIMENT OF SCARLET DEVIL", COLORS.gold)
-	SU.menuBadge = label(overlay, "GameFontNormalSmall", "CENTER", 0, 162, "STAGE SELECT", COLORS.dim)
-	overlayTitle = label(overlay, "GameFontNormalLarge", "CENTER", 0, 118, "", COLORS.gold)
-	overlayDesc = label(overlay, "GameFontNormal", "CENTER", 0, 34, "", COLORS.text, 520)
+	SU.menuHeader = label(overlay, "GameFontNormalLarge", "CENTER", 0, L.headerY,
+		"TOUHOU 6  -  THE EMBODIMENT OF SCARLET DEVIL", COLORS.gold, L.titleWidth)
+	SU.menuBadge = label(overlay, "GameFontNormalSmall", "CENTER", 0, L.badgeY, "STAGE SELECT", COLORS.dim, L.titleWidth)
+	overlayTitle = label(overlay, "GameFontNormalLarge", "CENTER", 0, L.titleY, "", COLORS.gold, L.titleWidth)
+	overlayDesc = label(overlay, "GameFontNormalSmall", "TOP", 0, -L.descTopOffset, "", COLORS.text, L.descWidth)
+	overlayDesc:SetHeight(L.descHeight)
 	overlayDesc:SetJustifyH("CENTER")
-	cardResume = makeButton(overlay, "Start Stage " .. sid, 230, 32, "primary", function()
+	if overlayDesc.SetJustifyV then overlayDesc:SetJustifyV("TOP") end
+	if overlayDesc.SetWordWrap then pcall(overlayDesc.SetWordWrap, overlayDesc, true) end
+	if overlayDesc.SetMaxLines then pcall(overlayDesc.SetMaxLines, overlayDesc, L.descMaxLines) end
+	cardResume = makeButton(overlay, "Start Stage " .. sid, L.startW, L.startH, "primary", function()
 		if phase == "menu" or phase == "paused" then
 			Play.Resume()
 		else
 			Play.Restart()
 		end
 	end)
-	cardResume:SetPoint("CENTER", overlay, "CENTER", 0, -24)
-	cardRestart = makeButton(overlay, "Restart Stage " .. sid, 230, 30, "secondary", function()
+	cardResume:SetPoint("CENTER", overlay, "CENTER", 0, L.startY)
+	cardRestart = makeButton(overlay, "Restart Stage " .. sid, L.secondW, L.secondH, "secondary", function()
 		Play.Restart()
 	end)
-	cardRestart:SetPoint("CENTER", overlay, "CENTER", 0, -64)
-	cardContinue = makeButton(overlay, "Resume Run", 230, 30, "primary", function()
+	cardRestart:SetPoint("CENTER", overlay, "CENTER", 0, L.secondY)
+	cardContinue = makeButton(overlay, "Resume Run", L.secondW, L.secondH, "primary", function()
 		Play.ResumeSavedRun()
 	end)
-	cardContinue:SetPoint("CENTER", overlay, "CENTER", 0, -64)
+	cardContinue:SetPoint("CENTER", overlay, "CENTER", 0, L.secondY)
 	cardContinue:Hide()
-	SU.endingUI.cardBtn = makeButton(overlay, "View Ending", 230, 30, "primary", function()
+	SU.endingUI.cardBtn = makeButton(overlay, "View Ending", L.secondW, L.secondH, "primary", function()
 		local kind = SU.endingUI.availableKind or "stage6"
 		Play.OpenEnding(kind)
 	end)
-	SU.endingUI.cardBtn:SetPoint("CENTER", overlay, "CENTER", 0, -64)
+	SU.endingUI.cardBtn:SetPoint("CENTER", overlay, "CENTER", 0, L.secondY)
 	SU.endingUI.cardBtn:Hide()
-	cardClose = makeButton(overlay, "Close", 230, 28, "secondary", function()
+	cardClose = makeButton(overlay, "Close", L.closeW, L.closeH, "secondary", function()
 		Play.Close()
 	end)
-	cardClose:SetPoint("CENTER", overlay, "CENTER", 0, -102)
+	cardClose:SetPoint("CENTER", overlay, "CENTER", 0, L.closeY)
 	-- Stage selector row (mouse): cycle through the imported stages.
-	stageSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -143, "", COLORS.dim)
-	stagePrevBtn = makeButton(overlay, "< Prev", 74, 26, "secondary", function() cycleStage(-1) end)
-	stagePrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -143)
-	stageNextBtn = makeButton(overlay, "Next >", 74, 26, "secondary", function() cycleStage(1) end)
-	stageNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -143)
+	stageSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, L.stageY, "", COLORS.dim, L.stageLabelWidth)
+	stageSelectLabel:SetHeight(L.stageRowH - 2)
+	stagePrevBtn = makeButton(overlay, "< Prev", L.stageBtnW, L.stageRowH, "secondary", function() cycleStage(-1) end)
+	stagePrevBtn:SetPoint("CENTER", overlay, "CENTER", -L.stageBtnX, L.stageY)
+	stageNextBtn = makeButton(overlay, "Next >", L.stageBtnW, L.stageRowH, "secondary", function() cycleStage(1) end)
+	stageNextBtn:SetPoint("CENTER", overlay, "CENTER", L.stageBtnX, L.stageY)
 	-- Character/shot selector (ReimuA/ReimuB/MarisaA/MarisaB) and difficulty selector.
-	shotSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -179, "", COLORS.text)
-	shotPrevBtn = makeButton(overlay, "< Shot", 74, 24, "secondary", function() cycleShot(-1) end)
-	shotPrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -179)
-	shotNextBtn = makeButton(overlay, "Shot >", 74, 24, "secondary", function() cycleShot(1) end)
-	shotNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -179)
-	diffSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, -211, "", COLORS.text)
-	diffPrevBtn = makeButton(overlay, "< Diff", 74, 24, "secondary", function() cycleDifficulty(-1) end)
-	diffPrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -211)
-	diffNextBtn = makeButton(overlay, "Diff >", 74, 24, "secondary", function() cycleDifficulty(1) end)
-	diffNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -211)
+	shotSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, L.shotY, "", COLORS.text, 260)
+	shotSelectLabel:SetHeight(L.shotRowH - 2)
+	shotPrevBtn = makeButton(overlay, "< Shot", L.selectorBtnW, L.shotRowH, "secondary", function() cycleShot(-1) end)
+	shotPrevBtn:SetPoint("CENTER", overlay, "CENTER", -L.selectorBtnX, L.shotY)
+	shotNextBtn = makeButton(overlay, "Shot >", L.selectorBtnW, L.shotRowH, "secondary", function() cycleShot(1) end)
+	shotNextBtn:SetPoint("CENTER", overlay, "CENTER", L.selectorBtnX, L.shotY)
+	diffSelectLabel = label(overlay, "GameFontNormal", "CENTER", 0, L.diffY, "", COLORS.text, 260)
+	diffSelectLabel:SetHeight(L.diffRowH - 2)
+	diffPrevBtn = makeButton(overlay, "< Diff", L.selectorBtnW, L.diffRowH, "secondary", function() cycleDifficulty(-1) end)
+	diffPrevBtn:SetPoint("CENTER", overlay, "CENTER", -L.selectorBtnX, L.diffY)
+	diffNextBtn = makeButton(overlay, "Diff >", L.selectorBtnW, L.diffRowH, "secondary", function() cycleDifficulty(1) end)
+	diffNextBtn:SetPoint("CENTER", overlay, "CENTER", L.selectorBtnX, L.diffY)
 	-- Practice mode toggle (Stages 1-6; disabled on Stage 7/Extra).
-	SU.practiceBtn = makeButton(overlay, "Practice: Off", 150, 22, "secondary", function()
+	SU.practiceBtn = makeButton(overlay, "Practice: Off", L.practiceW, L.practiceH, "secondary", function()
 		local sid = (stageData and stageData.id) or activeStageId
 		if not SU.practiceAllowedFor(sid) then return end
 		if T.Settings and T.Settings.SetPractice then
@@ -1408,7 +1539,7 @@ local function buildOverlayWidgets(ov)
 		end
 		if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
 	end)
-	SU.practiceBtn:SetPoint("CENTER", overlay, "CENTER", 0, -236)
+	SU.practiceBtn:SetPoint("CENTER", overlay, "CENTER", 0, L.practiceY)
 	overlay:Hide()
 end
 
@@ -1931,10 +2062,11 @@ local function buildUI()
 	bombNameBar:SetSize(1, 16)
 	bombNameBar:Hide()
 
-	-- Card overlay (menu, pause, game over, stage clear).
-	local obg = overlay:CreateTexture(nil, "BACKGROUND")
-	obg:SetAllPoints(overlay)
-	obg:SetColorTexture(0.015, 0.018, 0.030, 0.86)
+	-- Card overlay (menu, pause, game over, stage clear): opaque solid panel
+	-- above the playfield/HUD so gameplay text never shows through the card.
+	SU.overlayBackdrop = overlay:CreateTexture(nil, "BACKGROUND")
+	SU.overlayBackdrop:SetAllPoints(overlay)
+	SU.overlayBackdrop:SetColorTexture(0.015, 0.018, 0.030, SU.OVERLAY_LAYOUT.overlayBgAlpha)
 	buildOverlayWidgets(overlay)
 	SU.buildSettingsWidgets(overlay)
 	SU.buildReplayWidgets(overlay)
@@ -2222,8 +2354,8 @@ function Play.OpenEnding(kind)
 	local d = data or ensureData()
 	local function stageShortNameFor(id)
 		if d and type(d.stages) == "table" and d.stages[id] and d.stages[id].std then
-			local full = tostring(d.stages[id].std.stageName or ("Stage " .. tostring(id)))
-			return full:match("～%s*(.+)$") or full
+			local raw = tostring(d.stages[id].std.stageName or ("Stage " .. tostring(id)))
+			return T.StageDisplayName and T.StageDisplayName(id, raw) or raw
 		end
 		return "Stage " .. tostring(id)
 	end
@@ -2286,8 +2418,10 @@ end
 
 local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, showContinue)
 	local sid = stageInfo()
-	overlayTitle:SetText(title)
+	local L = SU.OVERLAY_LAYOUT
+	overlayTitle:SetText(SU.fitText(title, L.titleWidth, "GameFontNormalLarge"))
 	overlayDesc:SetText(desc)
+	SU.setHudVisible(false)
 	cardResume:SetLabel(resumeLabel)
 	cardRestart:SetLabel("Restart Stage " .. sid)
 	cardResume:SetEnabled(resumeEnabled ~= false)
@@ -2818,6 +2952,8 @@ function Play.Resume()
 			phase = "paused"
 			showCard(replayUI.mode == "play" and "REPLAY PAUSED" or "PAUSED",
 				"Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
+		else
+			SU.setHudVisible(true)
 		end
 		refreshFooter()
 	end
@@ -3806,13 +3942,14 @@ end
 function Play.Render()
 	if not frame or not view then return end
 	if not sim or not combat then
-		-- Menu behind the overlay: blank scene.
+		-- Menu behind the overlay: blank scene with HUD/help hidden.
 		hideTex(hitboxDot)
 		bossTrack:Hide(); bossFill:Hide()
 		bombDark:Hide()
 		if spellNameBar then spellNameBar:Hide() end
 		if bombNameBar then bombNameBar:Hide() end
 		hideDialogue()
+		SU.setHudVisible(false)
 		drawCounts = {}
 		finishDraws()
 		setText(hud.score, "0")
@@ -3826,6 +3963,7 @@ function Play.Render()
 	end
 	local v = advanceVisuals()
 	if not v then return end
+	SU.setHudVisible(true)
 	syncDialogueState(v)
 	stepDialogueState(v)
 	local pl = sim.player
@@ -4508,6 +4646,46 @@ function Play._IsCapturing() return capturing end
 function Play._GetHeld() return held end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end
 function Play._GetOverlayDesc() return overlayDesc and overlayDesc:GetText() or "" end
+function Play._GetOverlayBackdrop() return SU.overlayBackdrop end
+function Play._GetOverlayLayout()
+	local L = SU.OVERLAY_LAYOUT
+	local descTop = VIEW_H / 2 - L.descTopOffset
+	local function rect(cx, cy, w, h)
+		return { left = cx - w / 2, right = cx + w / 2, top = cy + h / 2, bottom = cy - h / 2 }
+	end
+	return {
+		descMaxLines = L.descMaxLines,
+		descWidth = L.descWidth,
+		descHeight = L.descHeight,
+		stageLabelWidth = L.stageLabelWidth,
+		stageLabelWidthUsed = SU.measureText(stageSelectLabel and stageSelectLabel:GetText() or "", "GameFontNormal"),
+		titleWidthUsed = SU.measureText(overlayTitle and overlayTitle:GetText() or "", "GameFontNormalLarge"),
+		descLines = SU.wrapLineCount(overlayDesc and overlayDesc:GetText() or "", L.descWidth, "GameFontNormalSmall"),
+		desc = { left = -L.descWidth / 2, right = L.descWidth / 2, top = descTop, bottom = descTop - L.descHeight },
+		title = rect(0, L.titleY, L.titleWidth, 24),
+		buttons = {
+			resume = rect(0, L.startY, L.startW, L.startH),
+			restart = rect(0, L.secondY, L.secondW, L.secondH),
+			continue = rect(0, L.secondY, L.secondW, L.secondH),
+			ending = rect(0, L.secondY, L.secondW, L.secondH),
+			close = rect(0, L.closeY, L.closeW, L.closeH),
+			stagePrev = rect(-L.stageBtnX, L.stageY, L.stageBtnW, L.stageRowH),
+			stageNext = rect(L.stageBtnX, L.stageY, L.stageBtnW, L.stageRowH),
+			shotPrev = rect(-L.selectorBtnX, L.shotY, L.selectorBtnW, L.shotRowH),
+			shotNext = rect(L.selectorBtnX, L.shotY, L.selectorBtnW, L.shotRowH),
+			diffPrev = rect(-L.selectorBtnX, L.diffY, L.selectorBtnW, L.diffRowH),
+			diffNext = rect(L.selectorBtnX, L.diffY, L.selectorBtnW, L.diffRowH),
+			practice = rect(0, L.practiceY, L.practiceW, L.practiceH),
+		},
+		stageLabel = rect(0, L.stageY, L.stageLabelWidth, L.stageRowH),
+	}
+end
+function Play._FitText(text, maxWidth, template)
+	return SU.fitText(text, maxWidth, template or "GameFontNormal")
+end
+function Play._MeasureText(text, template)
+	return SU.measureText(text, template or "GameFontNormal")
+end
 function Play._GetMenuStyle()
 	return {
 		header = SU.menuHeader and SU.menuHeader:GetText() or "",

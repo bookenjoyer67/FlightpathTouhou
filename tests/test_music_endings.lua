@@ -16,7 +16,7 @@ local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
 local MusicRoom, Ending = T.MusicRoom, T.Ending
 local db = rawget(_G, "FlightpathTouhouDB")
 
-H.eq(T.VERSION, "0.31.0", "addon version")
+H.eq(T.VERSION, "0.32.0", "addon version")
 H.check(MusicRoom ~= nil, "music room module loaded")
 H.check(Ending ~= nil, "ending module loaded")
 
@@ -327,7 +327,7 @@ H.assertSerializable(db, "DB after music/ending UI")
 Play.Close()
 H.check(Play.SetStage(6), "select Stage 6")
 Play.Open()
-H.eq(Play._GetOverlayTitle(), "STAGE 6  -  エリュシオンに血の雨", "Stage 6 menu title")
+H.eq(Play._GetOverlayTitle(), "STAGE 6  -  RAIN OF BLOOD OVER ELYSIUM", "Stage 6 menu title")
 H.contains(Play._GetOverlayDesc(), "Endings: Stage 6 locked, Extra locked", "Stage 6 menu shows locked endings")
 Play._GetButtons().resume:Click()
 H.eq(Play._GetPhase(), "playing", "Stage 6 starts")

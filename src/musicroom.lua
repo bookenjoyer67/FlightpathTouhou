@@ -13,6 +13,7 @@ MR.MAX_TRACKS = 14
 
 local function shortStageName(full)
 	full = tostring(full or "")
+	if T.StageDisplayName then return T.StageDisplayName(nil, full) end
 	return full:match("～%s*(.+)$") or full
 end
 MR.ShortStageName = shortStageName
@@ -43,8 +44,10 @@ function MR.BuildTracks(data)
 			local audio = type(stage.audio) == "table" and stage.audio or {}
 			local names = type(std.songNames) == "table" and std.songNames or {}
 			local paths = type(std.songPaths) == "table" and std.songPaths or {}
-			local fullName = tostring(std.stageName or ("Stage " .. tostring(id)))
-			local shortName = shortStageName(fullName)
+			local rawName = tostring(std.stageName or ("Stage " .. tostring(id)))
+			local fullName = T.StageDisplayName and T.StageDisplayName(id, rawName)
+				or shortStageName(rawName)
+			local shortName = fullName
 			local defs = {
 				{ kind = "stage", kindLabel = "Stage theme", slot = 1, audio = audio.stage },
 				{ kind = "boss", kindLabel = "Boss theme", slot = 2, audio = audio.boss },

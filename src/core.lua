@@ -4,7 +4,7 @@ FlightpathTouhou = FlightpathTouhou or {}
 local T = FlightpathTouhou
 T.ADDON_NAME = "FlightpathTouhou"
 T.LABEL = "Flightpath Touhou"
-T.VERSION = "0.31.0"
+T.VERSION = "0.32.0"
 T.ADDON_PATH = "Interface\\AddOns\\FlightpathTouhou\\"
 
 -- Original EoSD runs at 640x480 and 60 Hz and caps bullets at 640.
@@ -12,6 +12,25 @@ T.NATIVE_WIDTH = 640
 T.NATIVE_HEIGHT = 480
 T.NATIVE_HZ = 60
 T.BULLET_CAP = 640
+
+-- Consistent English stage display titles. The data pack keeps the raw source
+-- stageName strings; Stages 5 and 6 have no ASCII title in the original data,
+-- so use the exact thcrap lang_en/th06/stages.js strings for display, while
+-- Stages 1-4 and 7 keep their existing short display style (extracted after
+-- the ～ separator).
+T.STAGE_DISPLAY_NAMES = {
+	[5] = "An Elegant Servant for the Scarlet Moon",
+	[6] = "Rain of Blood over Elysium",
+}
+
+function T.StageDisplayName(sid, rawName)
+	sid = tonumber(sid)
+	local mapped = sid and T.STAGE_DISPLAY_NAMES[sid]
+	if mapped then return mapped end
+	rawName = tostring(rawName or "")
+	if rawName == "" then return "Stage " .. tostring(sid or 1) end
+	return rawName:match("～%s*(.+)$") or rawName
+end
 
 local PREFIX = "|cffff6b6bFlightpath Touhou|r: "
 
