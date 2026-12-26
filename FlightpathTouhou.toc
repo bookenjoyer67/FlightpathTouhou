@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Flightpath Touhou
-## Notes: Touhou 6 on a taxi flight. v0.25.0: all four shot types (ReimuA/ReimuB/MarisaA/MarisaB) with source-exact shot tables, needles, accelerating missiles, orb lasers and bombs; character/shot/difficulty selectors (persisted in SavedVariables, Stage 7 locked Extra); Marisa player/face sheets added in data pack 0.8.1; oracle parity for all four shot types. Includes 0.24.0 real-client sprite fixes (stage sheet preloading + pool rebinding, boss ANM file/pose accuracy, bullet spriteOffset drawing, game-tick visual clock) and Stages 1-7 (Extra) playable (/fpttouhou stage 1..7, /fptplay); default play window auto-scales to fill 96% of UIParent; 3-page text atlas (567 cells), forced Extra difficulty/rank, face12c+eff07 msg 0/10 reload handling, per-stage BGM/ANM/STD/SFX, readable dialogue/spellcard rendering, shot collisions, taxi flights and boss BGM. Saves/settings and menus/endings remain.
+## Notes: Touhou 6 on a taxi flight. v0.26.0: stage-start run save/restore (plain-data Resume Run card) and a settings panel (music/SFX toggles, auto-open/auto-close, keyboard remapping with persisted validation) on top of all four shot types (ReimuA/ReimuB/MarisaA/MarisaB) with source-exact shot tables, needles, accelerating missiles, orb lasers and bombs; character/shot/difficulty selectors (persisted in SavedVariables, Stage 7 locked Extra); Marisa player/face sheets in data pack 0.8.1; oracle parity for all four shot types. Includes 0.24.0 real-client sprite fixes (stage sheet preloading + pool rebinding, boss ANM file/pose accuracy, bullet spriteOffset drawing, game-tick visual clock) and Stages 1-7 (Extra) playable (/fpttouhou stage 1..7, /fptplay); default play window auto-scales to fill 96% of UIParent; 3-page text atlas (567 cells), forced Extra difficulty/rank, face12c+eff07 msg 0/10 reload handling, per-stage BGM/ANM/STD/SFX, readable dialogue/spellcard rendering, shot collisions, taxi flights and boss BGM. Menus/endings remain.
 ## Author: Flightpath Touhou contributors
-## Version: 0.25.0
+## Version: 0.26.0
 ## SavedVariables: FlightpathTouhouDB
 ## IconTexture: Interface\AddOns\FlightpathTouhou\tex\icon
 ## X-License: GPL-2.0-or-later
@@ -17,6 +17,8 @@ src\stage1_bg.lua
 src\ecl.lua
 src\stage1_sim.lua
 src\stage1_combat.lua
+src\settings.lua
+src\save.lua
 src\stage1_play.lua
 src\flight.lua
 src\main.lua

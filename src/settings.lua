@@ -1,0 +1,212 @@
+-- Flightpath Touhou: persisted play settings (music/SFX/auto-open/auto-close)
+-- and keyboard remapping. Everything stored in SavedVariables is plain data;
+-- keys are validated on load/boot and invalid entries fall back to defaults.
+local T = FlightpathTouhou
+local Settings = {}
+T.Settings = Settings
+
+Settings.KEY_ACTIONS = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
+
+Settings.DEFAULTS = {
+	up = "UP", down = "DOWN", left = "LEFT", right = "RIGHT",
+	shoot = "Z", bomb = "X", focus = "LSHIFT", pause = "P",
+}
+
+-- The source keyboard controls accept these alternates while an action still
+-- uses its default primary key (so default behaviour is backwards compatible:
+-- Arrows or WASD move, either Shift focuses, Esc or P pauses).
+Settings.ALT_KEYS = {
+	up = { "W" }, down = { "S" }, left = { "A" }, right = { "D" },
+	shoot = {}, bomb = {}, focus = { "RSHIFT" }, pause = { "ESCAPE" },
+}
+
+Settings.CHOICES = {
+	up = { "UP", "W" },
+	down = { "DOWN", "S" },
+	left = { "LEFT", "A" },
+	right = { "RIGHT", "D" },
+	shoot = { "Z", "SPACE", "ENTER", "J" },
+	bomb = { "X", "C", "V", "B" },
+	focus = { "LSHIFT", "RSHIFT", "LCTRL", "RCTRL", "SPACE" },
+	pause = { "P", "ESCAPE", "TAB", "BACKSPACE" },
+}
+
+Settings.KEY_TITLES = {
+	up = "Move Up", down = "Move Down", left = "Move Left", right = "Move Right",
+	shoot = "Shoot", bomb = "Bomb", focus = "Focus", pause = "Pause",
+}
+
+local TOGGLE_NAMES = { "autoOpen", "autoClose", "music", "sfx" }
+Settings.TOGGLE_NAMES = TOGGLE_NAMES
+
+local KEY_ALIASES = {
+	SHIFT = "LSHIFT", ESC = "ESCAPE", RETURN = "ENTER",
+	CTRL = "LCTRL", CONTROL = "LCTRL",
+}
+
+local DISPLAY = {
+	UP = "Up", DOWN = "Down", LEFT = "Left", RIGHT = "Right",
+	LSHIFT = "Shift", RSHIFT = "RShift", LCTRL = "LCtrl", RCTRL = "RCtrl",
+	ESCAPE = "Esc", SPACE = "Space", ENTER = "Enter", TAB = "Tab",
+	BACKSPACE = "Backspace",
+}
+
+local ALLOWED = {}
+for action, list in pairs(Settings.CHOICES) do
+	for i = 1, #list do ALLOWED[list[i]] = true end
+	ALLOWED[Settings.DEFAULTS[action]] = true
+	local alts = Settings.ALT_KEYS[action] or {}
+	for i = 1, #alts do ALLOWED[alts[i]] = true end
+end
+Settings.ALLOWED_KEYS = ALLOWED
+
+local function normalizeKeyName(value)
+	if type(value) ~= "string" then return nil end
+	local text = value:upper():match("^%s*(.-)%s*$")
+	if not text or text == "" then return nil end
+	if KEY_ALIASES[text] then text = KEY_ALIASES[text] end
+	if not ALLOWED[text] then return nil end
+	return text
+end
+Settings.NormalizeKeyName = normalizeKeyName
+
+function Settings.Ensure()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if type(db) ~= "table" then
+		db = {}
+		rawset(_G, "FlightpathTouhouDB", db)
+	end
+	if type(db.play) ~= "table" then db.play = {} end
+	local play = db.play
+	for i = 1, #TOGGLE_NAMES do
+		local name = TOGGLE_NAMES[i]
+		if type(play[name]) ~= "boolean" then play[name] = true end
+	end
+	-- Rebuild the key table from validated scalars only: drops functions,
+	-- unknown fields and non-string values from a corrupt SavedVariables edit.
+	local rawKeys = type(play.keys) == "table" and play.keys or nil
+	local keys = {}
+	for i = 1, #Settings.KEY_ACTIONS do
+		local action = Settings.KEY_ACTIONS[i]
+		local value = rawKeys and rawKeys[action] or nil
+		local normalized = normalizeKeyName(value)
+		keys[action] = normalized or Settings.DEFAULTS[action]
+	end
+	play.keys = keys
+	return play
+end
+
+function Settings.PlayTable()
+	return Settings.Ensure()
+end
+
+function Settings.GetBool(name)
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	if play and type(play[name]) == "boolean" then return play[name] end
+	return true
+end
+
+function Settings.SetBool(name, value)
+	local ok = false
+	for i = 1, #TOGGLE_NAMES do
+		if TOGGLE_NAMES[i] == name then ok = true; break end
+	end
+	if not ok then return false end
+	local play = Settings.Ensure()
+	play[name] = value and true or false
+	return play[name]
+end
+
+function Settings.ToggleBool(name)
+	return Settings.SetBool(name, not Settings.GetBool(name))
+end
+
+function Settings.Keys()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	if play and type(play.keys) == "table" and type(play.keys.shoot) == "string" then
+		return play.keys
+	end
+	return Settings.Ensure().keys
+end
+
+function Settings.GetKey(action)
+	local keys = Settings.Keys()
+	return keys[action] or Settings.DEFAULTS[action]
+end
+
+function Settings.SetKey(action, keyName)
+	if not Settings.DEFAULTS[action] then return false end
+	local normalized = normalizeKeyName(keyName)
+	if not normalized then return false end
+	local play = Settings.Ensure()
+	play.keys[action] = normalized
+	return true
+end
+
+function Settings.KeyChoices(action)
+	return Settings.CHOICES[action] or {}
+end
+
+function Settings.CycleKey(action, dir)
+	if not Settings.DEFAULTS[action] then return nil end
+	dir = tonumber(dir) or 1
+	if dir < 0 then dir = -1 else dir = 1 end
+	local play = Settings.Ensure()
+	local choices = Settings.CHOICES[action] or { Settings.DEFAULTS[action] }
+	local current = play.keys[action] or Settings.DEFAULTS[action]
+	local idx = 1
+	for i = 1, #choices do
+		if choices[i] == current then idx = i; break end
+	end
+	local nxt = ((idx - 1 + dir) % #choices) + 1
+	play.keys[action] = choices[nxt]
+	return play.keys[action]
+end
+
+function Settings.ResetKeys()
+	local play = Settings.Ensure()
+	for i = 1, #Settings.KEY_ACTIONS do
+		local action = Settings.KEY_ACTIONS[i]
+		play.keys[action] = Settings.DEFAULTS[action]
+	end
+	return play.keys
+end
+
+function Settings.KeyLabel(keyName)
+	keyName = normalizeKeyName(keyName) or tostring(keyName or "?")
+	if DISPLAY[keyName] then return DISPLAY[keyName] end
+	return keyName
+end
+
+-- True when a pressed key name drives an action (primary key, plus the
+-- source defaults while the action is still mapped to its default).
+function Settings.KeyIs(action, key)
+	if type(key) ~= "string" then return false end
+	key = key:upper()
+	local primary = Settings.GetKey(action)
+	if primary == key then return true end
+	if primary == Settings.DEFAULTS[action] then
+		local alts = Settings.ALT_KEYS[action] or {}
+		for i = 1, #alts do
+			if alts[i] == key then return true end
+		end
+	end
+	return false
+end
+
+function Settings.SummaryLines()
+	local keys = Settings.Keys()
+	local out = {}
+	for _, name in ipairs({ "music", "sfx", "autoOpen", "autoClose" }) do
+		out[#out + 1] = name .. ": " .. (Settings.GetBool(name) and "on" or "off")
+	end
+	for i = 1, #Settings.KEY_ACTIONS do
+		local action = Settings.KEY_ACTIONS[i]
+		out[#out + 1] = action .. ": " .. tostring(keys[action])
+	end
+	return out
+end
+
+return Settings

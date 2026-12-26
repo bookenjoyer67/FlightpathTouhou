@@ -53,7 +53,7 @@ local layers = {}
 local headerTitle, headerBadge, statusText
 local hud = {}
 local bossTrack, bossFill, hitboxDot, dialogueBox, dialogueText, spellNameBar
-local overlayTitle, overlayDesc, cardResume, cardRestart, cardClose
+local overlayTitle, overlayDesc, cardResume, cardRestart, cardContinue, cardClose
 local stagePrevBtn, stageNextBtn, stageSelectLabel
 local shotPrevBtn, shotNextBtn, shotSelectLabel
 local diffPrevBtn, diffNextBtn, diffSelectLabel
@@ -62,6 +62,12 @@ local stageRestored = false
 local pools = {}
 local warmFrame, warmTextures = nil, {}
 local preloadStats = { stage = nil, sheets = 0, added = 0 }
+
+-- Settings panel widgets, stage-start save helpers and periodic save state
+-- (kept in tables so the module stays within Lua 5.1's 200-local limit).
+local settingsUI = { buttons = {}, keyRows = {} }
+local saveState = { checkpointTimer = 0, interval = 300, seed = nil }
+local SU = {}
 
 local data, stageData, sim, combat, visual
 local activeStageId = 1
@@ -141,6 +147,70 @@ local function refreshStageData()
 	if not data then return nil end
 	stageData = resolveStage(data, activeStageId)
 	return stageData
+end
+
+local function formatScore(n)
+	n = math.floor(tonumber(n) or 0)
+	local sign = n < 0 and "-" or ""
+	local s = tostring(math.abs(n))
+	local out = ""
+	while #s > 3 do
+		out = "," .. s:sub(-3) .. out
+		s = s:sub(1, -4)
+	end
+	return sign .. s .. out
+end
+
+function SU.saveStageExists(id)
+	local d = ensureData()
+	return d ~= nil and resolveStage(d, id) ~= nil
+end
+
+function SU.currentSave()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if not (T.Save and T.Save.Read) then return nil end
+	return T.Save.Read(db, SU.saveStageExists)
+end
+
+local function saveDifficultyName(save)
+	if (tonumber(save.stage) or 1) >= 7 then return "Extra" end
+	return DIFFICULTY_NAMES[tonumber(save.difficulty) or 1] or "Normal"
+end
+
+local function saveShotName(save)
+	return shotName(save.character, save.shot)
+end
+
+function SU.saveSummaryLine(save)
+	return string.format("Stage %d  -  %s  -  %s  -  Score %s  Lives %d  Bombs %d  Power %d",
+		save.stage, saveDifficultyName(save), saveShotName(save), formatScore(save.score),
+		save.lives, save.bombs, save.power)
+end
+
+function SU.saveSummary(save)
+	return string.format("Saved run: %s\nScore %s   Lives %d   Bombs %d   Power %d",
+		string.format("Stage %d  -  %s  -  %s", save.stage, saveDifficultyName(save), saveShotName(save)),
+		formatScore(save.score), save.lives, save.bombs, save.power)
+end
+
+function SU.currentKeys()
+	if T.Settings and T.Settings.Keys then return T.Settings.Keys() end
+	return { up = "UP", down = "DOWN", left = "LEFT", right = "RIGHT",
+		shoot = "Z", bomb = "X", focus = "LSHIFT", pause = "P" }
+end
+
+function SU.keyLabel(key)
+	if T.Settings and T.Settings.KeyLabel then return T.Settings.KeyLabel(key) end
+	return tostring(key or "?")
+end
+
+function SU.keyHelpParts()
+	local keys = SU.currentKeys()
+	local isDefaultMove = keys.up == "UP" and keys.down == "DOWN"
+		and keys.left == "LEFT" and keys.right == "RIGHT"
+	local move = isDefaultMove and "Arrows/WASD"
+		or (SU.keyLabel(keys.up) .. "/" .. SU.keyLabel(keys.left) .. "/" .. SU.keyLabel(keys.down) .. "/" .. SU.keyLabel(keys.right))
+	return move, SU.keyLabel(keys.shoot), SU.keyLabel(keys.bomb), SU.keyLabel(keys.focus), SU.keyLabel(keys.pause), keys
 end
 
 local function stageInfo()
@@ -223,10 +293,19 @@ local function cycleStage(dir)
 end
 
 local function menuDescription(sid, shortName)
-	return difficultyName(sid) .. " difficulty  -  " .. shotName() ..
-		"\n\nPlaying Stage " .. sid ..
-		" on the verified headless core.\n\nArrows/WASD move  -  Z shoot  -  X bomb  -  Shift focus  -  Esc pause\n\n" ..
-		"Pick another stage with the < Prev / Next > buttons, Shot < > to change character/shot, Diff < > for difficulty (or /fpttouhou stage N, /fpttouhou shot ReimuA|ReimuB|MarisaA|MarisaB, /fpttouhou difficulty easy|normal|hard|lunatic)."
+	local move, shoot, bomb, focus, pause = SU.keyHelpParts()
+	local text = difficultyName(sid) .. " difficulty  -  " .. shotName() ..
+		"\nPlaying Stage " .. sid ..
+		" on the verified headless core.\n" .. move .. " move  -  " .. shoot .. " shoot  -  " ..
+		bomb .. " bomb  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause" ..
+		"\n< Prev / Next > stage  -  Shot < > character  -  Diff < > difficulty" ..
+		"  (or /fpttouhou stage N, /fpttouhou shot ReimuA|ReimuB|MarisaA|MarisaB, /fpttouhou difficulty easy|normal|hard|lunatic)."
+	local save = SU.currentSave()
+	if save then
+		text = text .. "\n\n" .. SU.saveSummary(save) ..
+			"\nClick Resume Run to continue from that stage's start, or Start Stage " .. sid .. " for a new run."
+	end
+	return text
 end
 
 local function refreshSetupChoice()
@@ -986,18 +1065,6 @@ local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH
 	end
 end
 
-local function formatScore(n)
-	n = math.floor(tonumber(n) or 0)
-	local sign = n < 0 and "-" or ""
-	local s = tostring(math.abs(n))
-	local out = ""
-	while #s > 3 do
-		out = "," .. s:sub(-3) .. out
-		s = s:sub(1, -4)
-	end
-	return sign .. s .. out
-end
-
 ------------------------------------------------------------------------ UI construction
 -- The play window keeps its original 640x480 logical layout (and 656x576
 -- frame) and scales the whole frame to fill most of UIParent at the default
@@ -1049,6 +1116,11 @@ local function buildOverlayWidgets(ov)
 		Play.Restart()
 	end)
 	cardRestart:SetPoint("CENTER", overlay, "CENTER", 0, -64)
+	cardContinue = makeButton(overlay, "Resume Run", 230, 30, "primary", function()
+		Play.ResumeSavedRun()
+	end)
+	cardContinue:SetPoint("CENTER", overlay, "CENTER", 0, -64)
+	cardContinue:Hide()
 	cardClose = makeButton(overlay, "Close", 230, 28, "secondary", function()
 		Play.Close()
 	end)
@@ -1071,6 +1143,113 @@ local function buildOverlayWidgets(ov)
 	diffNextBtn = makeButton(overlay, "Diff >", 74, 24, "secondary", function() cycleDifficulty(1) end)
 	diffNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -211)
 	overlay:Hide()
+end
+
+-- Settings panel: persisted music/SFX/auto-open/auto-close toggles and key
+-- remapping. Opened from the menu/pause card (going through Pause if playing,
+-- so keyboard capture is always released before it appears).
+SU.SETTING_TOGGLES = {
+	{ key = "music", label = "Music" },
+	{ key = "sfx", label = "SFX" },
+	{ key = "autoOpen", label = "Auto-open" },
+	{ key = "autoClose", label = "Auto-close" },
+}
+
+function SU.refreshKeyHints()
+	if not hud or not hud.hint1 then return end
+	local move, shoot, bomb, focus, pause, keys = SU.keyHelpParts()
+	local isDefaultMove = keys.up == "UP" and keys.down == "DOWN"
+		and keys.left == "LEFT" and keys.right == "RIGHT"
+	setText(hud.hint1, isDefaultMove and "Arrows / WASD  move"
+		or (SU.keyLabel(keys.up) .. "/" .. SU.keyLabel(keys.left) .. "/" .. SU.keyLabel(keys.down) .. "/" .. SU.keyLabel(keys.right) .. "  move"))
+	setText(hud.hint2, shoot .. "  shoot    " .. bomb .. "  bomb")
+	setText(hud.hint3, focus .. "  focus")
+	setText(hud.hint4, "Esc / " .. pause .. "  pause")
+end
+
+function SU.applyToggleSetting(name)
+	if not T.Settings then return end
+	T.Settings.ToggleBool(name)
+	SU.refreshSettingsLabels()
+	SU.refreshFooterSafe()
+end
+
+function SU.refreshSettingsLabels()
+	if not T.Settings then return end
+	for i = 1, #SU.SETTING_TOGGLES do
+		local def = SU.SETTING_TOGGLES[i]
+		local btn = settingsUI.buttons[def.key]
+		if btn then
+			btn:SetLabel(def.label .. ": " .. (T.Settings.GetBool(def.key) and "On" or "Off"))
+		end
+	end
+	for action, row in pairs(settingsUI.keyRows) do
+		if row.value then
+			setText(row.value, T.Settings.KeyLabel(T.Settings.GetKey(action)))
+		end
+	end
+	SU.refreshKeyHints()
+	if phase == "menu" and overlay and overlay:IsShown() and overlayDesc then
+		overlayDesc:SetText(menuDescription(select(1, stageInfo()), select(2, stageInfo())))
+	end
+end
+
+function SU.buildSettingsWidgets(parent)
+	settingsUI.panel = CreateFrame("Frame", nil, parent)
+	settingsUI.panel:SetAllPoints(parent)
+	settingsUI.panel:EnableMouse(true)
+	local sbg = settingsUI.panel:CreateTexture(nil, "BACKGROUND")
+	sbg:SetAllPoints(settingsUI.panel)
+	sbg:SetColorTexture(0.015, 0.018, 0.030, 0.94)
+	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 205, "SETTINGS", COLORS.gold)
+
+	local y = 162
+	for i = 1, #SU.SETTING_TOGGLES do
+		local def = SU.SETTING_TOGGLES[i]
+		local btn = makeButton(settingsUI.panel, def.label .. ": On", 260, 24, "secondary", function()
+			SU.applyToggleSetting(def.key)
+		end)
+		btn:SetPoint("CENTER", settingsUI.panel, "CENTER", 0, y)
+		settingsUI.buttons[def.key] = btn
+		y = y - 28
+	end
+
+	local keyOrder = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
+	y = y - 8
+	for i = 1, #keyOrder do
+		local action = keyOrder[i]
+		local title = (T.Settings and T.Settings.KEY_TITLES and T.Settings.KEY_TITLES[action]) or action
+		local fs = label(settingsUI.panel, "GameFontNormal", "CENTER", -116, y, title, COLORS.text, 140)
+		fs:SetJustifyH("RIGHT")
+		local prev = makeButton(settingsUI.panel, "<", 26, 20, "secondary", function()
+			if T.Settings then T.Settings.CycleKey(action, -1) end
+			SU.refreshSettingsLabels()
+			SU.refreshFooterSafe()
+		end)
+		prev:SetPoint("CENTER", settingsUI.panel, "CENTER", -14, y)
+		local value = label(settingsUI.panel, "GameFontNormal", "CENTER", 34, y,
+			T.Settings and T.Settings.KeyLabel(T.Settings.GetKey(action)) or action, COLORS.gold, 86)
+		local nextBtn = makeButton(settingsUI.panel, ">", 26, 20, "secondary", function()
+			if T.Settings then T.Settings.CycleKey(action, 1) end
+			SU.refreshSettingsLabels()
+			SU.refreshFooterSafe()
+		end)
+		nextBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, y)
+		settingsUI.keyRows[action] = { prev = prev, next = nextBtn, value = value, title = title }
+		y = y - 25
+	end
+
+	settingsUI.resetBtn = makeButton(settingsUI.panel, "Reset Keys", 140, 26, "secondary", function()
+		if T.Settings then T.Settings.ResetKeys() end
+		SU.refreshSettingsLabels()
+		SU.refreshFooterSafe()
+	end)
+	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -202)
+	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 26, "primary", function()
+		Play.CloseSettings()
+	end)
+	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -202)
+	settingsUI.panel:Hide()
 end
 
 local function buildUI()
@@ -1227,6 +1406,7 @@ local function buildUI()
 	obg:SetAllPoints(overlay)
 	obg:SetColorTexture(0.015, 0.018, 0.030, 0.86)
 	buildOverlayWidgets(overlay)
+	SU.buildSettingsWidgets(overlay)
 
 	-- Footer.
 	statusText = label(frame, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
@@ -1239,13 +1419,17 @@ local function buildUI()
 	end)
 	pauseBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -540)
 	restartBtn = makeButton(frame, "Restart", 86, 28, "secondary", function()
-		if phase ~= "menu" then Play.Restart() end
+		if phase ~= "menu" and phase ~= "hidden" then Play.Restart() end
 	end)
 	restartBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 107, -540)
 	closeBtn = makeButton(frame, "Close", 78, 28, "secondary", function()
 		Play.Close()
 	end)
 	closeBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 200, -540)
+	settingsUI.footerBtn = makeButton(frame, "Settings", 84, 28, "secondary", function()
+		if Play.IsSettingsOpen() then Play.CloseSettings() else Play.OpenSettings() end
+	end)
+	settingsUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 286, -540)
 
 	-- Texture pools are created lazily per layer/sheet by getPool().
 	pools = {}
@@ -1267,6 +1451,8 @@ local function buildUI()
 		stopMusicNow()
 		if phase ~= "hidden" then phase = "hidden" end
 	end)
+	SU.refreshKeyHints()
+	SU.refreshSettingsLabels()
 	return true
 end
 
@@ -1314,9 +1500,18 @@ local function stopMusicNow()
 	end
 end
 
+function SU.musicEnabled()
+	return not T.Settings or T.Settings.GetBool("music")
+end
+
+function SU.sfxEnabled()
+	return not T.Settings or T.Settings.GetBool("sfx")
+end
+
 local function desiredMusic()
 	local audio = stageAudio()
 	if phase ~= "playing" or not sim or not audio then return nil end
+	if not SU.musicEnabled() then return nil end
 	local track = sim.bossPresent and audio.boss or audio.stage
 	return track and track.path or nil
 end
@@ -1337,7 +1532,7 @@ local function updateMusic()
 	end
 end
 
-local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled)
+local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, showContinue)
 	local sid = stageInfo()
 	overlayTitle:SetText(title)
 	overlayDesc:SetText(desc)
@@ -1346,6 +1541,12 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled)
 	cardResume:SetEnabled(resumeEnabled ~= false)
 	cardRestart:SetEnabled(true)
 	if showRestart then cardRestart:Show() else cardRestart:Hide() end
+	if showContinue then
+		cardContinue:SetLabel("Resume Run")
+		cardContinue:Show()
+	else
+		cardContinue:Hide()
+	end
 	cardClose:Show()
 	refreshStageChoice()
 	overlay:Show()
@@ -1358,12 +1559,17 @@ local function refreshFooter()
 	pauseBtn:SetLabel(phase == "paused" and "Resume" or "Pause")
 	restartBtn:SetEnabled(sim ~= nil and phase ~= "menu")
 	closeBtn:SetEnabled(true)
+	if settingsUI.footerBtn then
+		settingsUI.footerBtn:SetLabel("Settings")
+		settingsUI.footerBtn:SetEnabled(phase ~= "hidden")
+	end
 	local text
 	if phase == "playing" then
 		if sim and sim.msgActive then
 			text = "Dialogue  -  press Z or Enter to continue"
 		else
-			text = "Playing  -  Z shoot   X bomb   Shift focus   Esc pause"
+			local _, shoot, bomb, focus, pause = SU.keyHelpParts()
+			text = "Playing  -  " .. shoot .. " shoot   " .. bomb .. " bomb   " .. focus .. " focus   Esc pause"
 		end
 	elseif phase == "paused" then
 		text = "Paused  -  keyboard released"
@@ -1374,6 +1580,7 @@ local function refreshFooter()
 	elseif phase == "menu" then
 		local sid = stageInfo()
 		text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
+		if SU.currentSave() then text = text .. " or Resume Run" end
 	elseif phase == "hidden" then
 		text = "Closed"
 	end
@@ -1381,12 +1588,17 @@ local function refreshFooter()
 	updateMusic()
 end
 
+SU.refreshFooterSafe = function()
+	if frame and phase ~= "hidden" then refreshFooter() end
+end
+
 local function hideDialogue()
 	if dialogueBox then dialogueBox:Hide(); dialogueText:Hide() end
 end
 
-function Play.Pause(reason)
+function Play.Pause(reason, saveReason)
 	if phase ~= "playing" then return end
+	SU.captureProgress(type(saveReason) == "string" and saveReason or "pause")
 	phase = "paused"
 	Play.StopCapture()
 	accumulator = 0
@@ -1399,6 +1611,7 @@ end
 
 local function onGameOver()
 	phase = "gameover"
+	if T.Save then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
@@ -1411,6 +1624,7 @@ end
 
 local function onStageClear()
 	phase = "clear"
+	if T.Save then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
@@ -1422,26 +1636,83 @@ local function onStageClear()
 	refreshFooter()
 end
 
-local function newSimulation()
+SU.captureProgress = function(reason)
+	if not sim or not combat then return nil end
+	if not (T.Save and T.Save.Capture) then return nil end
+	refreshStageData()
+	local snapshot = T.Save.Capture(sim, {
+		stage = (stageData and stageData.id) or activeStageId,
+		difficulty = activeDifficulty,
+		character = activeCharacter,
+		shot = activeShotType,
+		seed = saveState.seed,
+		reason = reason or "checkpoint",
+	})
+	if snapshot then
+		local db = rawget(_G, "FlightpathTouhouDB")
+		if type(db) == "table" then
+			if type(db.play) ~= "table" then db.play = {} end
+			db.play.save = snapshot
+		end
+	end
+	return snapshot
+end
+
+function Play.CaptureProgress(reason)
+	return SU.captureProgress(reason)
+end
+
+local function newSimulation(opts)
+	opts = opts or {}
 	local now = type(time) == "function" and (time() or 0) or 0
 	refreshStageData()
 	local sid = stageData.id or activeStageId
 	-- Source practice-start power quirk (GameManager::RegisterChain): stage 2
 	-- starts at 64 power, stage 3+ at 128 (stage 1 at 0).
 	local startPower = (sid == 2) and 64 or ((sid >= 3) and 128 or 0)
+	local restored = opts.restore
+	local seed = opts.seed
+	if seed == nil then seed = floor(now) % 65536 end
+	seed = floor(seed) % 65536
+	local power = restored and clamp(floor(restored.power or 0), 0, Combat.MAX_POWER) or startPower
+	local lives = restored and floor(restored.lives or 3) or 3
+	local bombs = restored and floor(restored.bombs or 3) or 3
+	if lives < 1 then lives = 1 end
+	if bombs < 0 then bombs = 0 end
 	sim = Sim.New(stageData.ecl, {
-		difficulty = selectedDifficultyFor(sid), seed = (now % 65536), autoAdvanceDialogue = false,
+		difficulty = selectedDifficultyFor(sid), seed = seed, autoAdvanceDialogue = false,
 		stageId = sid, dialogue = stageData.dialogue,
 		playerX = Combat.PLAYER_START_X, playerY = Combat.PLAYER_START_Y,
 		anmFiles = stageData.anmFiles,
-		playerPower = startPower,
+		playerPower = power,
 		character = activeCharacter, shotType = activeShotType,
 	})
-	combat = Combat.Attach(sim, { lives = 3, bombs = 3, character = activeCharacter, shotType = activeShotType })
+	combat = Combat.Attach(sim, {
+		lives = lives, bombs = bombs, character = activeCharacter, shotType = activeShotType,
+		score = restored and floor(restored.score or 0) or 0, power = power,
+	})
+	if restored then
+		local sc = floor(restored.score or 0)
+		sim.score = sc
+		sim.guiScore = sc
+		sim.nextScoreIncrement = 0
+		if (sim.highScore or 0) < sc then sim.highScore = sc end
+		sim.power = power
+		sim.playerPower = power
+		-- Do not re-award extend lives whose score thresholds were already
+		-- passed in the saved run.
+		local earned = (sim.difficulty >= 4) and (#Sim.EXTRA_LIVES_SCORES - 1) or 0
+		while earned < #Sim.EXTRA_LIVES_SCORES and Sim.EXTRA_LIVES_SCORES[earned + 1] <= sc do
+			earned = earned + 1
+		end
+		sim.livesEarned = earned
+	end
 	sim.input = {}
+	saveState.seed = seed
 	visual = nil
 	lastRenderStats = {}
 	accumulator, clearTicks = 0, 0
+	saveState.checkpointTimer = 0
 end
 
 function Play.Restart()
@@ -1451,8 +1722,10 @@ function Play.Restart()
 	preloadStageTextures()
 	prewarmPools()
 	newSimulation()
+	SU.captureProgress("start")
 	phase = "playing"
 	overlay:Hide()
+	if settingsUI.panel then settingsUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -1464,6 +1737,53 @@ function Play.Restart()
 	Play.Render()
 end
 
+function Play.ResumeSavedRun()
+	if not buildUI() then return false end
+	local save = SU.currentSave()
+	if not save then return false end
+	activeStageId = save.stage
+	activeDifficulty = save.difficulty
+	activeCharacter = save.character
+	activeShotType = save.shot
+	persistSelection("stage", activeStageId)
+	persistSelection("difficulty", activeDifficulty)
+	persistSelection("character", activeCharacter)
+	persistSelection("shot", activeShotType)
+	refreshStageData()
+	if not stageData then
+		if T.Save then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
+		return false
+	end
+	refreshStageLabels()
+	preloadStageTextures()
+	prewarmPools()
+	newSimulation({ seed = save.seed, restore = save })
+	SU.captureProgress("resume")
+	phase = "playing"
+	overlay:Hide()
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	hideDialogue()
+	if not Play.StartCapture() then
+		phase = "paused"
+		showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
+		refreshFooter()
+		return true
+	end
+	refreshFooter()
+	Play.Render()
+	return true
+end
+
+function Play.GetSavedRun()
+	return SU.currentSave()
+end
+
+function Play.DescribeSave(save)
+	save = save or SU.currentSave()
+	if not save then return "No saved run." end
+	return SU.saveSummaryLine(save)
+end
+
 function Play.Resume()
 	if phase == "hidden" or phase == "menu" then
 		Play.Restart()
@@ -1472,6 +1792,7 @@ function Play.Resume()
 	if phase == "paused" and sim then
 		phase = "playing"
 		overlay:Hide()
+		if settingsUI.panel then settingsUI.panel:Hide() end
 		if not Play.StartCapture() then
 			phase = "paused"
 			showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
@@ -1493,11 +1814,13 @@ function Play.Open()
 	if phase == "hidden" then
 		phase = "menu"
 		Play.StopCapture()
+		if settingsUI.panel then settingsUI.panel:Hide() end
 		hideDialogue()
 		local sid, shortName = stageInfo()
+		local save = SU.currentSave()
 		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
 			menuDescription(sid, shortName),
-			"Start Stage " .. sid, false, true)
+			"Start Stage " .. sid, false, true, save ~= nil)
 		frame:Show()
 		refreshFooter()
 		Play.Render()
@@ -1516,13 +1839,17 @@ function Play.SetStage(id)
 		refreshStageLabels()
 		return true
 	end
+	local hadRun = sim ~= nil and (phase == "playing" or phase == "paused")
+	if frame and phase ~= "hidden" and hadRun then
+		SU.captureProgress("close")
+	end
 	activeStageId = id
 	refreshStageData()
 	local db = rawget(_G, "FlightpathTouhouDB")
 	if type(db) == "table" and type(db.play) == "table" then db.play.stage = id end
 	if frame then
 		if phase ~= "hidden" then
-			Play.Close()
+			Play.Close(false)
 			Play.Open()
 		else
 			refreshStageLabels()
@@ -1596,9 +1923,13 @@ function Play.ListStages()
 	return out
 end
 
-function Play.Close()
+function Play.Close(saveReason)
+	if sim and (phase == "playing" or phase == "paused") and saveReason ~= false then
+		SU.captureProgress(type(saveReason) == "string" and saveReason or "close")
+	end
 	Play.StopCapture()
 	hideDialogue()
+	if settingsUI.panel then settingsUI.panel:Hide() end
 	if overlay then overlay:Hide() end
 	if frame then frame:Hide() end
 	phase = "hidden"
@@ -1617,7 +1948,13 @@ function Play.OnKeyDown(key)
 	if not capturing or phase ~= "playing" then return end
 	if held[key] then return end
 	held[key] = true
-	if key == "ESCAPE" or key == "P" then
+	local pauseKey = key == "ESCAPE"
+	if not pauseKey and T.Settings and T.Settings.KeyIs then
+		pauseKey = T.Settings.KeyIs("pause", key)
+	elseif not pauseKey then
+		pauseKey = key == "P"
+	end
+	if pauseKey then
 		Play.Pause("paused")
 		return
 	end
@@ -1634,15 +1971,28 @@ function Play.OnKeyUp(key)
 	held[key] = nil
 end
 
+function SU.keyHeld(action)
+	local keys = SU.currentKeys()
+	local primary = keys[action]
+	if primary and held[primary] then return true end
+	if T.Settings and primary == T.Settings.DEFAULTS[action] then
+		local alts = T.Settings.ALT_KEYS[action] or {}
+		for i = 1, #alts do
+			if held[alts[i]] then return true end
+		end
+	end
+	return false
+end
+
 local function buildInput()
 	return {
-		left = held.LEFT or held.A or false,
-		right = held.RIGHT or held.D or false,
-		up = held.UP or held.W or false,
-		down = held.DOWN or held.S or false,
-		focus = held.LSHIFT or held.RSHIFT or false,
-		shoot = held.Z or false,
-		bomb = held.X or false,
+		left = SU.keyHeld("left"),
+		right = SU.keyHeld("right"),
+		up = SU.keyHeld("up"),
+		down = SU.keyHeld("down"),
+		focus = SU.keyHeld("focus"),
+		shoot = SU.keyHeld("shoot"),
+		bomb = SU.keyHeld("bomb"),
 	}
 end
 
@@ -1689,6 +2039,13 @@ function Play.OnUpdate(elapsed)
 		if clearTicks >= 30 then
 			onStageClear()
 			return
+		end
+		saveState.checkpointTimer = saveState.checkpointTimer + 1
+		if saveState.checkpointTimer >= saveState.interval then
+			saveState.checkpointTimer = 0
+			if not (combat and combat.StageClearReady and combat:StageClearReady()) then
+				SU.captureProgress("checkpoint")
+			end
 		end
 		if sim.msgActive then
 			accumulator = 0
@@ -1828,7 +2185,7 @@ local function processSoundCue(v, id)
 	v._soundCount = v._soundCount + 1
 	local audio = stageAudio()
 	local slot = audio and audio.sfx and audio.sfx[id]
-	if slot and slot.path and type(PlaySoundFile) == "function" then
+	if slot and slot.path and SU.sfxEnabled() and type(PlaySoundFile) == "function" then
 		local ok = pcall(PlaySoundFile, slot.path, "SFX")
 		if not ok then pcall(PlaySoundFile, slot.path) end
 		v.sfxPlayed = (v.sfxPlayed or 0) + 1
@@ -2745,6 +3102,52 @@ function Play.Render()
 	setText(hud.graze, string.format("Graze %d   Items %d", sim.graze or 0, sim.itemsCollected or 0))
 end
 
+------------------------------------------------------------------------ settings panel API
+function Play.IsSettingsOpen()
+	return settingsUI.panel ~= nil and settingsUI.panel:IsShown()
+end
+
+function Play.RefreshSettings()
+	SU.refreshSettingsLabels()
+	SU.refreshFooterSafe()
+end
+
+function Play.RefreshMenu()
+	if not frame then return end
+	refreshStageLabels()
+	if phase == "menu" and overlay and overlay:IsShown() then
+		local sid, shortName = stageInfo()
+		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
+			menuDescription(sid, shortName),
+			"Start Stage " .. sid, false, true, SU.currentSave() ~= nil)
+		SU.refreshFooterSafe()
+	end
+end
+
+function Play.OpenSettings()
+	if not buildUI() then return false end
+	if phase == "hidden" then
+		if not Play.Open() then return false end
+	end
+	if phase == "playing" then Play.Pause("paused") end
+	if not settingsUI.panel then return false end
+	SU.refreshSettingsLabels()
+	settingsUI.panel:Show()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.CloseSettings()
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.ToggleSettings()
+	if Play.IsSettingsOpen() then return Play.CloseSettings() end
+	return Play.OpenSettings()
+end
+
 ------------------------------------------------------------------------ inspection (tests)
 function Play.IsShown()
 	return frame ~= nil and frame:IsShown()
@@ -2759,11 +3162,27 @@ function Play._GetCombat() return combat end
 function Play._GetButtons()
 	return {
 		resume = cardResume, restart = cardRestart, close = cardClose,
+		continue = cardContinue,
 		stagePrev = stagePrevBtn, stageNext = stageNextBtn,
 		shotPrev = shotPrevBtn, shotNext = shotNextBtn,
 		diffPrev = diffPrevBtn, diffNext = diffNextBtn,
 		pause = pauseBtn, restartFooter = restartBtn, closeFooter = closeBtn,
+		settingsFooter = settingsUI.footerBtn,
 	}
+end
+function Play._GetSettingsButtons()
+	return {
+		footer = settingsUI.footerBtn,
+		music = settingsUI.buttons.music, sfx = settingsUI.buttons.sfx,
+		autoOpen = settingsUI.buttons.autoOpen, autoClose = settingsUI.buttons.autoClose,
+		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
+		keyPrev = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].prev end,
+		keyNext = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].next end,
+		keyValue = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].value end,
+	}
+end
+function Play._GetSave()
+	return SU.currentSave()
 end
 function Play._GetStageLabel() return stageSelectLabel and stageSelectLabel:GetText() or "" end
 function Play._GetShotLabel() return shotSelectLabel and shotSelectLabel:GetText() or "" end

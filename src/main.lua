@@ -110,6 +110,7 @@ local function ensureDB()
 	end
 	FlightpathTouhouDB = db
 	T.DB = db
+	if T.Settings and T.Settings.Ensure then T.Settings.Ensure() end
 	return db
 end
 
@@ -569,11 +570,75 @@ local function stage1Command(message)
 		local current = T.Flight.Settings()[key]
 		if arg == "on" or arg == "off" then
 			T.Flight.Set(key, arg == "on")
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
 			T.Print(cmd .. ": " .. arg)
 		elseif arg == "" or arg == "status" then
 			T.Print(cmd .. ": " .. (current and "on" or "off"))
 		else
 			T.Print("usage: /fpttouhou " .. cmd .. " on|off")
+		end
+	elseif cmd == "music" or cmd == "sfx" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local current = T.Settings.GetBool(cmd)
+		if arg == "on" or arg == "off" then
+			T.Settings.SetBool(cmd, arg == "on")
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print(cmd .. ": " .. arg)
+		elseif arg == "" or arg == "status" then
+			T.Print(cmd .. ": " .. (current and "on" or "off"))
+		else
+			T.Print("usage: /fpttouhou " .. cmd .. " on|off")
+		end
+	elseif cmd == "settings" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		if T.Play.OpenSettings() then
+			T.Print("Settings panel opened (music, SFX, auto-open/close and key remapping).")
+		else
+			T.Print("Could not open the settings panel.")
+		end
+	elseif cmd == "key" or cmd == "keys" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local action, key = arg:match("^%s*(%S*)%s*(%S*)")
+		action = (action or ""):lower()
+		key = key or ""
+		if action == "" then
+			local lines = {}
+			for _, name in ipairs(T.Settings.KEY_ACTIONS) do
+				lines[#lines + 1] = name .. "=" .. tostring(T.Settings.GetKey(name))
+			end
+			T.Print("Keys: " .. table.concat(lines, " "))
+			T.Print("usage: /fpttouhou key <up|down|left|right|shoot|bomb|focus|pause> <key>")
+		elseif not T.Settings.DEFAULTS[action] then
+			T.Print("Unknown key action '" .. action .. "'. Use up, down, left, right, shoot, bomb, focus or pause.")
+		elseif key == "" then
+			local current = T.Settings.GetKey(action)
+			T.Print("Key " .. action .. ": " .. current .. " (" .. T.Settings.KeyLabel(current) .. ")")
+		elseif T.Settings.SetKey(action, key) then
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			local current = T.Settings.GetKey(action)
+			T.Print("Key " .. action .. ": " .. current .. " (" .. T.Settings.KeyLabel(current) .. ")")
+		else
+			T.Print("Invalid key '" .. key .. "' for " .. action .. ". Use an accepted key name such as Z, X, C, V, B, SPACE, ENTER, TAB, LSHIFT, RSHIFT, LCTRL, UP/DOWN/LEFT/RIGHT or W/A/S/D.")
+		end
+	elseif cmd == "save" then
+		if not T.Save then T.Print("Save module is not loaded.") return end
+		if arg == "clear" or arg == "discard" then
+			T.Save.Clear(rawget(_G, "FlightpathTouhouDB"))
+			if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
+			T.Print("Saved run cleared.")
+		else
+			if T.Play and T.Play.DescribeSave then
+				T.Print(T.Play.DescribeSave())
+			else
+				T.Print("No saved run.")
+			end
+		end
+	elseif cmd == "resume" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		if T.Play.ResumeSavedRun and T.Play.ResumeSavedRun() then
+			T.Print("Resumed saved run.")
+		else
+			T.Print("No compatible saved run.")
 		end
 	elseif cmd == "debug" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
@@ -600,6 +665,12 @@ local function stage1Command(message)
 		T.Print("/fpttouhou difficulty [easy|normal|hard|lunatic] - select difficulty for Stages 1-6")
 		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
 		T.Print("/fpttouhou autoclose on|off - close on landing (off leaves the paused card open)")
+		T.Print("/fpttouhou music on|off - toggle stage/boss BGM (also in the Settings panel)")
+		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
+		T.Print("/fpttouhou settings - open the Settings panel (toggles + key remap)")
+		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
+		T.Print("/fpttouhou save [clear] - show or clear the saved stage-start run")
+		T.Print("/fpttouhou resume - resume the saved stage-start run")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")

@@ -1,9 +1,11 @@
--- Flightpath Touhou: taxi-flight lifecycle integration for the Stage 1 window.
+-- Flightpath Touhou: taxi-flight lifecycle integration for the play window.
 --
 -- Polls UnitOnTaxi with a two-sample start debounce, opens the play window on
 -- takeoff (when autoOpen is on), pauses on combat/loading/death, and on landing
 -- releases the keyboard and either closes the window (autoClose on) or leaves
--- the paused card visible (autoClose off). No mid-stage save yet.
+-- the paused card visible (autoClose off). Runs are saved on stage start,
+-- pause, periodic checkpoints and landing/close as a plain-data stage-start
+-- snapshot (Resume Run restarts the stage with the saved seed and resources).
 local T = FlightpathTouhou
 local Flight = {}
 T.Flight = Flight
@@ -17,6 +19,9 @@ local initialized = false
 local pollFrame, eventFrame
 
 local function ensureDB()
+	if T.Settings and T.Settings.Ensure then
+		return T.Settings.Ensure()
+	end
 	local db = FlightpathTouhouDB
 	if type(db) ~= "table" then db = {} end
 	if type(db.play) ~= "table" then db.play = {} end
@@ -32,8 +37,12 @@ function Flight.Settings()
 end
 
 function Flight.Set(key, value)
+	if T.Settings and T.Settings.SetBool then
+		return T.Settings.SetBool(key, value)
+	end
 	local play = ensureDB()
 	play[key] = value and true or false
+	return play[key]
 end
 
 function Flight.IsFlightActive()
@@ -66,7 +75,7 @@ local function startFlight()
 	if play.autoOpen and T.Play and T.Play.Open then
 		if not T.Play.IsShown() then
 			if T.Play.Open() then
-				T.Print("Taxi flight started - Stage 1 card opened. Click Start Stage 1 to play.")
+				T.Print("Taxi flight started - Stage 1 card opened. Click Start Stage 1 or Resume Run.")
 			end
 		end
 	end
@@ -78,13 +87,13 @@ local function endFlight()
 	local play = ensureDB()
 	if not (T.Play and T.Play.IsShown and T.Play.IsShown()) then return end
 	if T.Play._GetPhase and T.Play._GetPhase() == "playing" then
-		T.Play.Pause("flight ended")
+		T.Play.Pause("flight ended", "landing")
 	end
 	if play.autoClose then
-		T.Play.Close()
-		T.Print("Flight ended - Stage 1 closed and keyboard released.")
+		T.Play.Close("landing")
+		T.Print("Flight ended - Stage 1 closed; run saved (Resume Run).")
 	else
-		T.Print("Flight ended - Stage 1 paused; the card stays open.")
+		T.Print("Flight ended - Stage 1 paused; the card stays open (run saved).")
 	end
 end
 
