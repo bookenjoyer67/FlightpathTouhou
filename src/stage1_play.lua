@@ -1258,6 +1258,7 @@ SU.releaseAll = function(reason)
 	SU.drawSheetValid = {}
 	SU.drawSheetPath = {}
 	SU.sheetEpoch = (SU.sheetEpoch or 0) + 1
+	SU.bgSortScratch = nil
 	local freedHudKeys = 0
 	for _ in pairs(SU.hudCache) do freedHudKeys = freedHudKeys + 1 end
 	SU.hudCache = {}
@@ -5372,6 +5373,265 @@ local function laserBaseSprite(v, spriteIdx)
 	return got
 end
 
+-- Background cell ordering (0.51.0): cells are emitted as a small number of
+-- contiguous equal-z runs (one per layered object/instance). Sort the runs
+-- rather than the cells: a near-linear scan + tiny run insertion avoids both
+-- table.sort's per-comparison Lua calls and O(n^2) insertion over equal-z
+-- blocks. Reorders the shared quads array in place and returns it.
+SU.bgSortScratch = nil
+SU.sortBackgroundCells = function(quads)
+	local n = #quads
+	if n < 1 then return quads end
+	-- Background cells are emitted as a small number of contiguous equal-z
+	-- runs (one per layered object/instance). Sort the runs rather than the
+	-- cells: a near-linear scan + tiny run insertion avoids both table.sort's
+	-- per-comparison Lua calls and O(n^2) insertion over equal-z blocks.
+	local sc = SU.bgSortScratch
+	if not sc then
+		sc = { cells = {}, rs = {}, rn = {}, rz = {}, rl = {}, cap = 0 }
+		SU.bgSortScratch = sc
+	end
+	local rs, rn, rz, rl = sc.rs, sc.rn, sc.rz, sc.rl
+	local r = 0
+	local sorted = true
+	local i = 1
+	local prevZ, prevL
+	while i <= n do
+		local qi = quads[i]
+		local z = qi.z
+		local zl = qi.zLevel or 0
+		local j = i + 1
+		while j <= n do
+			local qj = quads[j]
+			local qz = qj.z
+			local ql = qj.zLevel or 0
+			if qz ~= z or ql ~= zl then break end
+			j = j + 1
+		end
+		if prevZ ~= nil and (z < prevZ or (z == prevZ and zl < prevL)) then
+			sorted = false
+		end
+		r = r + 1
+		if r > sc.cap then
+			local nc = r * 2
+			for k = sc.cap + 1, nc do
+				rs[k], rn[k], rz[k], rl[k] = 0, 0, 0, 0
+			end
+			sc.cap = nc
+		end
+		rs[r], rn[r], rz[r], rl[r] = i, j - i, z, zl
+		prevZ, prevL = z, zl
+		i = j
+	end
+	if not sorted then
+		local cells = sc.cells
+		if #cells < n then
+			for k = #cells + 1, n do cells[k] = false end
+		end
+		for k = 1, n do cells[k] = quads[k] end
+		for ri = 2, r do
+			local s0, n0, z0, l0 = rs[ri], rn[ri], rz[ri], rl[ri]
+			local j = ri - 1
+			while j >= 1 do
+				local zj, lj = rz[j], rl[j]
+				if zj > z0 or (zj == z0 and lj > l0) then
+					local sj, nj = rs[j], rn[j]
+					rs[j + 1], rn[j + 1], rz[j + 1], rl[j + 1] = sj, nj, zj, lj
+					j = j - 1
+				else
+					break
+				end
+			end
+			rs[j + 1], rn[j + 1], rz[j + 1], rl[j + 1] = s0, n0, z0, l0
+		end
+		local outIdx = 1
+		for ri = 1, r do
+			local s0, n0 = rs[ri], rn[ri]
+			for k = s0, s0 + n0 - 1 do
+				quads[outIdx] = cells[k]
+				outIdx = outIdx + 1
+			end
+		end
+	end
+	return quads
+end
+
+-- Background cell fast draw path (0.51.0): draws every cell with the exact
+-- fog split/clipping/pool placement inlined, avoiding drawClippedRect ->
+-- drawRect -> getPool -> placeOnPool calls per cell and the per-cell
+-- Bg.FogBlend call. Behaviour, draw order, counters and stale-region hiding
+-- are identical to the general path.
+SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
+	local n = #quads
+	if n < 1 then return end
+	SU.sortBackgroundCells(quads)
+	local perf = SU.perf
+	local valid = SU.drawSheetValid["bg_objects"]
+	local pool = valid and getPool("bg", "bg_objects") or nil
+	local fogPool = nil
+	if pool then
+		pool = SU.poolLookup["bg"]["bg_objects"]
+		if not pool or pool.epoch ~= SU.sheetEpoch then pool = getPool("bg", "bg_objects") end
+	end
+	local ix0, iy0, ix1, iy1 = 0, 0, 0, 0
+	for i = 1, n do
+		local q = quads[i]
+		local qx, qy, qw, qh = q.x, q.y, q.w, q.h
+		if qx < PF_W and qx + qw > 0 and qy < PF_H and qy + qh > 0 then
+			local fog = tonumber(q.fog) or 0
+			local qr, qg, qb, ar, ag, ab
+			if fog <= 0.001 then
+				qr, qg, qb = q.r, q.g, q.b
+				ar, ag, ab = 0, 0, 0
+			else
+				if fog > 1 then fog = 1 end
+				local keep = 1 - fog
+				local alpha = q.a
+				if alpha == nil then alpha = 1 end
+				if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
+				local scale = fog * alpha
+				qr, qg, qb = q.r * keep, q.g * keep, q.b * keep
+				ar, ag, ab = (fogR or 0) * scale, (fogG or 0) * scale, (fogB or 0) * scale
+			end
+			if fog > 0.001 then
+				stats.bgFogged = stats.bgFogged + 1
+			end
+			local drew = false
+			if pool and q.a > 0 and qw > 0 and qh > 0 then
+				ix0, iy0 = max(qx, 0), max(qy, 0)
+				ix1, iy1 = min(qx + qw, PF_W), min(qy + qh, PF_H)
+				if ix1 > ix0 and iy1 > iy0 then
+					local w, h = ix1 - ix0, iy1 - iy0
+					local u0, v0, u1, v1 = q.u0, q.v0, q.u1, q.v1
+					if ix0 ~= qx or iy0 ~= qy or ix1 ~= qx + qw or iy1 ~= qy + qh then
+						local fx0, fx1 = (ix0 - qx) / qw, (ix1 - qx) / qw
+						local fy0, fy1 = (iy0 - qy) / qh, (iy1 - qy) / qh
+						u0, u1 = u0 + (u1 - u0) * fx0, u0 + (u1 - u0) * fx1
+						v0, v1 = v0 + (v1 - v0) * fy0, v0 + (v1 - v0) * fy1
+					end
+					local dn = drawCounts[pool.id] + 1
+					drawCounts[pool.id] = dn
+					perf.drawCalls = perf.drawCalls + 1
+					local tex = pool.items[dn]
+					if not tex then tex = poolTake(pool, dn) end
+					if tex then
+						drew = true
+						local px, py = PF_X + ix0, PF_Y + iy0
+						if tex._px ~= px or tex._py ~= py then
+							tex._px, tex._py = px, py
+							tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", px, -py)
+							perf.pointUpdates = perf.pointUpdates + 1
+						end
+						if tex._w ~= w or tex._h ~= h then
+							tex._w, tex._h = w, h
+							tex:SetSize(w, h)
+							perf.sizeUpdates = perf.sizeUpdates + 1
+						end
+						if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
+							tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
+							tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+							perf.texcoordUpdates = perf.texcoordUpdates + 1
+						end
+						if tex._cr ~= qr or tex._cg ~= qg or tex._cb ~= qb or tex._ca ~= q.a then
+							tex._cr, tex._cg, tex._cb, tex._ca = qr, qg, qb, q.a
+							tex:SetVertexColor(qr, qg, qb, q.a)
+							perf.colorUpdates = perf.colorUpdates + 1
+						end
+						local wantBlend = q.blendAdd and "ADD" or "BLEND"
+						if tex._wantBlend ~= wantBlend then
+							tex._wantBlend = wantBlend
+							perf.blendUpdates = perf.blendUpdates + 1
+							if tex.SetBlendMode then
+								local ok = pcall(tex.SetBlendMode, tex, wantBlend)
+								if not ok and q.blendAdd then
+									pcall(tex.SetBlendMode, tex, "BLEND")
+									tex._wantBlend = "BLEND"
+								end
+							end
+						end
+						if tex._rot ~= 0 then
+							tex._rot = 0
+							perf.rotationUpdates = perf.rotationUpdates + 1
+							if rotationSupported and tex.SetRotation then
+								local ok = pcall(tex.SetRotation, tex, 0)
+								if not ok then rotationSupported = false end
+							end
+						end
+						if not tex._shown then
+							tex._shown = true
+							tex:Show()
+							perf.showUpdates = perf.showUpdates + 1
+						end
+					end
+				end
+			end
+			stats.bgDrawn = stats.bgDrawn + 1
+			if (ar + ag + ab) > 1e-5 then
+				local ix0f, iy0f = max(qx, 0), max(qy, 0)
+				local ix1f, iy1f = min(qx + qw, PF_W), min(qy + qh, PF_H)
+				if qw > 0 and qh > 0 and ix1f > ix0f and iy1f > iy0f
+					and not (ar <= 0 and ag <= 0 and ab <= 0) then
+					if not fogPool then fogPool = SU.getFogPool() end
+					local fn = drawCounts[fogPool.id] + 1
+					drawCounts[fogPool.id] = fn
+					perf.drawCalls = perf.drawCalls + 1
+					local tex = fogPool.items[fn]
+					if not tex then tex = poolTake(fogPool, fn) end
+					if tex then
+						local px, py = PF_X + ix0f, PF_Y + iy0f
+						if tex._px ~= px or tex._py ~= py then
+							tex._px, tex._py = px, py
+							tex:SetPoint("TOPLEFT", fogPool.layer, "TOPLEFT", px, -py)
+							perf.pointUpdates = perf.pointUpdates + 1
+						end
+						local w, h = ix1f - ix0f, iy1f - iy0f
+						if tex._w ~= w or tex._h ~= h then
+							tex._w, tex._h = w, h
+							tex:SetSize(w, h)
+							perf.sizeUpdates = perf.sizeUpdates + 1
+						end
+						if tex._u0 ~= 0 or tex._v0 ~= 0 or tex._u1 ~= 1 or tex._v1 ~= 1 then
+							tex._u0, tex._v0, tex._u1, tex._v1 = 0, 0, 1, 1
+							tex:SetTexCoord(0, 0, 0, 1, 1, 0, 1, 1)
+							perf.texcoordUpdates = perf.texcoordUpdates + 1
+						end
+						if tex._cr ~= ar or tex._cg ~= ag or tex._cb ~= ab or tex._ca ~= 1 then
+							tex._cr, tex._cg, tex._cb, tex._ca = ar, ag, ab, 1
+							tex:SetVertexColor(ar, ag, ab, 1)
+							perf.colorUpdates = perf.colorUpdates + 1
+						end
+						if tex._wantBlend ~= "ADD" then
+							tex._wantBlend = "ADD"
+							perf.blendUpdates = perf.blendUpdates + 1
+							if tex.SetBlendMode then
+								local ok = pcall(tex.SetBlendMode, tex, "ADD")
+								if not ok then
+									pcall(tex.SetBlendMode, tex, "BLEND")
+									tex._wantBlend = "BLEND"
+								end
+							end
+						end
+						if tex._rot ~= 0 then
+							tex._rot = 0
+							perf.rotationUpdates = perf.rotationUpdates + 1
+							if rotationSupported and tex.SetRotation then
+								local ok = pcall(tex.SetRotation, tex, 0)
+								if not ok then rotationSupported = false end
+							end
+						end
+						if not tex._shown then
+							tex._shown = true
+							tex:Show()
+							perf.showUpdates = perf.showUpdates + 1
+						end
+					end
+					stats.bgFogAdd = stats.bgFogAdd + 1
+				end
+			end
+		end
+	end
+end
+
 ------------------------------------------------------------------------ rendering
 function Play.Render()
 	if not frame or not view then return end
@@ -5434,34 +5694,10 @@ function Play.Render()
 	stats.bgBudget = Bg.CELL_BUDGET
 	stats.bgTolerance = Bg.CELL_TOLERANCE
 	stats.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
-	table.sort(quads, SU.compareBgQuads)
 	local fogR = v.bg.fogR / 255
 	local fogG = v.bg.fogG / 255
 	local fogB = v.bg.fogB / 255
-	for i = 1, #quads do
-		local q = quads[i]
-		if q.x < PF_W and q.x + q.w > 0 and q.y < PF_H and q.y + q.h > 0 then
-			-- Exact linear depth fog (0.37.0): base texture * (1 - fog), then
-			-- an additive fog-colour quad adds fogColor * fog * alpha (the
-			-- source D3D linear-fog blend). Black/dark fog has a zero additive
-			-- term, so it remains a pure vertex-colour darkening with no extra
-			-- draw; bright fog (Stage 3 sky, Stage 6 pink) now brightens
-			-- toward the fog colour instead of staying darkened by the texture.
-			local fog = tonumber(q.fog) or 0
-			local qr, qg, qb, ar, ag, ab = Bg.FogBlend(
-				q.r, q.g, q.b, q.a, fog, fogR, fogG, fogB)
-			if fog > 0.001 then
-				stats.bgFogged = stats.bgFogged + 1
-			end
-			drawClippedRect("bg", q.sheet, q.x, q.y, q.w, q.h,
-				q.u0, q.v0, q.u1, q.v1, qr, qg, qb, q.a, 0, q.blendAdd,
-				0, 0, PF_W, PF_H)
-			stats.bgDrawn = stats.bgDrawn + 1
-			if (ar + ag + ab) > 1e-5 and SU.drawFogRect(q.x, q.y, q.w, q.h, ar, ag, ab) then
-				stats.bgFogAdd = stats.bgFogAdd + 1
-			end
-		end
-	end
+	SU.drawBackgroundCells(quads, stats, fogR, fogG, fogB)
 
 	-- Spellcard declaration background (eff01 cloud tiled over the playfield).
 	if sim.spellcardActive and v.spellVM and v.spellVM.visible then
@@ -6345,6 +6581,9 @@ function Play._GetRenderCaches()
 		footerCache = SU.footerCache,
 		fileCacheKey = SU.fileCacheKey,
 		compareBgQuads = SU.compareBgQuads,
+		sortBackgroundCells = SU.sortBackgroundCells,
+		drawBackgroundCells = SU.drawBackgroundCells,
+		bgSortScratch = SU.bgSortScratch,
 	}
 end
 function Play._GetPreloadStats() return preloadStats end

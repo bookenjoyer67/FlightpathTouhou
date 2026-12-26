@@ -70,7 +70,7 @@ function Bg.New(std, anmData)
 	bg.facingFinalX, bg.facingFinalY, bg.facingFinalZ = 0, 0, 1
 
 	for oi, obj in ipairs(std.objectList or {}) do
-		local o = { def = obj, active = true, quads = {} }
+		local o = { def = obj, active = true, quads = {}, _geomDirty = true, _staticsDirty = true }
 		for qi, q in ipairs(obj.quads or {}) do
 			local vm = Anm.NewVM("bg_objects", q.anmScript)
 			vm.quad = q
@@ -88,6 +88,8 @@ local function updateObjects(bg)
 			for _, vm in ipairs(o.quads) do
 				if not vm.finished then
 					Anm.Step(vm)
+					o._geomDirty = true
+					o._staticsDirty = true
 					if not vm.finished then unfinished = unfinished + 1 end
 				end
 			end
@@ -284,6 +286,7 @@ local function reduceAngle(a)
 	return a - k * PI, k
 end
 
+local camScratch = {}
 local function buildCamera(bg)
 	local fx = tonumber(bg.facingX) or 0
 	local fy = tonumber(bg.facingY) or 0
@@ -303,14 +306,14 @@ local function buildCamera(bg)
 	local yz = -fwdy * ax
 	-- SetupCamera: eye=(W/2, -H/2, -CAM*facingZ), target=(W/2+fx, -H/2+fy, 0)
 	local ez = -CAM * fz
-	return {
-		fwdx = fwdx, fwdy = fwdy, fwdz = fwdz,
-		ax = ax, ay = 0, az = az,
-		yx = yx, yy = yy, yz = yz,
-		ez = ez,
-		pitched = (abs(fwdx) > 1e-6 or abs(fwdy) > 1e-6),
-		yaw = (abs(az) > 1e-6),
-	}
+	local cam = camScratch
+	cam.fwdx, cam.fwdy, cam.fwdz = fwdx, fwdy, fwdz
+	cam.ax, cam.ay, cam.az = ax, 0, az
+	cam.yx, cam.yy, cam.yz = yx, yy, yz
+	cam.ez = ez
+	cam.pitched = (abs(fwdx) > 1e-6 or abs(fwdy) > 1e-6)
+	cam.yaw = (abs(az) > 1e-6)
+	return cam
 end
 
 -- Camera-space transform (vb = view-space depth along the camera forward).
@@ -370,6 +373,16 @@ end
 -- substeps, then pass 2 emits every cell in draw order.
 local jobPool = {}
 local jobCount = 0
+-- Reused cell-writer / grid-vertex / near-clip scratch buffers (0.51.0):
+-- steady CollectQuads calls allocate no closure/table/points per cell.
+local gridCap = 64
+local gX, gY, gZ, gSx, gSy, gU, gV = {}, {}, {}, {}, {}, {}, {}
+for i = 1, gridCap do
+	gX[i], gY[i], gZ[i], gSx[i], gSy[i], gU[i], gV[i] = 0, 0, 0, 0, 0, 0, 0
+end
+local clipPX, clipPY, clipPZ = { 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0, 0, 0 }
+local clipIdx = { 0, 0, 0, 0 }
+local polyPX, polyPY, polyPZ = { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }
 
 -- Release the pooled per-quad job tables (held at module level across frames)
 -- when the play window is closed and idle. Returns the number freed.
@@ -403,52 +416,59 @@ end
 local collectStamp = 0
 local function computeObjectBounds(obj, cam)
 	local min, max, abs = math.min, math.max, math.abs
-	local loX, hiX, loY, hiY, loZ, hiZ = 1e30, -1e30, 1e30, -1e30, 1e30, -1e30
-	local any = false
-	for _, vm in ipairs(obj.quads) do
-		local q = vm.quad
-		local sp = vm.sprite
-		if vm.visible and sp then
-			local sx, sy = vm.scaleX, vm.scaleY
-			if q.size[1] ~= 0 then sx = q.size[1] / sp.w end
-			if q.size[2] ~= 0 then sy = q.size[2] / sp.h end
-			local wSigned, hSigned = sp.w * sx, sp.h * sy
-			local aw, ah = abs(wSigned), abs(hSigned)
-			if aw > 0.001 and ah > 0.001 then
-				if floor(tonumber(vm.autoRotate) or 0) == 2 then
-					obj._boundsMode = 2
-					return
+	if obj._geomDirty or obj._boundsMode == nil then
+		local loX, hiX, loY, hiY, loZ, hiZ = 1e30, -1e30, 1e30, -1e30, 1e30, -1e30
+		local any = false
+		for _, vm in ipairs(obj.quads) do
+			local q = vm.quad
+			local sp = vm.sprite
+			if vm.visible and sp then
+				local sx, sy = vm.scaleX, vm.scaleY
+				if q.size[1] ~= 0 then sx = q.size[1] / sp.w end
+				if q.size[2] ~= 0 then sy = q.size[2] / sp.h end
+				local wSigned, hSigned = sp.w * sx, sp.h * sy
+				local aw, ah = abs(wSigned), abs(hSigned)
+				if aw > 0.001 and ah > 0.001 then
+					if floor(tonumber(vm.autoRotate) or 0) == 2 then
+						obj._boundsMode = 2
+						obj._geomDirty = false
+						return
+					end
+					local hw, hh = aw / 2, ah / 2
+					local lcx = q.pos[1]
+					if vm.anchorLeft then lcx = lcx + min(0, wSigned) + hw end
+					local lcy = -q.pos[2]
+					if vm.anchorTop then lcy = lcy - (min(0, hSigned) + hh) end
+					local lcz = q.pos[3]
+					local r = math.sqrt(hw * hw + hh * hh)
+					local x0, x1 = lcx - r, lcx + r
+					local y0, y1 = lcy - r, lcy + r
+					local z0, z1 = lcz - r, lcz + r
+					if x0 < loX then loX = x0 end
+					if x1 > hiX then hiX = x1 end
+					if y0 < loY then loY = y0 end
+					if y1 > hiY then hiY = y1 end
+					if z0 < loZ then loZ = z0 end
+					if z1 > hiZ then hiZ = z1 end
+					any = true
 				end
-				local hw, hh = aw / 2, ah / 2
-				local lcx = q.pos[1]
-				if vm.anchorLeft then lcx = lcx + min(0, wSigned) + hw end
-				local lcy = -q.pos[2]
-				if vm.anchorTop then lcy = lcy - (min(0, hSigned) + hh) end
-				local lcz = q.pos[3]
-				local r = math.sqrt(hw * hw + hh * hh)
-				local x0, x1 = lcx - r, lcx + r
-				local y0, y1 = lcy - r, lcy + r
-				local z0, z1 = lcz - r, lcz + r
-				if x0 < loX then loX = x0 end
-				if x1 > hiX then hiX = x1 end
-				if y0 < loY then loY = y0 end
-				if y1 > hiY then hiY = y1 end
-				if z0 < loZ then loZ = z0 end
-				if z1 > hiZ then hiZ = z1 end
-				any = true
 			end
 		end
+		if not any then
+			obj._boundsMode = 0
+			obj._geomDirty = false
+			return
+		end
+		obj._bhx, obj._bhy, obj._bhz = (hiX - loX) / 2, (hiY - loY) / 2, (hiZ - loZ) / 2
+		obj._bcx, obj._bcy, obj._bcz = (loX + hiX) / 2, (loY + hiY) / 2, (loZ + hiZ) / 2
+		obj._boundsMode = 1
+		obj._geomDirty = false
 	end
-	if not any then
-		obj._boundsMode = 0
-		return
-	end
-	local hx, hy, hz = (hiX - loX) / 2, (hiY - loY) / 2, (hiZ - loZ) / 2
-	obj._bcx, obj._bcy, obj._bcz = (loX + hiX) / 2, (loY + hiY) / 2, (loZ + hiZ) / 2
+	if obj._boundsMode ~= 1 then return end
+	local hx, hy, hz = obj._bhx, obj._bhy, obj._bhz
 	obj._bex = abs(cam.ax) * hx + abs(cam.ay) * hy + abs(cam.az) * hz
 	obj._bey = abs(cam.yx) * hx + abs(cam.yy) * hy + abs(cam.yz) * hz
 	obj._bez = abs(cam.fwdx) * hx + abs(cam.fwdy) * hy + abs(cam.fwdz) * hz
-	obj._boundsMode = 1
 end
 
 -- Per-object quad statics (0.47.0): repeated STD instances share the same
@@ -539,6 +559,7 @@ local function prepareObjectQuads(obj)
 			s.valid = false
 		end
 	end
+	obj._staticsDirty = false
 end
 
 function Bg.CollectQuads(bg, out)
@@ -558,38 +579,6 @@ function Bg.CollectQuads(bg, out)
 	local coarsened, dropped, refined, culled, instCulled = 0, 0, 0, 0, 0
 	local positionCull = Bg.QUAD_CULL ~= false
 	local instanceCull = Bg.INSTANCE_CULL ~= false
-	local function emit(x0, y0, x1, y1, u0, v0, u1, v1,
-			r, g, b, a, blendAdd, z, zLevel, fog, vz, billboard)
-		if budget > 0 and used >= budget then
-			dropped = dropped + 1
-			return
-		end
-		used = used + 1
-		local q = out[used]
-		if not q then
-			q = {}
-			out[used] = q
-		end
-		q.sheet = "bg_objects"
-		q.x = x0
-		q.y = y0
-		q.w = x1 - x0
-		q.h = y1 - y0
-		q.u0 = u0
-		q.v0 = v0
-		q.u1 = u1
-		q.v1 = v1
-		q.r = r
-		q.g = g
-		q.b = b
-		q.a = a
-		q.blendAdd = blendAdd
-		q.z = z
-		q.zLevel = zLevel
-		q.fog = fog
-		q.vz = vz
-		q.billboard = billboard or nil
-	end
 	local cam = buildCamera(bg)
 	-- Localized camera basis for the hot projection/cell loops: inlining the
 	-- toCam/projWorld math avoids ~1500 Lua function calls and repeated
@@ -601,17 +590,6 @@ function Bg.CollectQuads(bg, out)
 	local fogNear = tonumber(bg.fogNear) or 200
 	local fogFar = tonumber(bg.fogFar) or 500
 	local fogSpan = fogFar - fogNear
-	local fogAt
-	if fogSpan <= 0 then
-		fogAt = function() return 0 end
-	else
-		fogAt = function(vz)
-			local f = (vz - fogNear) / fogSpan
-			if f < 0 then return 0 elseif f > 1 then return 1 end
-			return f
-		end
-	end
-
 	local usedBase = 0
 	jobCount = 0
 	collectStamp = collectStamp + 1
@@ -675,8 +653,7 @@ function Bg.CollectQuads(bg, out)
 		if skipInstance then
 			instCulled = instCulled + 1
 		else
-			if obj._staticStamp ~= stamp then
-				obj._staticStamp = stamp
+			if obj._staticsDirty or not obj._statics then
 				prepareObjectQuads(obj)
 			end
 			local zLevel = obj.def.zLevel or 0
@@ -786,7 +763,14 @@ function Bg.CollectQuads(bg, out)
 										j.u0, j.v0, j.u1, j.v1 = s.uL0, s.vT0, s.uR0, s.vB0
 										j.r, j.g, j.b, j.a = r, g, b, a
 										j.blendAdd, j.qz, j.zLevel = blendAdd, qz, zLevel
-										j.fog, j.vz = fogAt(pvz), pvz
+										local fog
+										if fogSpan <= 0 then
+											fog = 0
+										else
+											local f = (pvz - fogNear) / fogSpan
+											if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
+										end
+										j.fog, j.vz = fog, pvz
 									end
 								end
 							end
@@ -1187,12 +1171,49 @@ function Bg.CollectQuads(bg, out)
 		end
 	end
 
-	-- Emit all prepared cells in draw order.
+	-- Emit all prepared cells in draw order. Cell writes and fog clamps are
+	-- inlined here (0.51.0) instead of calling a per-call emit closure/fogAt
+	-- closure for every cell. Single-column strip jobs stream row boundaries
+	-- in locals; wider out-of-plane/yaw grids evaluate each bilinear grid
+	-- vertex and its projection once instead of four times per cell.
 	for i = 1, jobCount do
 		local j = jobPool[i]
 		if j.kind == 2 then
-			emit(j.x0, j.y0, j.x1, j.y1, j.u0, j.v0, j.u1, j.v1,
-				j.r, j.g, j.b, j.a, j.blendAdd, j.qz, j.zLevel, j.fog, j.vz, true)
+			local x0, y0, x1, y1 = j.x0, j.y0, j.x1, j.y1
+			local u0, v0, u1, v1 = j.u0, j.v0, j.u1, j.v1
+			local r, g, b, a = j.r, j.g, j.b, j.a
+			local blendAdd, qz, zLevel = j.blendAdd, j.qz, j.zLevel
+			local vzAvg = j.vz
+			local fog = j.fog
+			if budget > 0 and used >= budget then
+				dropped = dropped + 1
+			else
+				used = used + 1
+				local q = out[used]
+				if not q then
+					q = {}
+					out[used] = q
+				end
+				q.sheet = "bg_objects"
+				q.x = x0
+				q.y = y0
+				q.w = x1 - x0
+				q.h = y1 - y0
+				q.u0 = u0
+				q.v0 = v0
+				q.u1 = u1
+				q.v1 = v1
+				q.r = r
+				q.g = g
+				q.b = b
+				q.a = a
+				q.blendAdd = blendAdd
+				q.z = qz
+				q.zLevel = zLevel
+				q.fog = fog
+				q.vz = vzAvg
+				q.billboard = true
+			end
 		elseif j.single and j.nx == 1 and j.ny == 1 then
 			-- Single-cell fast path (0.47.0): the quad-level grid projection
 			-- already computed exact projected corners and camera depths at
@@ -1209,12 +1230,49 @@ function Bg.CollectQuads(bg, out)
 				local duuv = j.c11u - j.c10u - j.c01u + c00u
 				local dvu, dvv = j.c10v - c00v, j.c01v - c00v
 				local dvuv = j.c11v - j.c10v - j.c01v + c00v
-				local cu1 = c00u + duu * 1 + duv * 1 + duuv * 1
-				local cv1 = c00v + dvu * 1 + dvv * 1 + dvuv * 1
+				local u0 = c00u
+				local v0 = c00v
+				local u1 = c00u + duu * 1 + duv * 1 + duuv * 1
+				local v1 = c00v + dvu * 1 + dvv * 1 + dvuv * 1
 				local vzAvg = (j.sp1z + j.sp2z + j.sp3z + j.sp4z) * 0.25
-				emit(x0, y0, x1, y1, c00u, c00v, cu1, cv1,
-					j.r, j.g, j.b, j.a, j.blendAdd, j.qz, j.zLevel,
-					fogAt(vzAvg), vzAvg, false)
+				local r, g, b, a = j.r, j.g, j.b, j.a
+				local blendAdd, qz, zLevel = j.blendAdd, j.qz, j.zLevel
+				local fog
+if fogSpan <= 0 then
+	fog = 0
+else
+	local f = (vzAvg - fogNear) / fogSpan
+	if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
+end
+				if budget > 0 and used >= budget then
+	dropped = dropped + 1
+else
+	used = used + 1
+	local q = out[used]
+	if not q then
+		q = {}
+		out[used] = q
+	end
+	q.sheet = "bg_objects"
+	q.x = x0
+	q.y = y0
+	q.w = x1 - x0
+	q.h = y1 - y0
+	q.u0 = u0
+	q.v0 = v0
+	q.u1 = u1
+	q.v1 = v1
+	q.r = r
+	q.g = g
+	q.b = b
+	q.a = a
+	q.blendAdd = blendAdd
+	q.z = qz
+	q.zLevel = zLevel
+	q.fog = fog
+	q.vz = vzAvg
+	q.billboard = nil
+end
 			end
 		else
 			local nx, ny = j.nx, j.ny
@@ -1228,98 +1286,357 @@ function Bg.CollectQuads(bg, out)
 			local r, g, b, a = j.r, j.g, j.b, j.a
 			local blendAdd, qz, zLevel = j.blendAdd, j.qz, j.zLevel
 			local invNx, invNy = 1 / nx, 1 / ny
-			-- Bilinear UV field over the quad's geometric parameter grid;
-			-- supports swapped texture axes on 90-degree-rotated quads and
-			-- 3D rotations.
 			local duu, duv, duuv = c10u - c00u, c01u - c00u, c11u - c10u - c01u + c00u
 			local dvu, dvv, dvuv = c10v - c00v, c01v - c00v, c11v - c10v - c01v + c00v
-			for iy = 0, ny - 1 do
-				local va = iy * invNy
-				local vb = va + invNy
-				for ix = 0, nx - 1 do
-					local ua = ix * invNx
-					local ub = ua + invNx
-					local uava, uavb, ubva, ubvb = ua * va, ua * vb, ub * va, ub * vb
-					local cu0 = c00u + duu * ua + duv * va + duuv * uava
-					local cv0 = c00v + dvu * ua + dvv * va + dvuv * uava
-					local cu1 = c00u + duu * ub + duv * vb + duuv * ubvb
-					local cv1 = c00v + dvu * ub + dvv * vb + dvuv * ubvb
-					local c1x = cx0 + cxu * ua + cxv * va + cxuv * uava
-					local c1y = cy0 + cyu * ua + cyv * va + cyuv * uava
-					local c1z = cz0 + czu * ua + czv * va + czuv * uava
-					local c2x = cx0 + cxu * ub + cxv * va + cxuv * ubva
-					local c2y = cy0 + cyu * ub + cyv * va + cyuv * ubva
-					local c2z = cz0 + czu * ub + czv * va + czuv * ubva
-					local c3x = cx0 + cxu * ub + cxv * vb + cxuv * ubvb
-					local c3y = cy0 + cyu * ub + cyv * vb + cyuv * ubvb
-					local c3z = cz0 + czu * ub + czv * vb + czuv * ubvb
-					local c4x = cx0 + cxu * ua + cxv * vb + cxuv * uavb
-					local c4y = cy0 + cyu * ua + cyv * vb + cyuv * uavb
-					local c4z = cz0 + czu * ua + czv * vb + czuv * uavb
-					local minz = min(min(c1z, c2z), min(c3z, c4z))
-					local maxz = max(max(c1z, c2z), max(c3z, c4z))
+			if nx == 1 then
+				-- Single-column strip streaming: carry the shared top corners
+				-- and projections in locals across the ny cells.
+				local vl = 0
+				local tlx = cx0 + cxv * vl
+				local tly = cy0 + cyv * vl
+				local tlz = cz0 + czv * vl
+				local trx = cx0 + cxu + cxv * vl + cxuv * vl
+				local try_ = cy0 + cyu + cyv * vl + cyuv * vl
+				local trz = cz0 + czu + czv * vl + czuv * vl
+				local tlu = c00u + duv * vl
+				local tlv = c00v + dvv * vl
+				local tlsx, tlsy, trsx, trsy
+				if tlz >= NEAR then
+					tlsx, tlsy = halfW + CAM * tlx / tlz, halfH - CAM * tly / tlz
+				end
+				if trz >= NEAR then
+					trsx, trsy = halfW + CAM * trx / trz, halfH - CAM * try_ / trz
+				end
+				for iy = 0, ny - 1 do
+					local vb = vl + invNy
+					local blx = cx0 + cxv * vb
+					local bly = cy0 + cyv * vb
+					local blz = cz0 + czv * vb
+					local brx = cx0 + cxu + cxv * vb + cxuv * vb
+					local bry = cy0 + cyu + cyv * vb + cyuv * vb
+					local brz = cz0 + czu + czv * vb + czuv * vb
+					local blu = c00u + duv * vb
+					local blv = c00v + dvv * vb
+					local bru = c00u + duu + duv * vb + duuv * vb
+					local brv = c00v + dvu + dvv * vb + dvuv * vb
+					local blsx, blsy, brsx, brsy
+					if blz >= NEAR then
+						blsx, blsy = halfW + CAM * blx / blz, halfH - CAM * bly / blz
+					end
+					if brz >= NEAR then
+						brsx, brsy = halfW + CAM * brx / brz, halfH - CAM * bry / brz
+					end
+					local minz = min(min(tlz, trz), min(brz, blz))
+					local maxz = max(max(tlz, trz), max(brz, blz))
 					if minz >= NEAR then
-						local sx1 = halfW + CAM * c1x / c1z
-						local sx2 = halfW + CAM * c2x / c2z
-						local sx3 = halfW + CAM * c3x / c3z
-						local sx4 = halfW + CAM * c4x / c4z
-						local sy1 = halfH - CAM * c1y / c1z
-						local sy2 = halfH - CAM * c2y / c2z
-						local sy3 = halfH - CAM * c3y / c3z
-						local sy4 = halfH - CAM * c4y / c4z
-						local x0 = min(min(sx1, sx2), min(sx3, sx4))
-						local x1 = max(max(sx1, sx2), max(sx3, sx4))
-						local y0 = min(min(sy1, sy2), min(sy3, sy4))
-						local y1 = max(max(sy1, sy2), max(sy3, sy4))
+						local x0 = min(min(tlsx, trsx), min(brsx, blsx))
+						local x1 = max(max(tlsx, trsx), max(brsx, blsx))
+						local y0 = min(min(tlsy, trsy), min(brsy, blsy))
+						local y1 = max(max(tlsy, trsy), max(brsy, blsy))
 						if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 							and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
-							local vzAvg = (c1z + c2z + c3z + c4z) * 0.25
-							emit(x0, y0, x1, y1, cu0, cv0, cu1, cv1,
-								r, g, b, a, blendAdd, qz, zLevel,
-								fogAt(vzAvg), vzAvg, false)
+							local vzAvg = (tlz + trz + brz + blz) * 0.25
+							local u0, v0 = tlu, tlv
+							local u1, v1 = bru, brv
+							local fog
+if fogSpan <= 0 then
+	fog = 0
+else
+	local f = (vzAvg - fogNear) / fogSpan
+	if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
+end
+							if budget > 0 and used >= budget then
+	dropped = dropped + 1
+else
+	used = used + 1
+	local q = out[used]
+	if not q then
+		q = {}
+		out[used] = q
+	end
+	q.sheet = "bg_objects"
+	q.x = x0
+	q.y = y0
+	q.w = x1 - x0
+	q.h = y1 - y0
+	q.u0 = u0
+	q.v0 = v0
+	q.u1 = u1
+	q.v1 = v1
+	q.r = r
+	q.g = g
+	q.b = b
+	q.a = a
+	q.blendAdd = blendAdd
+	q.z = qz
+	q.zLevel = zLevel
+	q.fog = fog
+	q.vz = vzAvg
+	q.billboard = nil
+end
 						end
 					elseif maxz > NEAR then
-						-- Clip the cell to the near plane (rare).
-						local poly = {
-							{ c1x, c1y, c1z }, { c2x, c2y, c2z },
-							{ c3x, c3y, c3z }, { c4x, c4y, c4z },
-						}
-						local clipped = {}
-						local prev = poly[4]
-						local prevIn = prev[3] >= NEAR
+						polyPX[1], polyPX[2], polyPX[3], polyPX[4] = tlx, trx, brx, blx
+						polyPY[1], polyPY[2], polyPY[3], polyPY[4] = tly, try_, bry, bly
+						polyPZ[1], polyPZ[2], polyPZ[3], polyPZ[4] = tlz, trz, brz, blz
+						local cn = 0
+						local prevX, prevY, prevZ = blx, bly, blz
+						local prevIn = blz >= NEAR
 						for pi = 1, 4 do
-							local cur = poly[pi]
-							local curIn = cur[3] >= NEAR
+							local curX, curY, curZ = polyPX[pi], polyPY[pi], polyPZ[pi]
+							local curIn = curZ >= NEAR
 							if curIn ~= prevIn then
-								local t = (NEAR - prev[3]) / (cur[3] - prev[3])
-								clipped[#clipped + 1] = {
-									prev[1] + (cur[1] - prev[1]) * t,
-									prev[2] + (cur[2] - prev[2]) * t,
-									NEAR,
-								}
+								local t = (NEAR - prevZ) / (curZ - prevZ)
+								cn = cn + 1
+								clipPX[cn] = prevX + (curX - prevX) * t
+								clipPY[cn] = prevY + (curY - prevY) * t
+								clipPZ[cn] = NEAR
 							end
-							if curIn then clipped[#clipped + 1] = cur end
-							prev, prevIn = cur, curIn
+							if curIn then
+								cn = cn + 1
+								clipPX[cn] = curX
+								clipPY[cn] = curY
+								clipPZ[cn] = curZ
+							end
+							prevX, prevY, prevZ, prevIn = curX, curY, curZ, curIn
 						end
-						if #clipped >= 3 then
+						if cn >= 3 then
 							local x0, x1, y0, y1 = 1e30, -1e30, 1e30, -1e30
 							local zsum = 0
-							for pi = 1, #clipped do
-								local p = clipped[pi]
-								local px = halfW + CAM * p[1] / p[3]
-								local py = halfH - CAM * p[2] / p[3]
+							for pi = 1, cn do
+								local pz = clipPZ[pi]
+								local px = halfW + CAM * clipPX[pi] / pz
+								local py = halfH - CAM * clipPY[pi] / pz
 								if px < x0 then x0 = px end
 								if px > x1 then x1 = px end
 								if py < y0 then y0 = py end
 								if py > y1 then y1 = py end
-								zsum = zsum + p[3]
+								zsum = zsum + pz
 							end
 							if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 								and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
-								local vzAvg = zsum / #clipped
-								emit(x0, y0, x1, y1, cu0, cv0, cu1, cv1,
-									r, g, b, a, blendAdd, qz, zLevel,
-									fogAt(vzAvg), vzAvg, false)
+								local vzAvg = zsum / cn
+								local u0, v0 = tlu, tlv
+								local u1, v1 = bru, brv
+								local fog
+if fogSpan <= 0 then
+	fog = 0
+else
+	local f = (vzAvg - fogNear) / fogSpan
+	if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
+end
+								if budget > 0 and used >= budget then
+	dropped = dropped + 1
+else
+	used = used + 1
+	local q = out[used]
+	if not q then
+		q = {}
+		out[used] = q
+	end
+	q.sheet = "bg_objects"
+	q.x = x0
+	q.y = y0
+	q.w = x1 - x0
+	q.h = y1 - y0
+	q.u0 = u0
+	q.v0 = v0
+	q.u1 = u1
+	q.v1 = v1
+	q.r = r
+	q.g = g
+	q.b = b
+	q.a = a
+	q.blendAdd = blendAdd
+	q.z = qz
+	q.zLevel = zLevel
+	q.fog = fog
+	q.vz = vzAvg
+	q.billboard = nil
+end
+							end
+						end
+					end
+					tlx, tly, tlz = blx, bly, blz
+					trx, try_, trz = brx, bry, brz
+					tlu, tlv = blu, blv
+					tlsx, tlsy = blsx, blsy
+					trsx, trsy = brsx, brsy
+					vl = vb
+				end
+			else
+				local ncols = nx + 1
+				local count = ncols * (ny + 1)
+				if count > gridCap then
+					local newCap = count * 2
+					for gi = gridCap + 1, newCap do
+						gX[gi], gY[gi], gZ[gi], gSx[gi], gSy[gi], gU[gi], gV[gi] = 0, 0, 0, 0, 0, 0, 0
+					end
+					gridCap = newCap
+				end
+				-- Evaluate the bilinear camera-space/UV field and perspective
+				-- projection once per grid vertex for wider grids.
+				for iy = 0, ny do
+					local v = iy * invNy
+					local row = iy * ncols + 1
+					for ix = 0, nx do
+						local u = ix * invNx
+						local uv = u * v
+						local idx = row + ix
+						gU[idx] = c00u + duu * u + duv * v + duuv * uv
+						gV[idx] = c00v + dvu * u + dvv * v + dvuv * uv
+						local px = cx0 + cxu * u + cxv * v + cxuv * uv
+						local py = cy0 + cyu * u + cyv * v + cyuv * uv
+						local pz = cz0 + czu * u + czv * v + czuv * uv
+						gX[idx], gY[idx], gZ[idx] = px, py, pz
+						if pz >= NEAR then
+							gSx[idx] = halfW + CAM * px / pz
+							gSy[idx] = halfH - CAM * py / pz
+						end
+					end
+				end
+				for iy = 0, ny - 1 do
+					local row = iy * ncols + 1
+					local nextRow = row + ncols
+					for ix = 0, nx - 1 do
+						local i1 = row + ix
+						local i2 = i1 + 1
+						local i4 = nextRow + ix
+						local i3 = i4 + 1
+						local c1z, c2z, c3z, c4z = gZ[i1], gZ[i2], gZ[i3], gZ[i4]
+						local minz = min(min(c1z, c2z), min(c3z, c4z))
+						local maxz = max(max(c1z, c2z), max(c3z, c4z))
+						if minz >= NEAR then
+							local sx1, sx2, sx3, sx4 = gSx[i1], gSx[i2], gSx[i3], gSx[i4]
+							local sy1, sy2, sy3, sy4 = gSy[i1], gSy[i2], gSy[i3], gSy[i4]
+							local x0 = min(min(sx1, sx2), min(sx3, sx4))
+							local x1 = max(max(sx1, sx2), max(sx3, sx4))
+							local y0 = min(min(sy1, sy2), min(sy3, sy4))
+							local y1 = max(max(sy1, sy2), max(sy3, sy4))
+							if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
+								and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
+								local vzAvg = (c1z + c2z + c3z + c4z) * 0.25
+								local u0, v0 = gU[i1], gV[i1]
+								local u1, v1 = gU[i3], gV[i3]
+								local fog
+if fogSpan <= 0 then
+	fog = 0
+else
+	local f = (vzAvg - fogNear) / fogSpan
+	if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
+end
+								if budget > 0 and used >= budget then
+	dropped = dropped + 1
+else
+	used = used + 1
+	local q = out[used]
+	if not q then
+		q = {}
+		out[used] = q
+	end
+	q.sheet = "bg_objects"
+	q.x = x0
+	q.y = y0
+	q.w = x1 - x0
+	q.h = y1 - y0
+	q.u0 = u0
+	q.v0 = v0
+	q.u1 = u1
+	q.v1 = v1
+	q.r = r
+	q.g = g
+	q.b = b
+	q.a = a
+	q.blendAdd = blendAdd
+	q.z = qz
+	q.zLevel = zLevel
+	q.fog = fog
+	q.vz = vzAvg
+	q.billboard = nil
+end
+							end
+						elseif maxz > NEAR then
+							-- Clip the cell to the near plane (rare) using reused
+							-- scratch arrays instead of per-cell point tables.
+							clipIdx[1], clipIdx[2], clipIdx[3], clipIdx[4] = i1, i2, i3, i4
+							local cn = 0
+							local prevIdx = i4
+							local prevX, prevY, prevZ = gX[prevIdx], gY[prevIdx], gZ[prevIdx]
+							local prevIn = prevZ >= NEAR
+							for pi = 1, 4 do
+								local ci = clipIdx[pi]
+								local curX, curY, curZ = gX[ci], gY[ci], gZ[ci]
+								local curIn = curZ >= NEAR
+								if curIn ~= prevIn then
+									local t = (NEAR - prevZ) / (curZ - prevZ)
+									cn = cn + 1
+									clipPX[cn] = prevX + (curX - prevX) * t
+									clipPY[cn] = prevY + (curY - prevY) * t
+									clipPZ[cn] = NEAR
+								end
+								if curIn then
+									cn = cn + 1
+									clipPX[cn] = curX
+									clipPY[cn] = curY
+									clipPZ[cn] = curZ
+								end
+								prevX, prevY, prevZ, prevIn = curX, curY, curZ, curIn
+							end
+							if cn >= 3 then
+								local x0, x1, y0, y1 = 1e30, -1e30, 1e30, -1e30
+								local zsum = 0
+								for pi = 1, cn do
+									local pz = clipPZ[pi]
+									local px = halfW + CAM * clipPX[pi] / pz
+									local py = halfH - CAM * clipPY[pi] / pz
+									if px < x0 then x0 = px end
+									if px > x1 then x1 = px end
+									if py < y0 then y0 = py end
+									if py > y1 then y1 = py end
+									zsum = zsum + pz
+								end
+								if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
+									and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
+									local vzAvg = zsum / cn
+									local u0, v0 = gU[i1], gV[i1]
+									local u1, v1 = gU[i3], gV[i3]
+									local fog
+if fogSpan <= 0 then
+	fog = 0
+else
+	local f = (vzAvg - fogNear) / fogSpan
+	if f < 0 then fog = 0 elseif f > 1 then fog = 1 else fog = f end
+end
+									if budget > 0 and used >= budget then
+	dropped = dropped + 1
+else
+	used = used + 1
+	local q = out[used]
+	if not q then
+		q = {}
+		out[used] = q
+	end
+	q.sheet = "bg_objects"
+	q.x = x0
+	q.y = y0
+	q.w = x1 - x0
+	q.h = y1 - y0
+	q.u0 = u0
+	q.v0 = v0
+	q.u1 = u1
+	q.v1 = v1
+	q.r = r
+	q.g = g
+	q.b = b
+	q.a = a
+	q.blendAdd = blendAdd
+	q.z = qz
+	q.zLevel = zLevel
+	q.fog = fog
+	q.vz = vzAvg
+	q.billboard = nil
+end
+								end
 							end
 						end
 					end
@@ -1328,17 +1645,16 @@ function Bg.CollectQuads(bg, out)
 		end
 	end
 	for i = #out, used + 1, -1 do out[i] = nil end
-	Bg.lastStats = {
-		cells = used,
-		coarsened = coarsened,
-		dropped = dropped,
-		refined = refined,
-		culled = culled,
-		instancesCulled = instCulled,
-		budget = budget,
-		tolerance = tolerance,
-		substepTolerance = substepTolerance,
-	}
+	local stats = Bg.lastStats
+	stats.cells = used
+	stats.coarsened = coarsened
+	stats.dropped = dropped
+	stats.refined = refined
+	stats.culled = culled
+	stats.instancesCulled = instCulled
+	stats.budget = budget
+	stats.tolerance = tolerance
+	stats.substepTolerance = substepTolerance
 	return out
 end
 
