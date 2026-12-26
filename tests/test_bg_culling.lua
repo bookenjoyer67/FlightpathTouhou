@@ -1,4 +1,4 @@
--- 0.45.0 real-client render performance slice: conservative STD background
+-- 0.46.0 real-client render performance slice: conservative STD background
 -- frustum culling (whole-instance AABB + per-quad bounding sphere) with exact
 -- emitted-cell parity and measured render counters.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
@@ -11,7 +11,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.45.0", "addon version")
+H.eq(T.VERSION, "0.46.0", "addon version")
 
 local KEYS = {
 	"sheet", "x", "y", "w", "h", "u0", "v0", "u1", "v1",

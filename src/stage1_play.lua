@@ -239,6 +239,7 @@ local function ensureData()
 			s = resolveStage(d, 1)
 		end
 		if s then data = d; stageData = s end
+		SU.refreshDrawSheetCache()
 	end
 	return data
 end
@@ -246,6 +247,7 @@ end
 local function refreshStageData()
 	if not data then return nil end
 	stageData = resolveStage(data, activeStageId)
+	SU.refreshDrawSheetCache()
 	return stageData
 end
 
@@ -702,6 +704,24 @@ local function sheetPath(id)
 	return T.ADDON_PATH .. "tex\\backdrop.tga"
 end
 
+-- Fast per-stage sheet validity/path caches used by the per-sprite draw path
+-- (0.46.0): avoids calling stageSheets()/sheetPath() for every sprite, item,
+-- bullet and background cell.
+SU.drawSheetValid = {}
+SU.drawSheetPath = {}
+SU.refreshDrawSheetCache = function()
+	local sheets = stageSheets()
+	local valid, paths = {}, {}
+	if sheets then
+		for k, v in pairs(sheets) do
+			valid[k] = true
+			paths[k] = v.path
+		end
+	end
+	SU.drawSheetValid = valid
+	SU.drawSheetPath = paths
+end
+
 -- Both enemy ANM files are loaded at the same source offset (ANM_OFFSET_ENEMY),
 -- so a script id can live in either file (e.g. Stage 6 has 128..138 in
 -- stg6enm.anm and 160..165 in stg6enm2.anm). Resolve by actual script table
@@ -882,15 +902,42 @@ local function setTextureRotation(tex, angle)
 	end
 end
 
+-- Nested layer -> sheet pool lookup avoids building a fresh "layer:sheet"
+-- concatenated key string on every rendered sprite (0.46.0). The public
+-- pools map keeps the historical "layer:sheet" keys for diagnostics/tests.
+SU.poolLookup = SU.poolLookup or {}
+SU.allPools = SU.allPools or {}
+SU.allPoolCount = SU.allPoolCount or 0
+SU.nextPoolId = SU.nextPoolId or 0
+local drawCounts = {}
+
+SU.registerPool = function(pool, layerKey, sheetKey, key)
+	SU.nextPoolId = SU.nextPoolId + 1
+	pool.id = SU.nextPoolId
+	pool.key = key
+	drawCounts[pool.id] = 0
+	if layerKey and sheetKey then
+		local byLayer = SU.poolLookup[layerKey]
+		if not byLayer then
+			byLayer = {}
+			SU.poolLookup[layerKey] = byLayer
+		end
+		byLayer[sheetKey] = pool
+	end
+	SU.allPoolCount = SU.allPoolCount + 1
+	SU.allPools[SU.allPoolCount] = pool
+end
+
 local function getPool(layerKey, sheetKey)
-	local key = layerKey .. ":" .. sheetKey
-	local path = sheetPath(sheetKey)
-	local pool = pools[key]
+	local byLayer = SU.poolLookup[layerKey]
+	local pool = byLayer and byLayer[sheetKey]
+	local path = SU.drawSheetPath[sheetKey] or sheetPath(sheetKey)
 	if not pool then
+		local key = layerKey .. ":" .. sheetKey
 		pool = newPool(layers[layerKey] or entityLayer, path)
-		pool.key = key
 		pool.sheet = sheetKey
 		pools[key] = pool
+		SU.registerPool(pool, layerKey, sheetKey, key)
 	elseif pool.path ~= path then
 		-- The layer:sheet key is shared across stages (enemies, enemies2,
 		-- face_stage_a, fx_cloud, bg_objects...). Rebind every existing pooled
@@ -969,10 +1016,9 @@ local function prewarmPools()
 	end
 end
 
-local drawCounts = {}
-
 local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, rot, add)
-	local tex = poolTake(pool, index)
+	local tex = pool.items[index]
+	if not tex then tex = poolTake(pool, index) end
 	if tex._px ~= x or tex._py ~= y then
 		tex._px, tex._py = x, y
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", x, -y)
@@ -993,8 +1039,27 @@ local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, 
 		tex:SetVertexColor(r, g, b, a)
 		SU.perf.colorUpdates = SU.perf.colorUpdates + 1
 	end
-	setTextureBlend(tex, add)
-	setTextureRotation(tex, rot or 0)
+	local wantBlend = add and "ADD" or "BLEND"
+	if tex._wantBlend ~= wantBlend then
+		tex._wantBlend = wantBlend
+		SU.perf.blendUpdates = SU.perf.blendUpdates + 1
+		if tex.SetBlendMode then
+			local ok = pcall(tex.SetBlendMode, tex, wantBlend)
+			if not ok and add then
+				pcall(tex.SetBlendMode, tex, "BLEND")
+				tex._wantBlend = "BLEND"
+			end
+		end
+	end
+	local angle = -(rot or 0)
+	if tex._rot ~= angle then
+		tex._rot = angle
+		SU.perf.rotationUpdates = SU.perf.rotationUpdates + 1
+		if rotationSupported and tex.SetRotation then
+			local ok = pcall(tex.SetRotation, tex, angle)
+			if not ok then rotationSupported = false end
+		end
+	end
 	if not tex._shown then
 		tex._shown = true
 		tex:Show()
@@ -1012,9 +1077,10 @@ SU.getFogPool = function()
 	if not pool then
 		pool = {
 			layer = layers.bg or bgLayer, path = nil, solid = true,
-			key = key, items = {}, shown = 0,
+			items = {}, shown = 0,
 		}
 		pools[key] = pool
+		SU.registerPool(pool, nil, nil, key)
 	end
 	return pool
 end
@@ -1026,8 +1092,8 @@ SU.drawFogRect = function(x, y, w, h, r, g, b)
 	local ix1, iy1 = min(x + w, PF_W), min(y + h, PF_H)
 	if ix1 <= ix0 or iy1 <= iy0 then return false end
 	local pool = SU.getFogPool()
-	local n = (drawCounts[pool.key] or 0) + 1
-	drawCounts[pool.key] = n
+	local n = drawCounts[pool.id] + 1
+	drawCounts[pool.id] = n
 	SU.perf.drawCalls = SU.perf.drawCalls + 1
 	placeOnPool(pool, n, PF_X + ix0, PF_Y + iy0, ix1 - ix0, iy1 - iy0,
 		0, 0, 1, 1, r, g, b, 1, 0, true)
@@ -1037,12 +1103,11 @@ end
 -- All draw coordinates are playfield-relative (0..384, 0..448); the playfield
 -- is placed at PF_X/PF_Y inside the 640x480 view.
 local function drawRect(layerKey, sheetKey, x, y, w, h, u0, v0, u1, v1, r, g, b, a, rot, add)
-	local sheets = stageSheets()
-	if not sheets or not sheets[sheetKey] then return end
+	if not SU.drawSheetValid[sheetKey] then return end
 	if w <= 0 or h <= 0 or a <= 0 then return end
 	local pool = getPool(layerKey, sheetKey)
-	local n = (drawCounts[pool.key] or 0) + 1
-	drawCounts[pool.key] = n
+	local n = drawCounts[pool.id] + 1
+	drawCounts[pool.id] = n
 	SU.perf.drawCalls = SU.perf.drawCalls + 1
 	placeOnPool(pool, n, PF_X + x, PF_Y + y, w, h, u0, v0, u1, v1,
 		r or 1, g or 1, b or 1, a or 1, rot, add)
@@ -1120,8 +1185,17 @@ end
 -- Allocation-free path for the per-bullet / per-item hot loops: unit scale,
 -- centred, optional rotation/alpha, no opts table creation.
 SU.drawSpriteFast = function(layerKey, sheetKey, spriteId, cx, cy, rot, add, alpha)
-	local f = Anm.GetFile(sheetKey)
-	local info = f and SU.spriteLookup(f, spriteId)
+	local f
+	if SU.fileCacheKey == sheetKey then
+		f = SU.fileCacheFile
+	else
+		f = Anm.GetFile(sheetKey)
+		SU.fileCacheKey = sheetKey
+		SU.fileCacheFile = f
+	end
+	local cache = f and SU.spriteCache[f]
+	local info = cache and cache[spriteId]
+	if info == nil and f then info = SU.spriteLookup(f, spriteId) end
 	if not info or info.w <= 0 or info.h <= 0 then return end
 	drawRect(layerKey, sheetKey, cx - info.w / 2, cy - info.h / 2, info.w, info.h,
 		info.u0, info.v0, info.u1, info.v1, 1, 1, 1, alpha or 1, -(rot or 0), add)
@@ -1176,14 +1250,16 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 end
 
 local function finishDraws()
-	for key, n in pairs(drawCounts) do
-		local pool = pools[key]
-		if pool then poolFinish(pool, n) end
+	for i = 1, SU.allPoolCount do
+		local pool = SU.allPools[i]
+		local n = drawCounts[pool.id]
+		if n and n > 0 then
+			drawCounts[pool.id] = 0
+			poolFinish(pool, n)
+		elseif pool.shown > 0 then
+			poolFinish(pool, 0)
+		end
 	end
-	for key, pool in pairs(pools) do
-		if not drawCounts[key] then poolFinish(pool, 0) end
-	end
-	drawCounts = {}
 end
 
 ------------------------------------------------------------------------ dialogue / spellcard VM
@@ -4090,6 +4166,7 @@ local function ensureVisual()
 	if not sim or not combat or not data or not stageData then return nil end
 	if visual and visual.sim == sim then return visual end
 	Anm.InitStage(stageData)
+	SU.fileCacheKey, SU.fileCacheFile = nil, nil
 	local v = {
 		sim = sim,
 		tick = 0,
@@ -4738,6 +4815,11 @@ SU.drawEnemySlot = function(vm, isMain, x, y, e, flash)
 	drawVM("entity", vm, x, y, o)
 end
 
+SU.compareBgQuads = function(a, b)
+	if a.z == b.z then return (a.zLevel or 0) < (b.zLevel or 0) end
+	return a.z < b.z
+end
+
 local function laserBaseSprite(v, spriteIdx)
 	spriteIdx = floor(tonumber(spriteIdx) or 0)
 	local got = v.laserSprites[spriteIdx]
@@ -4762,7 +4844,6 @@ function Play.Render()
 		if bombNameBar then bombNameBar:Hide() end
 		hideDialogue()
 		SU.setHudVisible(false)
-		drawCounts = {}
 		finishDraws()
 		setText(hud.score, "0")
 		setText(hud.high, "High " .. formatScore(SU.highScoreForSelection()))
@@ -4780,7 +4861,6 @@ function Play.Render()
 	stepDialogueState(v)
 	local pl = sim.player
 	local tick = sim.timelineTime
-	drawCounts = {}
 	local P = SU.perf
 	local p0Point, p0Size, p0TC, p0VC = P.pointUpdates, P.sizeUpdates, P.texcoordUpdates, P.colorUpdates
 	local p0Blend, p0Rot, p0Show, p0Hide = P.blendUpdates, P.rotationUpdates, P.showUpdates, P.hideUpdates
@@ -4816,10 +4896,7 @@ function Play.Render()
 	stats.bgBudget = Bg.CELL_BUDGET
 	stats.bgTolerance = Bg.CELL_TOLERANCE
 	stats.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
-	table.sort(quads, function(a, b)
-		if a.z == b.z then return (a.zLevel or 0) < (b.zLevel or 0) end
-		return a.z < b.z
-	end)
+	table.sort(quads, SU.compareBgQuads)
 	local fogR = v.bg.fogR / 255
 	local fogG = v.bg.fogG / 255
 	local fogB = v.bg.fogB / 255
@@ -5732,6 +5809,17 @@ function Play.GetPerfSummary()
 		p.footerFormats, p.footerSkips)
 end
 function Play._GetTexturePools() return pools end
+function Play._GetRenderCaches()
+	return {
+		poolLookup = SU.poolLookup,
+		allPools = SU.allPools,
+		allPoolCount = SU.allPoolCount,
+		drawSheetValid = SU.drawSheetValid,
+		drawSheetPath = SU.drawSheetPath,
+		fileCacheKey = SU.fileCacheKey,
+		compareBgQuads = SU.compareBgQuads,
+	}
+end
 function Play._GetPreloadStats() return preloadStats end
 function Play._GetWarmTextures() return warmTextures end
 function Play._GetPlayerVM() return visual and visual.playerVM or nil end
