@@ -944,7 +944,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")
 		T.Print("/fpttouhou combattest - run enemy bullets, player hit/graze, all four shot types, bombs, drops and score checks")
-		T.Print("The data pack is generated locally by tools/extract_stage1.py; it is never distributed.")
+		T.Print("The data pack is generated locally by tools/extract_data.py; it is never distributed.")
 	else
 		T.Print("Unknown command '" .. cmd .. "'. Use /fpttouhou help.")
 	end

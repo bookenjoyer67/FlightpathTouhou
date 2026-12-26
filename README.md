@@ -117,7 +117,7 @@ The data pack is generated locally from a clean Japanese 1.02h copy and is insta
 # Needs Python 3 with Pillow, a built thtk toolkit (thdat, thanm, thmsg), ffmpeg
 # and a CJK font (--font; auto-detects msgothic.ttc / Noto Sans CJK / WenQuanYi).
 # --stages defaults to 1,2,3,4,5,6,7; use --stages all for 1..7.
-python3 tools/extract_stage1.py \
+python3 tools/extract_data.py \
   --zip "$HOME/Documents/downloads/Touhou 6 - The Embodiment of Scarlet Devil.zip" \
   --out local/generated/FlightpathTouhou_Data \
   --thtk /path/to/thtk/build \
@@ -547,7 +547,7 @@ The benchmark is also stopped and marked interrupted on combat, loading screens,
 - `src/ending.lua` — original approximate Stage 6 / Extra ending pages (headings, lines, interpolation, approximation note).
 - `src/flight.lua` — taxi-flight detection with start debounce, auto-open, combat/loading/death pauses, landing pause/close with saved run and debug taxi override.
 - `src/main.lua` — windows, buttons, slash commands, events, SavedVariables handling.
-- `tools/extract_stage1.py` — local importer for the user's 1.02h copy; writes the private `FlightpathTouhou_Data` addon (not shipped).
+- `tools/extract_data.py` — local importer for the user's 1.02h copy; writes the private `FlightpathTouhou_Data` addon (not shipped).
 - `tools/oracle_setup.sh`, `tools/oracle_stage1.sh` … `tools/oracle_stage7.sh`, `tools/oracle_shots.sh`, `tools/oracle_compare.py`, `tools/lua_oracle_trace.lua` — deterministic Stage 1–7 and all-shot-type reference-oracle build, trace generation and comparison tooling (oracle and traces live outside the release zip).
 - `tex/` — procedural benchmark TGA textures. `tools/make_bench_assets.py` regenerates them byte-for-byte.
 - `tests/` — offline mock-WoW harness and test suite. Run `./tests/run.sh` (needs `luajit`, `luac5.1`, `python3`; asset regeneration check also needs Pillow and numpy). Stage 1 tests use `local/generated/FlightpathTouhou_Data` when present and report a skip otherwise; the optional oracle comparison uses `local/generated/oracle/` and also skips when absent.

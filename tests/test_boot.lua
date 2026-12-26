@@ -64,7 +64,7 @@ env.command("/fpttouhou status")
 H.check(H.findMessage(env, "data pack: missing"), "status reports missing data pack")
 env.command("/fpttouhou open")
 H.check(H.findMessage(env, "Stage 1 data pack is not loaded"), "open without data pack explains")
-H.check(H.findMessage(env, "tools/extract_stage1.py"), "missing-pack hint names the importer")
+H.check(H.findMessage(env, "tools/extract_data.py"), "missing-pack hint names the importer")
 
 -- Slash toggles, close button, and reopening through a command.
 env.command("/fptbench")

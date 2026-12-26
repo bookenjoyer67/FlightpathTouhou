@@ -1,6 +1,6 @@
 -- Flightpath Touhou: Stage 1 local data pack loader and import-check window.
 -- The data pack is generated from the user's own Touhou 6 copy by
--- tools/extract_stage1.py and installed as the load-on-demand addon
+-- tools/extract_data.py and installed as the load-on-demand addon
 -- FlightpathTouhou_Data. Nothing here contains or redistributes game data.
 local T = FlightpathTouhou
 local S1 = {}
@@ -280,7 +280,7 @@ function S1.Show(silent)
 	if not data or not stage(data) then
 		if not silent then
 			T.Print("Stage 1 data pack is not loaded (" .. tostring(select(2, S1.LoadPack())) .. ").")
-			T.Print("Generate it with tools/extract_stage1.py, install FlightpathTouhou_Data beside this addon, then /reload.")
+			T.Print("Generate it with tools/extract_data.py, install FlightpathTouhou_Data beside this addon, then /reload.")
 		end
 		return false
 	end
