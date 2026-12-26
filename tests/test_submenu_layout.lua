@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play = env.T, env.T.Play
-H.eq(T.VERSION, "0.70.0", "addon version")
+H.eq(T.VERSION, "0.71.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local MAIN_KEYS = {
@@ -126,7 +126,7 @@ assertMainHidden("settings")
 H.check(not Play.IsReplaysOpen() and not Play.IsMusicRoomOpen() and not Play.IsEndingOpen(),
 	"opening settings closes other submenus")
 checkPanel("settings", panels.settings,
-	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.openOnLogin, sb.showFps, sb.autoLowGfx, sb.playFullscreen, sb.resetKeys, sb.back },
+	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.openOnLogin, sb.showFps, sb.autoLowGfx, sb.playFullscreen, sb.shareLeaderboard, sb.resetKeys, sb.back },
 	{
 		function() return centeredRect(sb.keyPrev("up"), 20) end,
 		function() return centeredRect(sb.keyNext("pause"), 20) end,
@@ -184,6 +184,24 @@ eb.back:Click()
 H.check(not Play.IsEndingOpen(), "Back closes ending")
 assertRestored(before, "after closing ending with Back")
 
+-- Leaderboard (0.71.0): opaque raised panel with Guild/Server tabs, cached
+-- peer rows and status line; the main card is hidden while it is open.
+H.check(Play.OpenLeaderboard("guild"), "open leaderboard")
+local bb = Play._GetLeaderboardButtons()
+assertMainHidden("board")
+local boardWidgets = {
+	bb.tabGuild, bb.tabServer, bb.stagePrev, bb.stageNext, bb.stageLabel,
+	bb.diffPrev, bb.diffNext, bb.diffLabel, bb.pagePrev, bb.pageNext,
+	bb.pageLabel, bb.refresh, bb.share, bb.back, bb.status, bb.note,
+}
+for i = 1, #bb.rows do boardWidgets[#boardWidgets + 1] = bb.rows[i] end
+checkPanel("board", panels.board, boardWidgets, {
+	function() return centeredRect(bb.title, 22) end,
+})
+bb.back:Click()
+H.check(not Play.IsLeaderboardOpen(), "Back closes leaderboard")
+assertRestored(before, "after closing leaderboard with Back")
+
 -- Switching submenus with the footer toggles keeps the main card hidden and
 -- closes the previous panel; toggling the same footer button closes it.
 local main = Play._GetMainCardWidgets()
@@ -192,18 +210,21 @@ local footer = {
 	replays = rb.footer,
 	music = mb.footer,
 	ending = eb.footer,
+	board = bb.footer,
 }
 local openCheck = {
 	settings = Play.IsSettingsOpen,
 	replays = Play.IsReplaysOpen,
 	music = Play.IsMusicRoomOpen,
 	ending = Play.IsEndingOpen,
+	board = Play.IsLeaderboardOpen,
 }
-for _, name1 in ipairs({ "settings", "replays", "music", "ending" }) do
+local submenuNames = { "settings", "replays", "music", "ending", "board" }
+for _, name1 in ipairs(submenuNames) do
 	footer[name1]:Click()
 	H.check(openCheck[name1](), "footer opens " .. name1)
 	assertMainHidden("footer-open " .. name1)
-	for _, name2 in ipairs({ "settings", "replays", "music", "ending" }) do
+	for _, name2 in ipairs(submenuNames) do
 		if name2 ~= name1 then
 			H.check(not openCheck[name2](), "only " .. name1 .. " open (not " .. name2 .. ")")
 		end

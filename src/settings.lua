@@ -36,7 +36,7 @@ Settings.KEY_TITLES = {
 	shoot = "Shoot", bomb = "Bomb", focus = "Focus", pause = "Pause",
 }
 
-local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx" }
+local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx", "shareLeaderboard" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
@@ -366,6 +366,9 @@ function Settings.TogglePlayFullscreen() return Settings.SetPlayFullscreen(not S
 function Settings.GetOpenOnLogin() return Settings.GetBool("openOnLogin") end
 function Settings.SetOpenOnLogin(value) return Settings.SetBool("openOnLogin", value) end
 function Settings.ToggleOpenOnLogin() return Settings.ToggleBool("openOnLogin") end
+function Settings.GetShareLeaderboard() return Settings.GetBool("shareLeaderboard") end
+function Settings.SetShareLeaderboard(value) return Settings.SetBool("shareLeaderboard", value) end
+function Settings.ToggleShareLeaderboard() return Settings.ToggleBool("shareLeaderboard") end
 
 local function persistLowGfx(originals)
 	local play = Settings.Ensure()
@@ -761,6 +764,7 @@ function Settings.SummaryLines()
 	end
 	out[#out + 1] = "autoLowGfx: " .. (Settings.GetAutoLowGfx() and "on" or "off")
 	out[#out + 1] = "playFullscreen: " .. (Settings.GetPlayFullscreen() and "on" or "off")
+	out[#out + 1] = "shareLeaderboard: " .. (Settings.GetShareLeaderboard() and "on" or "off")
 	for i = 1, #Settings.KEY_ACTIONS do
 		local action = Settings.KEY_ACTIONS[i]
 		out[#out + 1] = action .. ": " .. tostring(keys[action])

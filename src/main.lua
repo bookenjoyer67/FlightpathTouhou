@@ -108,6 +108,7 @@ local function ensureDB()
 	T.DB = db
 	if T.Settings and T.Settings.Ensure then T.Settings.Ensure() end
 	if T.Scores and T.Scores.Ensure then T.Scores.Ensure() end
+	if T.Leaderboard and T.Leaderboard.Ensure then T.Leaderboard.Ensure(db) end
 	if T.Replay and T.Replay.Ensure then T.Replay.Ensure() end
 	if T.Save and T.Save.EnsureSlots then T.Save.EnsureSlots(db) end
 	return db
@@ -944,10 +945,49 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou fullscreen [on|off|toggle|status]")
 		end
+	elseif cmd == "board" or cmd == "leaderboard" or cmd == "lb" then
+		if not T.Leaderboard then T.Print("Leaderboard module is not loaded.") return end
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		local sub = (arg:match("^%s*(%S*)") or ""):lower()
+		if sub == "status" then
+			T.Print(T.Leaderboard.StatusLine("guild"))
+			T.Print(T.Leaderboard.StatusLine("server"))
+			return
+		end
+		local which = nil
+		if sub == "guild" then which = "guild"
+		elseif sub == "server" or sub == "channel" then which = "server"
+		elseif sub ~= "" then
+			T.Print("usage: /fpttouhou board [guild|server|status]")
+			return
+		end
+		if T.Play.OpenLeaderboard(which) then
+			local st = T.Play._GetLeaderboardState and T.Play._GetLeaderboardState() or {}
+			T.Print("Leaderboard opened: " .. tostring(st.board or "guild") ..
+				" board (no backend; only players using the addon in your guild/custom channel appear; scores are client-reported).")
+		else
+			T.Print("Could not open the leaderboard panel.")
+		end
+	elseif cmd == "shareboard" or cmd == "shareleaderboard" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local sub = (arg:lower():match("^%s*(%S*)") or "")
+		if sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.ToggleShareLeaderboard()
+			else value = T.Settings.SetShareLeaderboard(sub == "on") end
+			if T.Leaderboard and T.Leaderboard.OnShareChanged then T.Leaderboard.OnShareChanged() end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("shareboard: " .. (value and "on" or "off"))
+		elseif sub == "" or sub == "status" then
+			T.Print("shareboard: " .. (T.Settings.GetShareLeaderboard() and "on" or "off") ..
+				" (off: no broadcasts, no REQ replies, cached entries still browsable)")
+		else
+			T.Print("usage: /fpttouhou shareboard [on|off|toggle|status]")
+		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen, leaderboard sharing and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1190,7 +1230,9 @@ local function stage1Command(message)
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
 		T.Print("/fpttouhou fullscreen [on|off|toggle|status] - fullscreen play window filling UIParent with aspect-preserving letterbox bars (also in the Settings panel)")
 		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
-		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + key remap)")
+		T.Print("/fpttouhou board [guild|server|status] - open the in-game leaderboard panel (Guild/Server tabs) or print status; no backend, cached peers only")
+		T.Print("/fpttouhou shareboard [on|off|toggle|status] - opt in/out of broadcasting your best scores and answering leaderboard requests (also in Settings)")
+		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + leaderboard sharing + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")
 		T.Print("/fpttouhou slots [list|new [name]|select N|rename N [name]|delete N|clear [N]|panel] - manage named run-save slots (also /fpttouhou slots panel)")
@@ -1262,6 +1304,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			refreshLabels(true)
 		end
 		if T.Settings and T.Settings.RestoreLowGraphics then T.Settings.RestoreLowGraphics() end
+		if T.Leaderboard and T.Leaderboard.OnLogout then T.Leaderboard.OnLogout() end
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if Bench.IsRunning() then
 			Bench.Shutdown("entered combat")

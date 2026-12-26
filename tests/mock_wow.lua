@@ -284,6 +284,87 @@ function date(fmt, ts) return os.date("!%Y-%m-%d %H:%M:%S", ts or (M.fixedTime +
 function GetScreenWidth() return M.screenW end
 function GetScreenHeight() return M.screenH end
 function GetFramerate() return M.framerate end
+M.playerName = "Tester"
+M.realmName = "TestRealm"
+M.className = "Mage"
+M.classToken = "MAGE"
+function UnitName(unit)
+	if unit == "player" then return M.playerName end
+	return nil
+end
+function UnitClass(unit)
+	if unit == "player" then return M.className, M.classToken end
+	return nil
+end
+function GetRealmName() return M.realmName end
+function GetNormalizedRealmName() return M.realmName end
+
+-- Addon-message and custom-channel mock (C_ChatInfo modern path + globals).
+M.addonPrefixes = {}
+M.sentAddonMessages = {}
+M.channels = {}
+M.channelLog = {}
+M.channelNextId = 1
+function RegisterAddonMessagePrefix(prefix)
+	if type(prefix) ~= "string" or prefix == "" then return false end
+	M.addonPrefixes[prefix] = true
+	return true
+end
+function SendAddonMessage(prefix, text, chatType, target)
+	M.sentAddonMessages[#M.sentAddonMessages + 1] = {
+		prefix = prefix, text = text, channel = chatType, target = target,
+	}
+	return true
+end
+function JoinChannelByName(name)
+	local id = M.channels[name]
+	if not id then
+		id = M.channelNextId
+		M.channelNextId = M.channelNextId + 1
+		M.channels[name] = id
+	end
+	M.channelLog[#M.channelLog + 1] = { op = "join", name = name, id = id }
+	return id
+end
+function GetChannelName(nameOrId)
+	if type(nameOrId) == "number" then
+		for name, id in pairs(M.channels) do
+			if id == nameOrId then return name end
+		end
+		return nil
+	end
+	return M.channels[nameOrId] or 0
+end
+function LeaveChannel(id)
+	for name, cid in pairs(M.channels) do
+		if cid == id then
+			M.channels[name] = nil
+			M.channelLog[#M.channelLog + 1] = { op = "leave", name = name, id = id }
+			return true
+		end
+	end
+	M.channelLog[#M.channelLog + 1] = { op = "leave", name = nil, id = id }
+	return false
+end
+C_ChatInfo = {
+	RegisterAddonMessagePrefix = RegisterAddonMessagePrefix,
+	SendAddonMessage = SendAddonMessage,
+	JoinChannelByName = JoinChannelByName,
+	GetChannelName = GetChannelName,
+	LeaveChannel = LeaveChannel,
+}
+function M.EmitAddonMessage(prefix, text, channel, sender, channelName)
+	local channelIndex = nil
+	if channel == "CHANNEL" then
+		if channelName then channelIndex = M.channels[channelName] end
+		if not channelIndex then
+			channelName = channelName or "FlightpathTouhou"
+			channelIndex = M.channels[channelName] or 0
+		end
+	end
+	SendEvent("CHAT_MSG_ADDON", prefix, text, channel, sender or "Peer-Realm",
+		nil, nil, nil, channelIndex, channelName)
+end
 -- Sparse CVar map: unknown CVars return nil (like WoW), while seeded values
 -- may be strings or numbers. SetCVar updates the map and records per-name call
 -- counts so tests can assert lowering/restoring and no steady-frame churn.

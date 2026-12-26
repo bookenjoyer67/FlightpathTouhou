@@ -178,6 +178,14 @@ SU.slotUI = {
 	panel = nil, buttons = {}, index = 1,
 	title = nil, desc = nil, countLabel = nil, nameLabel = nil, nameInput = nil,
 }
+-- In-game leaderboard panel state (cached peer scores exchanged over WoW
+-- addon messages; no backend). Kept in a table for the 200-local limit.
+SU.boardUI = {
+	panel = nil, buttons = {}, rows = {}, highlights = {},
+	board = "guild", stage = 1, diff = 1, page = 1, flash = nil,
+	lastQuery = nil, title = nil, stageLabel = nil, diffLabel = nil,
+	status = nil, pageLabel = nil, note = nil,
+}
 
 local data, stageData, sim, combat, visual
 local activeStageId = 1
@@ -518,6 +526,9 @@ function SU.recordRun()
 	})
 	if result and not practice and result.highScore and (sim.highScore or 0) < result.highScore then
 		sim.highScore = result.highScore
+	end
+	if result and T.Leaderboard and T.Leaderboard.OnScoreRecorded then
+		T.Leaderboard.OnScoreRecorded(result)
 	end
 	saveState.lastScoreResult = result
 	return result
@@ -2923,6 +2934,7 @@ SU.SUBMENU_LAYOUT = {
 	slots = { w = 620, h = 478 },
 	music = { w = 620, h = 456 },
 	ending = { w = 620, h = 468 },
+	board = { w = 620, h = 478 },
 }
 
 function SU.mainCardWidgets()
@@ -2955,6 +2967,7 @@ function SU.anySubmenuOpen()
 		or (SU.slotUI.panel ~= nil and SU.slotUI.panel:IsShown())
 		or (SU.musicUI.panel ~= nil and SU.musicUI.panel:IsShown())
 		or (SU.endingUI.panel ~= nil and SU.endingUI.panel:IsShown())
+		or (SU.boardUI.panel ~= nil and SU.boardUI.panel:IsShown())
 end
 
 function SU.setMainCardState(key, widget, shown)
@@ -3088,6 +3101,7 @@ SU.SETTING_TOGGLES = {
 	{ key = "showFps", label = "FPS counter", flag = true },
 	{ key = "autoLowGfx", label = "Auto-low graphics", flag = true },
 	{ key = "playFullscreen", label = "Fullscreen", flag = true },
+	{ key = "shareLeaderboard", label = "Share leaderboard" },
 }
 
 function SU.settingToggleValue(def)
@@ -3217,6 +3231,9 @@ function SU.applyToggleSetting(name)
 	if name == "playFullscreen" and Play.RefreshLayoutScale then
 		Play.RefreshLayoutScale()
 	end
+	if name == "shareLeaderboard" and T.Leaderboard and T.Leaderboard.OnShareChanged then
+		T.Leaderboard.OnShareChanged()
+	end
 	SU.refreshSettingsLabels()
 	SU.refreshFooterSafe()
 	SU.syncFps()
@@ -3254,11 +3271,11 @@ function SU.buildSettingsWidgets(parent)
 	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
 	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 208, "SETTINGS", COLORS.gold)
 
-	-- Eight setting toggles (24 px high, 26 px pitch) and eight key rows
-	-- (20 px high, 23 px pitch) plus Reset Keys/Back fit the 520x480 panel
-	-- without overlaps or clipping (top title 197..219, toggles 190..-16,
-	-- keys -22..-203, buttons -205..-231 inside +/-240).
-	local y = 178
+	-- Nine setting toggles (24 px high, 24 px pitch) and eight key rows
+	-- (20 px high, 21 px pitch) plus Reset Keys/Back fit the 520x480 panel
+	-- without overlaps or clipping (top title 197..219, toggles 188..-28,
+	-- keys -28..-195, buttons -201..-227 inside +/-240).
+	local y = 176
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
@@ -3267,11 +3284,11 @@ function SU.buildSettingsWidgets(parent)
 		end)
 		btn:SetPoint("CENTER", settingsUI.panel, "CENTER", 0, y)
 		settingsUI.buttons[def.key] = btn
-		y = y - 26
+		y = y - 24
 	end
 
 	local keyOrder = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
-	y = -32
+	y = -38
 	for i = 1, #keyOrder do
 		local action = keyOrder[i]
 		local title = (T.Settings and T.Settings.KEY_TITLES and T.Settings.KEY_TITLES[action]) or action
@@ -3292,7 +3309,7 @@ function SU.buildSettingsWidgets(parent)
 		end)
 		nextBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, y)
 		settingsUI.keyRows[action] = { prev = prev, next = nextBtn, value = value, title = title }
-		y = y - 23
+		y = y - 21
 	end
 
 	settingsUI.resetBtn = makeButton(settingsUI.panel, "Reset Keys", 140, 26, "secondary", function()
@@ -3300,11 +3317,11 @@ function SU.buildSettingsWidgets(parent)
 		SU.refreshSettingsLabels()
 		SU.refreshFooterSafe()
 	end)
-	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -218)
+	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -214)
 	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 26, "primary", function()
 		Play.CloseSettings()
 	end)
-	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -218)
+	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -214)
 	settingsUI.panel:Hide()
 end
 
@@ -3766,6 +3783,216 @@ function SU.buildEndingWidgets(parent)
 	ui.panel:Hide()
 end
 
+-- In-game leaderboard panel: Guild/Server tabs over cached peer bests from
+-- WoW addon messages (no external backend). Own best rows are derived from
+-- the local score files and highlighted; stage/difficulty selectors and
+-- paging browse the top 10 rows.
+function SU.boardQuery()
+	local ui = SU.boardUI
+	if not (T.Leaderboard and T.Leaderboard.Query) then return nil end
+	local q = T.Leaderboard.Query({
+		board = ui.board, stage = ui.stage, difficulty = ui.diff,
+		page = ui.page, perPage = 10,
+	})
+	ui.lastQuery = q
+	if q then
+		ui.page = q.page
+		ui.stage = q.stage
+		ui.diff = q.difficulty
+	end
+	return q
+end
+
+function SU.refreshBoardPanel()
+	local ui = SU.boardUI
+	if not ui.panel then return end
+	local q = SU.boardQuery()
+	if not q then return end
+	setText(ui.title, "LEADERBOARD")
+	setText(ui.tabsGuild, ui.board == "guild" and "Guild [on]" or "Guild")
+	setText(ui.tabsServer, ui.board == "server" and "Server [on]" or "Server")
+	setText(ui.stageLabel, "Stage " .. tostring(ui.stage))
+	setText(ui.diffLabel, q.difficultyName or "Normal")
+	if ui.diffPrev then ui.diffPrev:SetEnabled(ui.stage < 7) end
+	if ui.diffNext then ui.diffNext:SetEnabled(ui.stage < 7) end
+	for i = 1, #ui.rows do
+		local line = ui.rows[i]
+		local hl = ui.highlights[i]
+		local row = q.rows[i]
+		if row then
+			local name = tostring(row.displayName or row.name or "?")
+			if #name > 20 then name = name:sub(1, 20) end
+			local scoreText = (T.Scores and T.Scores.FormatScore) and T.Scores.FormatScore(row.score) or tostring(row.score)
+			setText(line, string.format("%2d. %-20s %-7s %12s%s", row.rank or i, name,
+				tostring(row.shotName or "?"), scoreText, row.isOwn and "  [you]" or ""))
+			line:SetTextColor(row.isOwn and COLORS.gold[1] or COLORS.text[1],
+				row.isOwn and COLORS.gold[2] or COLORS.text[2],
+				row.isOwn and COLORS.gold[3] or COLORS.text[3])
+			if hl then
+				if row.isOwn then hl:Show() else hl:Hide() end
+			end
+		else
+			if i == 1 and (q.total or 0) == 0 then
+				setText(line, "No entries cached for this stage and difficulty yet.")
+				line:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
+			else
+				setText(line, "")
+			end
+			if hl then hl:Hide() end
+		end
+	end
+	local last = q.lastSync or 0
+	local lastText = last > 0 and T.FormatTimestamp(last) or "never"
+	local status = string.format("%d players cached, %d records  -  last sync: %s  -  Share: %s",
+		q.entryCount or 0, q.recordCount or 0, lastText, q.share and "On" or "Off")
+	if not q.share then status = status .. " (cached only)" end
+	if ui.flash and ui.flash ~= "" then status = status .. "  -  " .. ui.flash end
+	setText(ui.status, status)
+	setText(ui.pageLabel, "Page " .. tostring(q.page) .. " of " .. tostring(q.pageCount) ..
+		"  (" .. tostring(q.total or 0) .. " entries)")
+	if ui.pagePrev then ui.pagePrev:SetEnabled((q.pageCount or 1) > 1) end
+	if ui.pageNext then ui.pageNext:SetEnabled((q.pageCount or 1) > 1) end
+	if ui.shareBtn then ui.shareBtn:SetLabel("Share: " .. (q.share and "On" or "Off")) end
+end
+
+function SU.boardSetTab(board)
+	local ui = SU.boardUI
+	if board ~= "guild" and board ~= "server" then return end
+	ui.board = board
+	ui.page = 1
+	ui.flash = nil
+	if board == "server" and T.Leaderboard and T.Leaderboard.ShareEnabled and T.Leaderboard.ShareEnabled()
+		and T.Leaderboard.JoinServerChannel then
+		T.Leaderboard.JoinServerChannel()
+	end
+	SU.refreshBoardPanel()
+end
+
+function SU.boardCycleStage(delta)
+	local ui = SU.boardUI
+	delta = tonumber(delta) or 1
+	if delta < 0 then delta = -1 else delta = 1 end
+	local stage = ((ui.stage or 1) - 1 + delta) % 7 + 1
+	ui.stage = stage
+	if stage == 7 then ui.diff = 4 elseif ui.diff == 4 then ui.diff = 1 end
+	ui.page = 1
+	ui.flash = nil
+	SU.refreshBoardPanel()
+end
+
+function SU.boardCycleDiff(delta)
+	local ui = SU.boardUI
+	if (ui.stage or 1) >= 7 then return end
+	delta = tonumber(delta) or 1
+	if delta < 0 then delta = -1 else delta = 1 end
+	ui.diff = ((ui.diff or 1) + delta) % 4
+	if ui.diff < 0 then ui.diff = 0 end
+	ui.page = 1
+	ui.flash = nil
+	SU.refreshBoardPanel()
+end
+
+function SU.boardSetPage(delta)
+	local ui = SU.boardUI
+	local q = ui.lastQuery or SU.boardQuery()
+	if not q or (q.pageCount or 1) <= 1 then return end
+	delta = tonumber(delta) or 1
+	if delta < 0 then delta = -1 else delta = 1 end
+	local page = ((q.page or 1) - 1 + delta) % q.pageCount + 1
+	ui.page = page
+	SU.refreshBoardPanel()
+end
+
+function SU.boardToggleShare()
+	if not T.Settings then return end
+	if T.Settings.ToggleShareLeaderboard then T.Settings.ToggleShareLeaderboard() end
+	if T.Leaderboard and T.Leaderboard.OnShareChanged then T.Leaderboard.OnShareChanged() end
+	SU.boardUI.flash = T.Settings.GetShareLeaderboard() and "Sharing on" or "Sharing off"
+	Play.RefreshSettings()
+	SU.refreshBoardPanel()
+end
+
+function SU.buildBoardWidgets(parent)
+	local ui = SU.boardUI
+	ui.panel = CreateFrame("Frame", nil, parent)
+	local bg = ui.panel:CreateTexture(nil, "BACKGROUND")
+	SU.configureSubmenuPanel(ui.panel, bg, SU.SUBMENU_LAYOUT.board.w, SU.SUBMENU_LAYOUT.board.h, parent)
+	ui.title = label(ui.panel, "GameFontNormalLarge", "CENTER", 0, 212, "LEADERBOARD", COLORS.gold)
+
+	local tabsGuild = makeButton(ui.panel, "Guild [on]", 120, 24, "secondary", function()
+		SU.boardSetTab("guild")
+	end)
+	tabsGuild:SetPoint("CENTER", ui.panel, "CENTER", -150, 176)
+	local tabsServer = makeButton(ui.panel, "Server", 120, 24, "secondary", function()
+		SU.boardSetTab("server")
+	end)
+	tabsServer:SetPoint("CENTER", ui.panel, "CENTER", -20, 176)
+	ui.tabsGuild, ui.tabsServer = tabsGuild, tabsServer
+
+	local stagePrev = makeButton(ui.panel, "<", 36, 24, "secondary", function() SU.boardCycleStage(-1) end)
+	stagePrev:SetPoint("CENTER", ui.panel, "CENTER", -250, 144)
+	ui.stageLabel = label(ui.panel, "GameFontNormal", "CENTER", -150, 144, "Stage 1", COLORS.text, 160)
+	local stageNext = makeButton(ui.panel, ">", 36, 24, "secondary", function() SU.boardCycleStage(1) end)
+	stageNext:SetPoint("CENTER", ui.panel, "CENTER", -50, 144)
+	local diffPrev = makeButton(ui.panel, "<", 36, 24, "secondary", function() SU.boardCycleDiff(-1) end)
+	diffPrev:SetPoint("CENTER", ui.panel, "CENTER", 30, 144)
+	ui.diffLabel = label(ui.panel, "GameFontNormal", "CENTER", 130, 144, "Normal", COLORS.text, 140)
+	local diffNext = makeButton(ui.panel, ">", 36, 24, "secondary", function() SU.boardCycleDiff(1) end)
+	diffNext:SetPoint("CENTER", ui.panel, "CENTER", 230, 144)
+	ui.stagePrev, ui.stageNext = stagePrev, stageNext
+	ui.diffPrev, ui.diffNext = diffPrev, diffNext
+
+	for i = 1, 10 do
+		local y = 116 - (i - 1) * 20
+		local hl = ui.panel:CreateTexture(nil, "BACKGROUND")
+		hl:SetColorTexture(0.42, 0.34, 0.12, 0.55)
+		hl:SetSize(574, 18)
+		hl:SetPoint("CENTER", ui.panel, "CENTER", 0, y)
+		hl:Hide()
+		ui.highlights[i] = hl
+		local line = label(ui.panel, "GameFontNormal", "CENTER", 0, y, "", COLORS.text, 574)
+		line:SetJustifyH("LEFT")
+		ui.rows[i] = line
+	end
+
+	ui.status = label(ui.panel, "GameFontNormalSmall", "CENTER", 0, -92, "", COLORS.dim, 590)
+	ui.pageLabel = label(ui.panel, "GameFontNormal", "CENTER", 0, -120, "Page 1 of 1", COLORS.gold)
+	local pagePrev = makeButton(ui.panel, "<", 40, 24, "secondary", function() SU.boardSetPage(-1) end)
+	pagePrev:SetPoint("CENTER", ui.panel, "CENTER", -190, -120)
+	local pageNext = makeButton(ui.panel, ">", 40, 24, "secondary", function() SU.boardSetPage(1) end)
+	pageNext:SetPoint("CENTER", ui.panel, "CENTER", 190, -120)
+
+	local refreshBtn = makeButton(ui.panel, "Refresh", 120, 26, "primary", function()
+		Play.RequestLeaderboardRefresh()
+	end)
+	refreshBtn:SetPoint("CENTER", ui.panel, "CENTER", -145, -164)
+	local shareBtn = makeButton(ui.panel, "Share: On", 130, 26, "secondary", function()
+		SU.boardToggleShare()
+	end)
+	shareBtn:SetPoint("CENTER", ui.panel, "CENTER", 0, -164)
+	local backBtn = makeButton(ui.panel, "Back", 110, 26, "primary", function()
+		Play.CloseLeaderboard()
+	end)
+	backBtn:SetPoint("CENTER", ui.panel, "CENTER", 145, -164)
+	ui.note = label(ui.panel, "GameFontNormalSmall", "CENTER", 0, -204,
+		"No backend: only players using the addon in this guild/custom channel appear; scores are client-reported and unverifiable.",
+		COLORS.dim, 590)
+	ui.buttons = {
+		tabGuild = tabsGuild, tabServer = tabsServer,
+		stagePrev = stagePrev, stageNext = stageNext,
+		diffPrev = diffPrev, diffNext = diffNext,
+		pagePrev = pagePrev, pageNext = pageNext,
+		refresh = refreshBtn, share = shareBtn, back = backBtn,
+	}
+	ui.panel:SetScript("OnKeyDown", function(_, key)
+		if key == "ESCAPE" then Play.CloseLeaderboard() end
+	end)
+	ui.panel:SetScript("OnHide", function(self)
+		if self.EnableKeyboard then self:EnableKeyboard(false) end
+	end)
+	ui.panel:Hide()
+end
+
 local function buildUI()
 	if frame then return true end
 	data = ensureData()
@@ -3935,6 +4162,12 @@ local function buildUI()
 	SU.buildSlotWidgets(overlay)
 	SU.buildMusicWidgets(overlay)
 	SU.buildEndingWidgets(overlay)
+	SU.buildBoardWidgets(overlay)
+	if T.Leaderboard then
+		T.Leaderboard.OnChanged = function()
+			if SU.boardUI.panel and SU.boardUI.panel:IsShown() then SU.refreshBoardPanel() end
+		end
+	end
 
 	-- Footer.
 	statusText = label(win, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
@@ -3974,8 +4207,12 @@ local function buildUI()
 		if Play.IsEndingOpen() then Play.CloseEnding() else Play.OpenEnding() end
 	end)
 	SU.endingUI.footerBtn:SetPoint("TOPLEFT", win, "TOPLEFT", 504, -540)
-	-- Optional FPS readout on the footer right edge (hidden until enabled).
-	SU.fps.label = label(win, "GameFontNormalSmall", "TOPRIGHT", -12, -548, "", COLORS.dim)
+	SU.boardUI.buttons.footer = makeButton(win, "Board", 56, 28, "secondary", function()
+		if Play.IsLeaderboardOpen() then Play.CloseLeaderboard() else Play.OpenLeaderboard() end
+	end)
+	SU.boardUI.buttons.footer:SetPoint("TOPLEFT", win, "TOPLEFT", 572, -540)
+	-- Optional FPS readout above the footer right edge (hidden until enabled).
+	SU.fps.label = label(win, "GameFontNormalSmall", "TOPRIGHT", -12, -506, "", COLORS.dim)
 	SU.fps.label:Hide()
 	SU.fps.ticker = CreateFrame("Frame")
 	SU.fps.ticker:SetScript("OnUpdate", function(_, elapsed) SU.fpsTick(elapsed) end)
@@ -4167,6 +4404,7 @@ function Play.OpenMusicRoom(index)
 	if replayUI.panel then replayUI.panel:Hide() end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	ui.playing, ui.currentPath = false, nil
 	ui.panel:Show()
 	SU.syncMainCardVisibility()
@@ -4239,6 +4477,7 @@ function Play.OpenEnding(kind)
 	if replayUI.panel then replayUI.panel:Hide() end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	if SU.musicUI.playing then
 		SU.musicUI.playing, SU.musicUI.currentPath = false, nil
 		updateMusic()
@@ -4275,6 +4514,7 @@ end
 
 function Play.CloseEnding()
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
 	return true
@@ -4366,6 +4606,7 @@ local function refreshFooter()
 	if SU.slotUI.footerBtn then SU.slotUI.footerBtn:SetEnabled(phase ~= "hidden") end
 	if SU.musicUI.footerBtn then SU.musicUI.footerBtn:SetEnabled(phase ~= "hidden") end
 	if SU.endingUI.footerBtn then SU.endingUI.footerBtn:SetEnabled(phase ~= "hidden") end
+	if SU.boardUI.buttons.footer then SU.boardUI.buttons.footer:SetEnabled(phase ~= "hidden") end
 	-- Footer status cache (0.36.0): refreshFooter runs every rendered frame;
 	-- rebuild the concatenated/format string only when its inputs change.
 	local fc = SU.footerCache
@@ -4488,6 +4729,7 @@ local function finishReplay(reason)
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	stopMusicNow()
 	phase = "menu"
 	local sid, shortName = stageInfo()
@@ -4755,6 +4997,7 @@ function Play.Restart()
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -4801,6 +5044,7 @@ function Play.ResumeSavedRun()
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -4998,6 +5242,7 @@ function Play.OpenSaveSlots()
 	if replayUI.panel then replayUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
 	SU.refreshSlotPanel()
 	SU.slotUI.panel:Show()
@@ -5061,6 +5306,7 @@ function Play.StartReplay(record)
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -5111,6 +5357,7 @@ function Play.Resume()
 		if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 		if not Play.StartCapture() then
 			phase = "paused"
 			showCard(replayUI.mode == "play" and "REPLAY PAUSED" or "PAUSED",
@@ -5143,6 +5390,7 @@ function Play.Open()
 		if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 		SU.musicUI.playing = false
 		SU.musicUI.currentPath = nil
 		SU.endingUI.availableKind = nil
@@ -5154,6 +5402,7 @@ function Play.Open()
 			SU.startLabel(sid), false, true, save ~= nil)
 		frame:Show()
 		if T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(true) end
+		if T.Leaderboard and T.Leaderboard.OnWindowOpened then T.Leaderboard.OnWindowOpened() end
 		refreshFooter()
 		Play.Render()
 	end
@@ -5329,6 +5578,7 @@ function Play.Close(saveReason)
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	SU.syncMainCardVisibility()
 	if overlay then overlay:Hide() end
 	if frame then frame:Hide() end
@@ -5348,6 +5598,7 @@ function Play.Close(saveReason)
 	SU.endingUI.availableKind = nil
 	SU.syncFps()
 	stopMusicNow()
+	if T.Leaderboard and T.Leaderboard.OnWindowClosed then T.Leaderboard.OnWindowClosed() end
 	if persist then
 		-- Release every pooled texture/region, warm texture, cache and stage
 		-- reference immediately on close and force a Lua GC pass right away.
@@ -5365,6 +5616,12 @@ end
 
 ------------------------------------------------------------------------ input
 function Play.OnKeyDown(key)
+	if key == "ESCAPE" and not capturing then
+		if Play.IsLeaderboardOpen and Play.IsLeaderboardOpen() then
+			Play.CloseLeaderboard()
+			return
+		end
+	end
 	if not capturing or phase ~= "playing" then return end
 	if held[key] then return end
 	held[key] = true
@@ -8150,6 +8407,7 @@ function Play.OpenSettings()
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
 	SU.refreshSettingsLabels()
 	settingsUI.panel:Show()
@@ -8185,6 +8443,7 @@ function Play.OpenReplays()
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
 	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
 	replayUI.index = 1
 	SU.refreshReplayPanel()
@@ -8208,6 +8467,90 @@ end
 function Play.ToggleReplays()
 	if Play.IsReplaysOpen() then return Play.CloseReplays() end
 	return Play.OpenReplays()
+end
+
+------------------------------------------------------------------------ leaderboard panel API
+function Play.IsLeaderboardOpen()
+	return SU.boardUI.panel ~= nil and SU.boardUI.panel:IsShown()
+end
+
+function Play.OpenLeaderboard(board)
+	if not buildUI() then return false end
+	if phase == "hidden" then
+		if not Play.Open() then return false end
+	end
+	if phase == "playing" then Play.Pause("paused") end
+	local ui = SU.boardUI
+	if not ui.panel then return false end
+	if board == "guild" or board == "server" then
+		ui.board = board
+		ui.page = 1
+		ui.flash = nil
+	end
+	if not ui.stage or ui.stage < 1 or ui.stage > 7 then
+		local sid = activeStageId or 1
+		if sid < 1 or sid > 7 then sid = 1 end
+		ui.stage = sid
+	end
+	if not ui.diff or ui.diff < 0 or ui.diff > 4 then
+		ui.diff = ui.stage == 7 and 4 or (activeDifficulty or 1)
+	end
+	if ui.stage == 7 then ui.diff = 4 elseif ui.diff == 4 then ui.diff = 1 end
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
+	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
+	if ui.board == "server" and T.Leaderboard and T.Leaderboard.ShareEnabled and T.Leaderboard.ShareEnabled()
+		and T.Leaderboard.JoinServerChannel then
+		T.Leaderboard.JoinServerChannel()
+	end
+	ui.panel:Show()
+	if ui.panel.EnableKeyboard then ui.panel:EnableKeyboard(true) end
+	SU.syncMainCardVisibility()
+	SU.refreshBoardPanel()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.CloseLeaderboard()
+	local ui = SU.boardUI
+	if ui.panel then
+		if ui.panel.EnableKeyboard then ui.panel:EnableKeyboard(false) end
+		ui.panel:Hide()
+	end
+	SU.syncMainCardVisibility()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.RefreshLeaderboard()
+	if Play.IsLeaderboardOpen() then SU.refreshBoardPanel() end
+end
+
+function Play.ToggleLeaderboard(board)
+	if Play.IsLeaderboardOpen() then return Play.CloseLeaderboard() end
+	return Play.OpenLeaderboard(board)
+end
+
+function Play.RequestLeaderboardRefresh()
+	local ui = SU.boardUI
+	local board = ui.board or "guild"
+	local ok, err = false, nil
+	if T.Leaderboard and T.Leaderboard.RequestSync then
+		ok, err = T.Leaderboard.RequestSync(board)
+	end
+	if ok then
+		ui.flash = "Request queued (" .. board .. ")"
+	elseif err == "sharing off" then
+		ui.flash = "Sharing is off - cached entries only"
+	else
+		ui.flash = "Request throttled - try again shortly"
+	end
+	SU.refreshBoardPanel()
+	return ok, err
 end
 
 ------------------------------------------------------------------------ inspection (tests)
@@ -8234,6 +8577,7 @@ function Play._GetButtons()
 		slotsFooter = SU.slotUI.footerBtn,
 		settingsFooter = settingsUI.footerBtn, replaysFooter = replayUI.footerBtn,
 		musicFooter = SU.musicUI.footerBtn, endingFooter = SU.endingUI.footerBtn,
+		boardFooter = SU.boardUI.buttons.footer,
 		ending = SU.endingUI.cardBtn,
 	}
 end
@@ -8352,6 +8696,8 @@ function Play._GetSettingsButtons()
 		autoLowGfx = settingsUI.buttons.autoLowGfx,
 		playFullscreen = settingsUI.buttons.playFullscreen,
 		fullscreen = settingsUI.buttons.playFullscreen,
+		shareLeaderboard = settingsUI.buttons.shareLeaderboard,
+		shareboard = settingsUI.buttons.shareLeaderboard,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
 		keyPrev = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].prev end,
 		keyNext = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].next end,
@@ -8381,6 +8727,53 @@ function Play._GetSubmenuPanels()
 		slots = SU.slotUI.panel,
 		music = SU.musicUI.panel,
 		ending = SU.endingUI.panel,
+		board = SU.boardUI.panel,
+	}
+end
+function Play._GetLeaderboardButtons()
+	local ui = SU.boardUI
+	return {
+		footer = ui.buttons.footer,
+		panel = ui.panel,
+		title = ui.title,
+		tabGuild = ui.buttons.tabGuild, tabServer = ui.buttons.tabServer,
+		stagePrev = ui.buttons.stagePrev, stageNext = ui.buttons.stageNext,
+		stageLabel = ui.stageLabel,
+		diffPrev = ui.buttons.diffPrev, diffNext = ui.buttons.diffNext,
+		diffLabel = ui.diffLabel,
+		rows = ui.rows, highlights = ui.highlights,
+		status = ui.status, pageLabel = ui.pageLabel,
+		pagePrev = ui.buttons.pagePrev, pageNext = ui.buttons.pageNext,
+		refresh = ui.buttons.refresh, share = ui.buttons.share,
+		back = ui.buttons.back, note = ui.note,
+	}
+end
+function Play._GetLeaderboardState()
+	local ui = SU.boardUI
+	local q = ui.lastQuery
+	local rows = {}
+	if q and q.rows then
+		for i = 1, #q.rows do
+			local r = q.rows[i]
+			rows[i] = {
+				rank = r.rank, name = r.name, realm = r.realm,
+				displayName = r.displayName, class = r.class,
+				shot = r.shot, shotName = r.shotName, score = r.score,
+				updated = r.updated, isOwn = r.isOwn and true or false,
+			}
+		end
+	end
+	return {
+		open = Play.IsLeaderboardOpen(),
+		board = ui.board, stage = ui.stage, difficulty = ui.diff,
+		page = q and q.page or ui.page, pageCount = q and q.pageCount or 1,
+		total = q and q.total or 0,
+		entryCount = q and q.entryCount or 0,
+		recordCount = q and q.recordCount or 0,
+		lastSync = q and q.lastSync or 0,
+		share = (T.Leaderboard and T.Leaderboard.ShareEnabled and T.Leaderboard.ShareEnabled()) or false,
+		rows = rows, flash = ui.flash,
+		statusText = ui.status and ui.status:GetText() or "",
 	}
 end
 function Play._GetSubmenuLayout() return SU.SUBMENU_LAYOUT end
