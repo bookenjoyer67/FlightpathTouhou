@@ -371,6 +371,19 @@ end
 local jobPool = {}
 local jobCount = 0
 
+-- Release the pooled per-quad job tables (held at module level across frames)
+-- when the play window is closed and idle. Returns the number freed.
+function Bg.Release()
+	local freed = #jobPool
+	jobPool = {}
+	jobCount = 0
+	return freed
+end
+
+function Bg.PooledCount()
+	return #jobPool
+end
+
 local function nextJob()
 	jobCount = jobCount + 1
 	local j = jobPool[jobCount]

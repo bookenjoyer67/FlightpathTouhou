@@ -91,6 +91,18 @@ SU.spriteCache = {}
 SU.emptyOpts = {}
 SU.enemyOpts = {}
 SU.laserOpts = {}
+-- Closed-window delayed GC state/counters (0.48.0): after the play window has
+-- been hidden for play.gcDelay seconds (default 60), release pooled textures,
+-- warm sheet textures, sprite/ANM/background/audio caches and HUD/footer caches.
+Play.DEFAULT_GC_DELAY = 60
+SU.gc = {
+	delay = 60, pending = false, elapsed = 0, runs = 0,
+	freedPools = 0, freedTextures = 0, freedWarm = 0,
+	freedSpriteFiles = 0, freedBgJobs = 0,
+	freedSheetEntries = 0, freedHudKeys = 0, freedFooterKeys = 0,
+	last = nil,
+}
+SU.gcFrame = nil
 -- Music room and ending panel widgets/state (tables keep the module within
 -- Lua 5.1's 200-local limit).
 SU.musicUI = { panel = nil, buttons = {}, tracks = {}, index = 1, playing = false, currentPath = nil }
@@ -245,6 +257,7 @@ local function ensureData()
 end
 
 local function refreshStageData()
+	if not data then ensureData() end
 	if not data then return nil end
 	stageData = resolveStage(data, activeStageId)
 	SU.refreshDrawSheetCache()
@@ -1019,6 +1032,270 @@ local function prewarmPools()
 			t._shown = false
 		end
 	end
+end
+
+------------------------------------------------------------------------ closed-window delayed GC
+-- Runs only while the play window is hidden (phase == "hidden"); the ticker
+-- frame itself is hidden whenever no GC is pending so idle closed windows do
+-- no per-frame simulation, rendering or timer work.
+function Play.GetGCDelay()
+	if T.Settings and T.Settings.GetGCDelay then return T.Settings.GetGCDelay() end
+	return Play.DEFAULT_GC_DELAY
+end
+
+function Play.SetGCDelay(seconds)
+	seconds = tonumber(seconds)
+	if not seconds or seconds ~= seconds
+		or seconds == math.huge or seconds == -math.huge
+		or seconds < 0 or seconds > 86400 then
+		return nil, "GC delay must be a number between 0 and 86400 seconds."
+	end
+	if T.Settings and T.Settings.SetGCDelay then
+		seconds = T.Settings.SetGCDelay(seconds)
+	elseif type(rawget(_G, "FlightpathTouhouDB")) == "table" then
+		local db = rawget(_G, "FlightpathTouhouDB")
+		if type(db.play) ~= "table" then db.play = {} end
+		db.play.gcDelay = seconds
+	end
+	seconds = tonumber(seconds) or seconds
+	SU.gc.delay = seconds
+	if SU.gc.pending and phase == "hidden" then
+		if seconds <= 0 or (SU.gc.elapsed or 0) >= seconds then
+			SU.runGC("delay")
+		end
+	end
+	return seconds
+end
+
+SU.countLiveResources = function()
+	local livePools, liveTextures = 0, 0
+	for _, pool in pairs(pools) do
+		livePools = livePools + 1
+		if type(pool.items) == "table" then liveTextures = liveTextures + #pool.items end
+	end
+	local warm = 0
+	for _ in pairs(warmTextures) do warm = warm + 1 end
+	local spriteFiles = 0
+	for _ in pairs(SU.spriteCache) do spriteFiles = spriteFiles + 1 end
+	local sheetEntries = 0
+	for _ in pairs(SU.drawSheetValid) do sheetEntries = sheetEntries + 1 end
+	local hudKeys, footerKeys = 0, 0
+	for _ in pairs(SU.hudCache) do hudKeys = hudKeys + 1 end
+	for _ in pairs(SU.footerCache) do footerKeys = footerKeys + 1 end
+	return {
+		livePools = livePools, liveTextures = liveTextures,
+		warmTextures = warm, spriteFiles = spriteFiles,
+		sheetEntries = sheetEntries, hudKeys = hudKeys, footerKeys = footerKeys,
+		bgJobs = Bg and Bg.PooledCount and Bg.PooledCount() or 0,
+		anmLoaded = Anm and Anm.IsLoaded and Anm.IsLoaded() or false,
+	}
+end
+
+SU.releasePoolResources = function()
+	local freedPools, freedTextures = 0, 0
+	local seen = {}
+	local function releasePool(pool)
+		if type(pool) ~= "table" or seen[pool] then return end
+		seen[pool] = true
+		freedPools = freedPools + 1
+		local items = pool.items
+		if type(items) == "table" then
+			for i = 1, #items do
+				local t = items[i]
+				if t then
+					freedTextures = freedTextures + 1
+					t._shown = false
+					if t.SetTexture then pcall(t.SetTexture, t, nil) end
+					if t.Hide then pcall(t.Hide, t) end
+				end
+			end
+			pool.items = {}
+		end
+		pool.shown = 0
+	end
+	for _, pool in pairs(pools) do releasePool(pool) end
+	for i = 1, (SU.allPoolCount or 0) do
+		local pool = SU.allPools and SU.allPools[i]
+		if pool then releasePool(pool) end
+	end
+	pools = {}
+	SU.poolLookup = {}
+	SU.allPools = {}
+	SU.allPoolCount = 0
+	SU.nextPoolId = 0
+	drawCounts = {}
+	return freedPools, freedTextures
+end
+
+SU.releaseWarmTextures = function()
+	local freed = 0
+	for _, tex in pairs(warmTextures) do
+		if tex then
+			freed = freed + 1
+			if tex.SetTexture then pcall(tex.SetTexture, tex, nil) end
+			if tex.Hide then pcall(tex.Hide, tex) end
+		end
+	end
+	warmTextures = {}
+	if warmFrame then
+		warmFrame:Hide()
+		warmFrame = nil
+	end
+	return freed
+end
+
+SU.runGC = function(reason)
+	if frame and frame:IsShown() then
+		return false, "Close the play window before running GC."
+	end
+	local elapsed = SU.gc.elapsed or 0
+	if SU.gc.pending and phase ~= "hidden" then SU.cancelGC() end
+	SU.gc.pending = false
+	SU.gc.elapsed = 0
+	if SU.gcFrame then SU.gcFrame:Hide() end
+	local freedPools, freedTextures = SU.releasePoolResources()
+	local freedWarm = SU.releaseWarmTextures()
+	local freedSpriteFiles = 0
+	for _ in pairs(SU.spriteCache) do freedSpriteFiles = freedSpriteFiles + 1 end
+	SU.spriteCache = {}
+	SU.fileCacheKey, SU.fileCacheFile = nil, nil
+	local freedSheetEntries = 0
+	for _ in pairs(SU.drawSheetValid) do freedSheetEntries = freedSheetEntries + 1 end
+	SU.drawSheetValid = {}
+	SU.drawSheetPath = {}
+	SU.sheetEpoch = (SU.sheetEpoch or 0) + 1
+	local freedHudKeys = 0
+	for _ in pairs(SU.hudCache) do freedHudKeys = freedHudKeys + 1 end
+	SU.hudCache = {}
+	local freedFooterKeys = 0
+	for _ in pairs(SU.footerCache) do freedFooterKeys = freedFooterKeys + 1 end
+	SU.footerCache = {}
+	local freedBgJobs = 0
+	if Bg and Bg.Release then freedBgJobs = Bg.Release() or 0 end
+	if Anm and Anm.Release then Anm.Release() end
+	SU.musicUI.tracks = {}
+	SU.musicUI.currentPath = nil
+	SU.musicUI.playing = false
+	SU.endingUI.data = nil
+	SU.endingUI.availableKind = nil
+	currentMusic = nil
+	musicWarned = false
+	-- Release per-stage pack/cached data references; reopened via Stage1.LoadPack
+	-- global when the window/run is restored (SavedVariables are untouched).
+	data = nil
+	stageData = nil
+	visual = nil
+	lastRenderStats = {}
+	preloadStats.stage = nil
+	preloadStats.sheets = 0
+	preloadStats.added = 0
+	local g = SU.gc
+	g.runs = g.runs + 1
+	g.freedPools = g.freedPools + freedPools
+	g.freedTextures = g.freedTextures + freedTextures
+	g.freedWarm = g.freedWarm + freedWarm
+	g.freedSpriteFiles = g.freedSpriteFiles + freedSpriteFiles
+	g.freedBgJobs = g.freedBgJobs + freedBgJobs
+	g.freedSheetEntries = g.freedSheetEntries + freedSheetEntries
+	g.freedHudKeys = g.freedHudKeys + freedHudKeys
+	g.freedFooterKeys = g.freedFooterKeys + freedFooterKeys
+	local last = {
+		reason = reason or "idle", elapsed = elapsed,
+		pools = freedPools, textures = freedTextures, warm = freedWarm,
+		spriteFiles = freedSpriteFiles, bgJobs = freedBgJobs,
+		sheetEntries = freedSheetEntries, hudKeys = freedHudKeys,
+		footerKeys = freedFooterKeys,
+	}
+	g.last = last
+	g.delay = Play.GetGCDelay()
+	return true, last
+end
+
+SU.cancelGC = function()
+	SU.gc.pending = false
+	SU.gc.elapsed = 0
+	if SU.gcFrame then SU.gcFrame:Hide() end
+end
+
+SU.scheduleGC = function()
+	SU.gc.delay = Play.GetGCDelay()
+	SU.gc.elapsed = 0
+	if SU.gc.delay <= 0 then
+		SU.gc.pending = true
+		SU.runGC("immediate")
+		return
+	end
+	SU.gc.pending = true
+	if SU.gcFrame then
+		SU.gcFrame:Show()
+	elseif frame then
+		SU.gcTick(0)
+	end
+end
+
+SU.gcTick = function(elapsed)
+	if not SU.gc.pending then
+		if SU.gcFrame then SU.gcFrame:Hide() end
+		return
+	end
+	if phase ~= "hidden" then
+		SU.cancelGC()
+		return
+	end
+	elapsed = tonumber(elapsed) or 0
+	if elapsed < 0 then elapsed = 0 end
+	SU.gc.elapsed = (SU.gc.elapsed or 0) + elapsed
+	local delay = Play.GetGCDelay()
+	SU.gc.delay = delay
+	if SU.gc.elapsed >= delay then
+		SU.runGC("idle")
+	end
+end
+
+function Play.GetGCState()
+	local live = SU.countLiveResources()
+	local g = SU.gc
+	local last = nil
+	if g.last then
+		last = {
+			reason = g.last.reason, elapsed = g.last.elapsed,
+			pools = g.last.pools, textures = g.last.textures, warm = g.last.warm,
+			spriteFiles = g.last.spriteFiles, bgJobs = g.last.bgJobs,
+			sheetEntries = g.last.sheetEntries, hudKeys = g.last.hudKeys,
+			footerKeys = g.last.footerKeys,
+		}
+	end
+	return {
+		delay = Play.GetGCDelay(), pending = g.pending, elapsed = g.elapsed,
+		runs = g.runs, freedPools = g.freedPools, freedTextures = g.freedTextures,
+		freedWarm = g.freedWarm, freedSpriteFiles = g.freedSpriteFiles,
+		freedBgJobs = g.freedBgJobs, freedSheetEntries = g.freedSheetEntries,
+		freedHudKeys = g.freedHudKeys, freedFooterKeys = g.freedFooterKeys,
+		last = last,
+		livePools = live.livePools, liveTextures = live.liveTextures,
+		warmTextures = live.warmTextures, spriteFiles = live.spriteFiles,
+		sheetEntries = live.sheetEntries, hudKeys = live.hudKeys,
+		footerKeys = live.footerKeys, bgJobs = live.bgJobs,
+		anmLoaded = live.anmLoaded,
+	}
+end
+
+function Play.RunGC(reason)
+	return SU.runGC(reason or "command")
+end
+
+function Play.IsGCPending()
+	return SU.gc.pending == true
+end
+
+function Play.GetGCSummary()
+	local s = Play.GetGCState()
+	return string.format(
+		"GC: delay=%gs pending=%s elapsed=%.2fs runs=%d freedPools=%d freedTextures=%d freedWarm=%d freedSpriteFiles=%d freedBgJobs=%d freedSheetEntries=%d freedHudKeys=%d freedFooterKeys=%d livePools=%d liveTextures=%d warmTextures=%d bgJobs=%d",
+		s.delay, tostring(s.pending), s.elapsed or 0, s.runs,
+		s.freedPools, s.freedTextures, s.freedWarm, s.freedSpriteFiles,
+		s.freedBgJobs, s.freedSheetEntries, s.freedHudKeys, s.freedFooterKeys,
+		s.livePools, s.liveTextures, s.warmTextures, s.bgJobs)
 end
 
 local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, rot, add)
@@ -2725,6 +3002,12 @@ local function buildUI()
 		stopMusicNow()
 		if phase ~= "hidden" then phase = "hidden" end
 	end)
+	-- Closed-window GC ticker: a tiny root frame shown only while the play
+	-- window is hidden with a pending delayed GC (hidden after GC runs or when
+	-- the play window reopens).
+	SU.gcFrame = CreateFrame("Frame")
+	SU.gcFrame:SetScript("OnUpdate", function(_, elapsed) SU.gcTick(elapsed) end)
+	SU.gcFrame:Hide()
 	SU.refreshKeyHints()
 	SU.refreshSettingsLabels()
 	return true
@@ -3311,7 +3594,11 @@ SU.captureProgress = function(reason)
 		local db = rawget(_G, "FlightpathTouhouDB")
 		if type(db) == "table" then
 			if type(db.play) ~= "table" then db.play = {} end
-			db.play.save = snapshot
+			if T.Save and T.Save.Write then
+				T.Save.Write(db, snapshot)
+			else
+				db.play.save = snapshot
+			end
 		end
 	end
 	return snapshot
@@ -3838,6 +4125,9 @@ function Play.Open()
 		T.Print("Data pack is not loaded. Build/install FlightpathTouhou_Data first.")
 		return false
 	end
+	-- Reopening before or after the delayed GC cancels any pending timer and
+	-- rebuilds data/pools/warm textures/caches if they were released.
+	SU.cancelGC()
 	Play.RefreshLayoutScale()
 	refreshStageData()
 	refreshStageLabels()
@@ -4012,11 +4302,22 @@ function Play.ListStages()
 end
 
 function Play.Close(saveReason)
-	if sim and (phase == "playing" or phase == "paused") and saveReason ~= false then
-		SU.captureProgress(type(saveReason) == "string" and saveReason or "close")
-	end
-	if saveReason ~= false and replayUI.mode == "record" and not replayUI.committed and sim then
-		SU.commitReplay("closed")
+	local persist = saveReason ~= false
+	if persist then
+		-- Same persistence a pause/close performs: mid-stage checkpoint/run
+		-- save (practice/replay rules respected), recorded replay commit and
+		-- settings/selection fields in SavedVariables.
+		if sim and (phase == "playing" or phase == "paused") then
+			SU.captureProgress(type(saveReason) == "string" and saveReason or "close")
+		end
+		if replayUI.mode == "record" and not replayUI.committed and sim then
+			SU.commitReplay("closed")
+		end
+		if T.Settings and T.Settings.Ensure then T.Settings.Ensure() end
+		persistSelection("stage", activeStageId)
+		persistSelection("difficulty", activeDifficulty)
+		persistSelection("character", activeCharacter)
+		persistSelection("shot", activeShotType)
 	end
 	Play.StopCapture()
 	hideDialogue()
@@ -4042,6 +4343,11 @@ function Play.Close(saveReason)
 	SU.musicUI.currentPath = nil
 	SU.endingUI.availableKind = nil
 	stopMusicNow()
+	if persist then
+		SU.scheduleGC()
+	else
+		SU.cancelGC()
+	end
 end
 
 function Play.Toggle()
@@ -5866,13 +6172,15 @@ end
 function Play.GetPerfSummary()
 	local p = SU.perf
 	local f = p.frames > 0 and p.frames or 1
+	local g = SU.gc
 	return string.format(
 		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
 		"bgCulled=%.1f/f bgInstCulled=%.1f/f " ..
 		"bgCoarsened=%d bgDropped=%d bgRefined=%d " ..
 		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
 		"blend=%.1f/f rotate=%.1f/f show=%.1f/f hide=%.1f/f text=%.2f/f poolCreated=%d " ..
-		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d",
+		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d " ..
+		"gcRuns=%d gcFreedPools=%d gcFreedTextures=%d gcFreedWarm=%d gcFreedBgJobs=%d",
 		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f,
 		(p.bgFogAddTotal or 0) / f, (p.bgCulledTotal or 0) / f,
 		(p.bgInstCulledTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
@@ -5880,8 +6188,10 @@ function Play.GetPerfSummary()
 		p.drawCalls / f, p.pointUpdates / f, p.sizeUpdates / f, p.texcoordUpdates / f,
 		p.colorUpdates / f, p.blendUpdates / f, p.rotationUpdates / f, p.showUpdates / f,
 		p.hideUpdates / f, p.textUpdates / f, p.poolCreated, p.hudFormats / f,
-		p.footerFormats, p.footerSkips)
+		p.footerFormats, p.footerSkips,
+		g.runs, g.freedPools, g.freedTextures, g.freedWarm, g.freedBgJobs)
 end
+function Play._GetGCState() return Play.GetGCState() end
 function Play._GetTexturePools() return pools end
 function Play._GetRenderCaches()
 	return {
@@ -5892,6 +6202,9 @@ function Play._GetRenderCaches()
 		drawSheetPath = SU.drawSheetPath,
 		sheetEpoch = SU.sheetEpoch,
 		spriteLookup = SU.spriteLookup,
+		spriteCache = SU.spriteCache,
+		hudCache = SU.hudCache,
+		footerCache = SU.footerCache,
 		fileCacheKey = SU.fileCacheKey,
 		compareBgQuads = SU.compareBgQuads,
 	}

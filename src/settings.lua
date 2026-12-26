@@ -46,6 +46,10 @@ Settings.FLAG_NAMES = FLAG_NAMES
 -- Music room: one persisted track selection (1..14) under play.musicRoom.
 Settings.MUSIC_ROOM_MAX = 14
 
+-- Closed play-window idle GC delay in seconds (0 runs GC immediately on close).
+Settings.DEFAULT_GC_DELAY = 60
+Settings.MAX_GC_DELAY = 86400
+
 local KEY_ALIASES = {
 	SHIFT = "LSHIFT", ESC = "ESCAPE", RETURN = "ENTER",
 	CTRL = "LCTRL", CONTROL = "LCTRL",
@@ -102,6 +106,14 @@ function Settings.Ensure()
 		musicRoom = 1
 	end
 	play.musicRoom = musicRoom
+	-- Closed-window idle GC delay: finite number 0..MAX_GC_DELAY seconds.
+	local gcDelay = play.gcDelay
+	if type(gcDelay) ~= "number" or gcDelay ~= gcDelay
+		or gcDelay == math.huge or gcDelay == -math.huge
+		or gcDelay < 0 or gcDelay > Settings.MAX_GC_DELAY then
+		gcDelay = Settings.DEFAULT_GC_DELAY
+	end
+	play.gcDelay = gcDelay
 	-- Rebuild the key table from validated scalars only: drops functions,
 	-- unknown fields and non-string values from a corrupt SavedVariables edit.
 	local rawKeys = type(play.keys) == "table" and play.keys or nil
@@ -168,6 +180,30 @@ function Settings.GetExtraUnlocked() return Settings.GetFlag("extraUnlocked") en
 function Settings.SetExtraUnlocked(value) return Settings.SetFlag("extraUnlocked", value) end
 function Settings.GetPractice() return Settings.GetFlag("practice") end
 function Settings.SetPractice(value) return Settings.SetFlag("practice", value) end
+
+function Settings.GetGCDelay()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	local value = play and play.gcDelay or nil
+	if type(value) ~= "number" or value ~= value
+		or value == math.huge or value == -math.huge
+		or value < 0 or value > Settings.MAX_GC_DELAY then
+		return Settings.DEFAULT_GC_DELAY
+	end
+	return value
+end
+
+function Settings.SetGCDelay(seconds)
+	seconds = tonumber(seconds)
+	if not seconds or seconds ~= seconds
+		or seconds == math.huge or seconds == -math.huge
+		or seconds < 0 or seconds > Settings.MAX_GC_DELAY then
+		return nil
+	end
+	local play = Settings.Ensure()
+	play.gcDelay = seconds
+	return seconds
+end
 
 function Settings.GetMusicRoomIndex()
 	local play = Settings.Ensure()

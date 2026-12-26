@@ -55,7 +55,9 @@ end
 local function isPlainData(root)
 	local seen = {}
 	local function walk(v, depth)
-		if depth > 16 then return false end
+		-- Checkpoint states can be up to 24 levels deep; allow the replay
+		-- wrapper (record/restore/state) around them.
+		if depth > 32 then return false end
 		local t = type(v)
 		if t == "nil" or t == "boolean" or t == "number" or t == "string" then return true end
 		if t ~= "table" then return false end

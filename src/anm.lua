@@ -71,6 +71,19 @@ function Anm.InitStage(stageData)
 	return files
 end
 
+-- Release the cached ANM file/script tables while the play window is closed
+-- and idle; Init/InitStage/GetFile load them again on reopen.
+function Anm.Release()
+	local had = files ~= nil
+	files = nil
+	randState = 0x1234567
+	return had
+end
+
+function Anm.IsLoaded()
+	return files ~= nil
+end
+
 local function ensureInit()
 	if not files then
 		local d = T.Stage1 and T.Stage1.LoadPack and T.Stage1.LoadPack() or nil

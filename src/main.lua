@@ -469,7 +469,15 @@ local function stage1Command(message)
 	elseif cmd == "open" or cmd == "show" then
 		Stage1.Show(false)
 	elseif cmd == "close" or cmd == "hide" then
-		Stage1.Hide()
+		local closedPlay = false
+		if T.Play and T.Play.IsShown and T.Play.IsShown() and T.Play.Close then
+			T.Play.Close()
+			closedPlay = true
+		end
+		if Stage1.IsShown() then Stage1.Hide() end
+		if closedPlay then
+			T.Print("Play window closed; SavedVariables updated and idle GC scheduled.")
+		end
 	elseif cmd == "status" then
 		T.Print(Stage1.StatusLine())
 		if Stage1.IsShown() then T.Print("Stage 1 data-check window: shown") else T.Print("Stage 1 data-check window: hidden") end
@@ -1075,9 +1083,31 @@ local function stage1Command(message)
 		elseif T.Play.GetPerfSummary then
 			T.Print(T.Play.GetPerfSummary())
 		end
+	elseif cmd == "gc" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		if arg == "" or arg == "status" then
+			T.Print(T.Play.GetGCSummary())
+		elseif arg == "now" then
+			local ok, msg = T.Play.RunGC("command")
+			if ok then
+				T.Print("Closed-window GC ran.")
+				T.Print(T.Play.GetGCSummary())
+			else
+				T.Print(msg or "Close the play window before running GC.")
+			end
+		else
+			local seconds = tonumber(arg)
+			if not seconds then
+				T.Print("usage: /fpttouhou gc [status|now|<seconds>]")
+				return
+			end
+			local set, err = T.Play.SetGCDelay(seconds)
+			if not set then T.Print(err or "Invalid GC delay.") return end
+			T.Print(string.format("Closed-window GC delay set to %gs.", set))
+		end
 	elseif cmd == "help" then
 		T.Print("/fpttouhou - show or hide the Stage 1 data-check window")
-		T.Print("/fpttouhou open|close|status - control or inspect the local data pack")
+		T.Print("/fpttouhou open|close|status - control or inspect the local data pack (close also closes the play window and saves)")
 		T.Print("/fpttouhou play [N] - open the playable preview window for stage N (also /fptplay [N])")
 		T.Print("/fpttouhou stage [N] - select an imported stage (e.g. /fpttouhou stage 2)")
 		T.Print("/fpttouhou shot [reimua|reimub|marisaa|marisab] - select character/shot type")
@@ -1100,6 +1130,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
 		T.Print("/fpttouhou replay [list|play [N]|info [N]|rename N [name]|delete N|stop|clear] - inspect, name, delete or play recorded replays (also /fpttouhou replays for the panel)")
 		T.Print("/fpttouhou perf [reset] - print or reset deterministic render performance counters")
+		T.Print("/fpttouhou gc [status|now|<seconds>] - closed-window idle GC delay (default 60s), run now or print freed pool/texture counters")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")

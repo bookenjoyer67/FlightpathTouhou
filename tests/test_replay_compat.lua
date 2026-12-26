@@ -11,7 +11,7 @@ if probe then probe:close() end
 
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00001 })
 local T, Play, Replay = env.T, env.T.Play, env.T.Replay
-H.eq(T.VERSION, "0.47.0", "addon version")
+H.eq(T.VERSION, "0.48.0", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 H.check(type(Replay.Migrate) == "function", "Replay.Migrate exists")
 

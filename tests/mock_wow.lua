@@ -324,6 +324,7 @@ function M.Textures()
 end
 function M.ResetCounters()
 	M.textureCalls, M.texcoordCalls, M.pointCalls, M.textCalls, M.blendCalls = 0, 0, 0, 0, 0
+	M.rotationCalls = 0
 end
 
 return M
