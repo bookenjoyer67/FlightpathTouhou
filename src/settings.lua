@@ -39,6 +39,10 @@ Settings.KEY_TITLES = {
 local TOGGLE_NAMES = { "autoOpen", "autoClose", "music", "sfx" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
+-- Persisted progression/mode flags (plain booleans, default false).
+local FLAG_NAMES = { "extraUnlocked", "practice" }
+Settings.FLAG_NAMES = FLAG_NAMES
+
 local KEY_ALIASES = {
 	SHIFT = "LSHIFT", ESC = "ESCAPE", RETURN = "ENTER",
 	CTRL = "LCTRL", CONTROL = "LCTRL",
@@ -82,6 +86,12 @@ function Settings.Ensure()
 		local name = TOGGLE_NAMES[i]
 		if type(play[name]) ~= "boolean" then play[name] = true end
 	end
+	-- Extra unlock and practice mode are plain booleans, default false;
+	-- anything else (string/number/table/function) is reset on boot.
+	for i = 1, #FLAG_NAMES do
+		local name = FLAG_NAMES[i]
+		if type(play[name]) ~= "boolean" then play[name] = false end
+	end
 	-- Rebuild the key table from validated scalars only: drops functions,
 	-- unknown fields and non-string values from a corrupt SavedVariables edit.
 	local rawKeys = type(play.keys) == "table" and play.keys or nil
@@ -121,6 +131,33 @@ end
 function Settings.ToggleBool(name)
 	return Settings.SetBool(name, not Settings.GetBool(name))
 end
+
+local function validFlag(name)
+	for i = 1, #FLAG_NAMES do
+		if FLAG_NAMES[i] == name then return true end
+	end
+	return false
+end
+
+function Settings.GetFlag(name)
+	if not validFlag(name) then return false end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	if play and type(play[name]) == "boolean" then return play[name] end
+	return false
+end
+
+function Settings.SetFlag(name, value)
+	if not validFlag(name) then return false end
+	local play = Settings.Ensure()
+	play[name] = value and true or false
+	return play[name]
+end
+
+function Settings.GetExtraUnlocked() return Settings.GetFlag("extraUnlocked") end
+function Settings.SetExtraUnlocked(value) return Settings.SetFlag("extraUnlocked", value) end
+function Settings.GetPractice() return Settings.GetFlag("practice") end
+function Settings.SetPractice(value) return Settings.SetFlag("practice", value) end
 
 function Settings.Keys()
 	local db = rawget(_G, "FlightpathTouhouDB")

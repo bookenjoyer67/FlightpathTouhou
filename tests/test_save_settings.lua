@@ -16,7 +16,7 @@ local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Sim, Combat, Ecl = T.StageSim, T.Combat, T.Ecl
 local Save, Settings = T.Save, T.Settings
-H.eq(T.VERSION, "0.26.0", "addon version")
+H.eq(T.VERSION, "0.27.0", "addon version")
 H.check(Save ~= nil and Settings ~= nil, "save and settings modules loaded")
 
 -- ---------------------------------------------------------- pure validation
@@ -185,8 +185,9 @@ H.eq(saved.stage, 3, "stage 3 fresh save")
 H.eq(saved.power, 128, "stage 3 save power 128")
 
 -- Stage 7 forces Extra difficulty and Extra lives index on both fresh start
--- and Resume Run; saved resources are applied.
+-- and Resume Run; saved resources are applied (Extra unlocked here).
 Play.Close()
+H.check(Play.SetExtraUnlocked(true), "unlock Extra for Stage 7 checks")
 H.check(Play.SetStage(7), "select stage 7")
 Play.Open()
 H.eq(Play._GetDifficultyLabel(), "Extra", "stage 7 label Extra")

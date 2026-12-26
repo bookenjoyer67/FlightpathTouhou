@@ -95,6 +95,54 @@ local function persistSelection(key, value)
 	end
 end
 
+-- Extra unlock / practice mode helpers (plain booleans in FlightpathTouhouDB.play).
+function SU.extraUnlocked()
+	return T.Settings and T.Settings.GetExtraUnlocked and T.Settings.GetExtraUnlocked() or false
+end
+
+function SU.stageAllowed(id)
+	id = tonumber(id) or activeStageId or 1
+	if id >= 7 then return SU.extraUnlocked() end
+	return true
+end
+
+function SU.practiceSetting()
+	return T.Settings and T.Settings.GetPractice and T.Settings.GetPractice() or false
+end
+
+function SU.practiceAllowedFor(sid)
+	return ((tonumber(sid) or activeStageId) or 1) < 7
+end
+
+function SU.practiceMenuActive()
+	return SU.practiceSetting() and SU.practiceAllowedFor(activeStageId)
+end
+
+function SU.practiceRunActive()
+	if sim and (phase == "playing" or phase == "paused" or phase == "gameover" or phase == "clear") then
+		return saveState.practice == true
+	end
+	return SU.practiceMenuActive()
+end
+
+function SU.selectableStages()
+	local all = Play.ListStages and Play.ListStages() or {}
+	if SU.extraUnlocked() then return all end
+	local out = {}
+	for i = 1, #all do
+		if SU.stageAllowed(all[i]) then out[#out + 1] = all[i] end
+	end
+	return out
+end
+
+function SU.startLabel(sid)
+	sid = sid or activeStageId or 1
+	if SU.practiceMenuActive() then return "Start Practice Stage " .. sid end
+	return "Start Stage " .. sid
+end
+
+
+
 local function shotName(character, shotType)
 	character = tonumber(character or activeCharacter) or 0
 	shotType = tonumber(shotType or activeShotType) or 0
@@ -125,7 +173,7 @@ local function ensureData()
 			stageRestored = true
 			local db = rawget(_G, "FlightpathTouhouDB")
 			local saved = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.stage) or nil
-			if saved and resolveStage(d, saved) then activeStageId = saved end
+			if saved and resolveStage(d, saved) and SU.stageAllowed(saved) then activeStageId = saved end
 			local savedDiff = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.difficulty) or nil
 			if savedDiff and savedDiff >= 0 and savedDiff <= 3 then activeDifficulty = floor(savedDiff) end
 			local savedChar = type(db) == "table" and type(db.play) == "table" and tonumber(db.play.character) or nil
@@ -228,6 +276,12 @@ difficultyName = function(sid)
 	return DIFFICULTY_NAMES[activeDifficulty] or "Normal"
 end
 
+function SU.hudTag(sid)
+	local base = difficultyName(sid) .. "  -  " .. shotName()
+	if SU.practiceRunActive() then return "Practice  -  " .. base end
+	return base
+end
+
 local function selectedDifficultyFor(sid)
 	if (tonumber(sid) or 1) >= 7 then return 4 end
 	return activeDifficulty
@@ -272,7 +326,8 @@ end
 
 local function stageChoiceText()
 	local sid, shortName = stageInfo()
-	local list = Play.ListStages and Play.ListStages() or { sid }
+	local list = SU.selectableStages()
+	if #list == 0 then list = { sid } end
 	local idx = 1
 	for i = 1, #list do
 		if list[i] == sid then idx = i; break end
@@ -281,7 +336,7 @@ local function stageChoiceText()
 end
 
 local function cycleStage(dir)
-	local list = Play.ListStages and Play.ListStages() or {}
+	local list = SU.selectableStages()
 	if #list <= 1 then return end
 	local cur = Play.GetStage and Play.GetStage() or activeStageId
 	local idx = 1
@@ -296,10 +351,25 @@ local function menuDescription(sid, shortName)
 	local move, shoot, bomb, focus, pause = SU.keyHelpParts()
 	local text = difficultyName(sid) .. " difficulty  -  " .. shotName() ..
 		"\nPlaying Stage " .. sid ..
-		" on the verified headless core.\n" .. move .. " move  -  " .. shoot .. " shoot  -  " ..
+		" on the verified headless core."
+	if SU.practiceMenuActive() then
+		text = text .. "  [Practice mode: no run save; clears do not unlock Extra]"
+	end
+	text = text .. "\n" .. move .. " move  -  " .. shoot .. " shoot  -  " ..
 		bomb .. " bomb  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause" ..
-		"\n< Prev / Next > stage  -  Shot < > character  -  Diff < > difficulty" ..
-		"  (or /fpttouhou stage N, /fpttouhou shot ReimuA|ReimuB|MarisaA|MarisaB, /fpttouhou difficulty easy|normal|hard|lunatic)."
+		"\n< Prev / Next > stage  -  Shot < > character  -  Diff < > difficulty  -  Practice toggle" ..
+		"  (or /fpttouhou stage N, /fpttouhou shot ReimuA|ReimuB|MarisaA|MarisaB, /fpttouhou difficulty easy|normal|hard|lunatic, /fpttouhou practice on|off)."
+	if (tonumber(sid) or 1) >= 7 then
+		if SU.extraUnlocked() then
+			text = text .. "\nExtra unlocked: Stage 7 always runs Extra difficulty."
+		else
+			text = text .. "\nStage 7 (Extra) is locked: clear Stage 6 on Normal/Hard/Lunatic without continues, or use /fpttouhou extra unlock."
+		end
+	elseif not SU.extraUnlocked() then
+		text = text .. "\nExtra: locked (clear Stage 6 on Normal/Hard/Lunatic, or /fpttouhou extra unlock)."
+	else
+		text = text .. "\nExtra: unlocked (Stage 7 available; always Extra difficulty)."
+	end
 	local save = SU.currentSave()
 	if save then
 		text = text .. "\n\n" .. SU.saveSummary(save) ..
@@ -313,11 +383,21 @@ local function refreshSetupChoice()
 	setText(shotSelectLabel, shotName())
 	local diffLabel = difficultyName()
 	setText(diffSelectLabel, diffLabel)
-	local extra = ((stageData and stageData.id) or activeStageId) >= 7
+	local sid = (stageData and stageData.id) or activeStageId
+	local extra = sid >= 7
 	if diffPrevBtn then diffPrevBtn:SetEnabled(not extra) end
 	if diffNextBtn then diffNextBtn:SetEnabled(not extra) end
 	if shotPrevBtn then shotPrevBtn:SetEnabled(true) end
 	if shotNextBtn then shotNextBtn:SetEnabled(true) end
+	if SU.practiceBtn then
+		local allowed = SU.practiceAllowedFor(sid)
+		if allowed then
+			SU.practiceBtn:SetLabel("Practice: " .. (SU.practiceMenuActive() and "On" or "Off"))
+		else
+			SU.practiceBtn:SetLabel("Practice: N/A")
+		end
+		SU.practiceBtn:SetEnabled(allowed and phase == "menu")
+	end
 end
 
 local function refreshStageChoice()
@@ -333,7 +413,7 @@ end
 local function refreshSetupLabels()
 	if not frame then return end
 	local sid = stageInfo()
-	if hud and hud.sub then setText(hud.sub, difficultyName(sid) .. "  -  " .. shotName()) end
+	if hud and hud.sub then setText(hud.sub, SU.hudTag(sid)) end
 	refreshSetupChoice()
 	if overlay and overlay:IsShown() and phase == "menu" and overlayDesc then
 		overlayDesc:SetText(menuDescription(sid, select(2, stageInfo())))
@@ -1142,6 +1222,16 @@ local function buildOverlayWidgets(ov)
 	diffPrevBtn:SetPoint("CENTER", overlay, "CENTER", -130, -211)
 	diffNextBtn = makeButton(overlay, "Diff >", 74, 24, "secondary", function() cycleDifficulty(1) end)
 	diffNextBtn:SetPoint("CENTER", overlay, "CENTER", 130, -211)
+	-- Practice mode toggle (Stages 1-6; disabled on Stage 7/Extra).
+	SU.practiceBtn = makeButton(overlay, "Practice: Off", 150, 22, "secondary", function()
+		local sid = (stageData and stageData.id) or activeStageId
+		if not SU.practiceAllowedFor(sid) then return end
+		if T.Settings and T.Settings.SetPractice then
+			T.Settings.SetPractice(not SU.practiceMenuActive())
+		end
+		if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
+	end)
+	SU.practiceBtn:SetPoint("CENTER", overlay, "CENTER", 0, -236)
 	overlay:Hide()
 end
 
@@ -1461,7 +1551,7 @@ local function refreshStageLabels()
 	local sid, shortName = stageInfo()
 	if headerTitle then setText(headerTitle, "STAGE " .. sid .. "  -  " .. string.upper(shortName)) end
 	if hud.title then setText(hud.title, "STAGE " .. sid) end
-	if hud.sub then setText(hud.sub, difficultyName(sid) .. "  -  " .. shotName()) end
+	if hud.sub then setText(hud.sub, SU.hudTag(sid)) end
 	refreshStageChoice()
 	refreshSetupChoice()
 end
@@ -1579,7 +1669,11 @@ local function refreshFooter()
 		text = "Stage clear!  -  " .. summaryText()
 	elseif phase == "menu" then
 		local sid = stageInfo()
-		text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
+		if SU.practiceMenuActive() then
+			text = "Stage " .. sid .. " practice menu  -  click Start Practice Stage " .. sid
+		else
+			text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
+		end
 		if SU.currentSave() then text = text .. " or Resume Run" end
 	elseif phase == "hidden" then
 		text = "Closed"
@@ -1603,41 +1697,58 @@ function Play.Pause(reason, saveReason)
 	Play.StopCapture()
 	accumulator = 0
 	local sid = stageInfo()
+	local practice = saveState.practice == true
 	showCard("PAUSED",
-		"Stage " .. sid .. "  -  " .. difficultyName(sid) .. "  -  " .. shotName() .. "\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
+		"Stage " .. sid .. (practice and " (Practice)" or "") .. "  -  " .. difficultyName(sid) .. "  -  " .. shotName() .. "\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
 		"Resume", true, true)
 	refreshFooter()
 end
 
 local function onGameOver()
 	phase = "gameover"
-	if T.Save then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
+	local practice = saveState.practice == true
+	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
 	local sid = stageInfo()
 	showCard("GAME OVER",
-		string.format("Stage %d  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?", sid, difficultyName(sid), shotName(), summaryText()),
+		string.format("Stage %d%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?", sid, practice and " (Practice)" or "", difficultyName(sid), shotName(), summaryText()),
 		"Try Again", false, true)
 	refreshFooter()
 end
 
 local function onStageClear()
 	phase = "clear"
-	if T.Save then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
+	local practice = saveState.practice == true
+	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
 	local sid, shortName = stageInfo()
-	showCard("STAGE " .. sid .. " CLEAR",
-		string.format("%s cleared on %s (%s)!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
-			shortName, difficultyName(sid), shotName(), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0),
-		"Play Again", false, true)
+	local justUnlocked = false
+	if not practice and sid == 6 and not SU.extraUnlocked() then
+		local diff = selectedDifficultyFor(sid)
+		if diff == 1 or diff == 2 or diff == 3 then
+			if T.Settings and T.Settings.SetExtraUnlocked then T.Settings.SetExtraUnlocked(true) end
+			justUnlocked = true
+		end
+	end
+	local desc = string.format("%s cleared on %s (%s)!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
+		shortName, difficultyName(sid), shotName(), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0)
+	if practice then
+		desc = desc .. "\n\nPractice clear - no saved run was changed and Extra is not unlocked in practice mode."
+	elseif justUnlocked then
+		desc = desc .. "\n\nExtra stage unlocked! Stage 7 (Extra) is now available."
+	end
+	showCard(practice and ("STAGE " .. sid .. " PRACTICE CLEAR") or ("STAGE " .. sid .. " CLEAR"),
+		desc, "Play Again", false, true)
 	refreshFooter()
 end
 
 SU.captureProgress = function(reason)
 	if not sim or not combat then return nil end
+	if saveState.practice then return nil end
 	if not (T.Save and T.Save.Capture) then return nil end
 	refreshStageData()
 	local snapshot = T.Save.Capture(sim, {
@@ -1667,6 +1778,13 @@ local function newSimulation(opts)
 	local now = type(time) == "function" and (time() or 0) or 0
 	refreshStageData()
 	local sid = stageData.id or activeStageId
+	local isPractice
+	if opts.practice ~= nil then
+		isPractice = opts.practice and true or false
+	else
+		isPractice = SU.practiceMenuActive()
+	end
+	saveState.practice = isPractice
 	-- Source practice-start power quirk (GameManager::RegisterChain): stage 2
 	-- starts at 64 power, stage 3+ at 128 (stage 1 at 0).
 	local startPower = (sid == 2) and 64 or ((sid >= 3) and 128 or 0)
@@ -1741,6 +1859,8 @@ function Play.ResumeSavedRun()
 	if not buildUI() then return false end
 	local save = SU.currentSave()
 	if not save then return false end
+	if not SU.stageAllowed(save.stage) then return false end
+	if T.Settings and T.Settings.SetPractice then T.Settings.SetPractice(false) end
 	activeStageId = save.stage
 	activeDifficulty = save.difficulty
 	activeCharacter = save.character
@@ -1757,7 +1877,7 @@ function Play.ResumeSavedRun()
 	refreshStageLabels()
 	preloadStageTextures()
 	prewarmPools()
-	newSimulation({ seed = save.seed, restore = save })
+	newSimulation({ seed = save.seed, restore = save, practice = false })
 	SU.captureProgress("resume")
 	phase = "playing"
 	overlay:Hide()
@@ -1820,7 +1940,7 @@ function Play.Open()
 		local save = SU.currentSave()
 		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
 			menuDescription(sid, shortName),
-			"Start Stage " .. sid, false, true, save ~= nil)
+			SU.startLabel(sid), false, true, save ~= nil)
 		frame:Show()
 		refreshFooter()
 		Play.Render()
@@ -1834,6 +1954,7 @@ function Play.SetStage(id)
 	if not id then return false end
 	local d = ensureData()
 	if not d or not resolveStage(d, id) then return false end
+	if not SU.stageAllowed(id) then return false end
 	if activeStageId == id and stageData then
 		refreshStageData()
 		refreshStageLabels()
@@ -1861,6 +1982,54 @@ end
 
 function Play.GetStage()
 	return activeStageId
+end
+
+function Play.IsExtraUnlocked()
+	return SU.extraUnlocked()
+end
+
+function Play.IsStageUnlocked(id)
+	return SU.stageAllowed(id)
+end
+
+function Play.HasStage(id)
+	local d = ensureData()
+	return d ~= nil and resolveStage(d, id) ~= nil
+end
+
+function Play.IsPracticeAvailable()
+	return SU.practiceAllowedFor(activeStageId)
+end
+
+function Play.IsPractice()
+	if sim and (phase == "playing" or phase == "paused" or phase == "gameover" or phase == "clear") then
+		return saveState.practice == true
+	end
+	return SU.practiceMenuActive()
+end
+
+function Play.SetExtraUnlocked(value)
+	if not (T.Settings and T.Settings.SetExtraUnlocked) then return false end
+	T.Settings.SetExtraUnlocked(value)
+	if not value and activeStageId >= 7 and (phase == "hidden" or phase == "menu") then
+		activeStageId = 6
+		persistSelection("stage", activeStageId)
+		refreshStageData()
+	end
+	if frame then
+		refreshStageLabels()
+		if phase == "menu" and overlay and overlay:IsShown() then
+			local sid, shortName = stageInfo()
+			showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
+				menuDescription(sid, shortName), SU.startLabel(sid), false, true, SU.currentSave() ~= nil)
+			SU.refreshFooterSafe()
+		end
+	end
+	return SU.extraUnlocked()
+end
+
+function Play.ListSelectableStages()
+	return SU.selectableStages()
 end
 
 function Play.GetCharacter() return activeCharacter end
@@ -3119,8 +3288,10 @@ function Play.RefreshMenu()
 		local sid, shortName = stageInfo()
 		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
 			menuDescription(sid, shortName),
-			"Start Stage " .. sid, false, true, SU.currentSave() ~= nil)
+			SU.startLabel(sid), false, true, SU.currentSave() ~= nil)
 		SU.refreshFooterSafe()
+	else
+		refreshSetupChoice()
 	end
 end
 
@@ -3162,7 +3333,7 @@ function Play._GetCombat() return combat end
 function Play._GetButtons()
 	return {
 		resume = cardResume, restart = cardRestart, close = cardClose,
-		continue = cardContinue,
+		continue = cardContinue, practice = SU.practiceBtn,
 		stagePrev = stagePrevBtn, stageNext = stageNextBtn,
 		shotPrev = shotPrevBtn, shotNext = shotNextBtn,
 		diffPrev = diffPrevBtn, diffNext = diffNextBtn,

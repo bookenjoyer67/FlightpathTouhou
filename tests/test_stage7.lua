@@ -13,6 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, Play = env.M, env.T, env.T.Play
+Play.SetExtraUnlocked(true)
 local D = FlightpathTouhouData
 H.check(D ~= nil and D.stages ~= nil and D.stages[7] ~= nil, "pack contains Stage 7")
 local s7 = D.stages[7]

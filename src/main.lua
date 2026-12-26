@@ -499,6 +499,9 @@ local function stage1Command(message)
 		if id then
 			if T.Play.SetStage(id) then
 				T.Print("Active stage: " .. id)
+			elseif id >= 7 and T.Play.HasStage and T.Play.HasStage(id)
+				and T.Play.IsExtraUnlocked and not T.Play.IsExtraUnlocked() then
+				T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
 			else
 				local list = T.Play.ListStages()
 				T.Print("Stage " .. id .. " is not in the local data pack. Available: " .. table.concat(list, ", "))
@@ -512,12 +515,48 @@ local function stage1Command(message)
 		if T.Play then
 			local id = tonumber(arg)
 			if id and not T.Play.SetStage(id) then
-				T.Print("Stage " .. id .. " is not in the local data pack.")
+				if id >= 7 and T.Play.HasStage and T.Play.HasStage(id)
+					and T.Play.IsExtraUnlocked and not T.Play.IsExtraUnlocked() then
+					T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
+				else
+					T.Print("Stage " .. id .. " is not in the local data pack.")
+				end
 				return
 			end
 			T.Play.Open()
 		else
 			T.Print("Play window module is not loaded.")
+		end
+	elseif cmd == "practice" then
+		if not T.Play or not T.Settings then T.Print("Play window module is not loaded.") return end
+		if arg == "on" or arg == "off" then
+			if arg == "on" and not T.Play.IsPracticeAvailable() then
+				T.Print("Practice mode is not available for Stage 7 (Extra); choose Stages 1-6.")
+				return
+			end
+			T.Settings.SetPractice(arg == "on")
+			if T.Play.RefreshMenu then T.Play.RefreshMenu() end
+			T.Print("practice: " .. arg)
+		elseif arg == "" or arg == "status" then
+			local state = T.Settings.GetPractice() and "on" or "off"
+			local note = T.Play.IsPracticeAvailable and not T.Play.IsPracticeAvailable() and " (not available on Stage 7)" or ""
+			T.Print("practice: " .. state .. note)
+		else
+			T.Print("usage: /fpttouhou practice on|off")
+		end
+	elseif cmd == "extra" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		if arg == "unlock" then
+			T.Play.SetExtraUnlocked(true)
+			T.Print("Extra stage unlocked: Stage 7 is available (always Extra difficulty).")
+		elseif arg == "lock" then
+			T.Play.SetExtraUnlocked(false)
+			T.Print("Extra stage locked.")
+		elseif arg == "" or arg == "status" then
+			T.Print("extra: " .. (T.Play.IsExtraUnlocked() and "unlocked" or "locked") ..
+				" (Stage 7; clear Stage 6 on Normal/Hard/Lunatic without continues to unlock)")
+		else
+			T.Print("usage: /fpttouhou extra unlock|lock|status")
 		end
 	elseif cmd == "shot" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
@@ -663,6 +702,8 @@ local function stage1Command(message)
 		T.Print("/fpttouhou shot [reimua|reimub|marisaa|marisab] - select character/shot type")
 		T.Print("/fpttouhou character [reimu|marisa] - select character (keeps shot letter)")
 		T.Print("/fpttouhou difficulty [easy|normal|hard|lunatic] - select difficulty for Stages 1-6")
+		T.Print("/fpttouhou practice on|off - practice mode (Stages 1-6, no saved run; clears do not unlock Extra)")
+		T.Print("/fpttouhou extra [unlock|lock|status] - Stage 7 (Extra) unlock state")
 		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
 		T.Print("/fpttouhou autoclose on|off - close on landing (off leaves the paused card open)")
 		T.Print("/fpttouhou music on|off - toggle stage/boss BGM (also in the Settings panel)")
@@ -754,7 +795,14 @@ SlashCmdList["FPTPLAY"] = function(message)
 	if not T.Play then T.Print("Play window module is not loaded.") return end
 	local id = tonumber(tostring(message or ""):match("^%s*(%d+)%s*$"))
 	if id then
-		if T.Play.SetStage(id) then T.Play.Open() else T.Print("Stage " .. id .. " is not in the local data pack.") end
+		if T.Play.SetStage(id) then
+			T.Play.Open()
+		elseif id >= 7 and T.Play.HasStage and T.Play.HasStage(id)
+			and T.Play.IsExtraUnlocked and not T.Play.IsExtraUnlocked() then
+			T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
+		else
+			T.Print("Stage " .. id .. " is not in the local data pack.")
+		end
 		return
 	end
 	T.Play.Toggle()

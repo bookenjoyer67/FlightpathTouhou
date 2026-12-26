@@ -86,14 +86,23 @@ local function endFlight()
 	pendingStart = 0
 	local play = ensureDB()
 	if not (T.Play and T.Play.IsShown and T.Play.IsShown()) then return end
+	local practice = T.Play.IsPractice and T.Play.IsPractice() or false
 	if T.Play._GetPhase and T.Play._GetPhase() == "playing" then
 		T.Play.Pause("flight ended", "landing")
 	end
 	if play.autoClose then
 		T.Play.Close("landing")
-		T.Print("Flight ended - Stage 1 closed; run saved (Resume Run).")
+		if practice then
+			T.Print("Flight ended - Stage 1 closed (practice run; no run saved).")
+		else
+			T.Print("Flight ended - Stage 1 closed; run saved (Resume Run).")
+		end
 	else
-		T.Print("Flight ended - Stage 1 paused; the card stays open (run saved).")
+		if practice then
+			T.Print("Flight ended - Stage 1 paused; the card stays open (practice run, no run saved).")
+		else
+			T.Print("Flight ended - Stage 1 paused; the card stays open (run saved).")
+		end
 	end
 end
 
