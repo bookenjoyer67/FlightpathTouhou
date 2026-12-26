@@ -142,12 +142,15 @@ SU.gc = {
 }
 SU.gcFrame = nil
 SU.mem = { luaKB = 0, baselineKB = 0, addonKB = 0, lastClosedKB = 0 }
--- Optional in-game FPS readout (0.59.0): persistent play.showFps (default
--- off), 0.5 s throttled GetFramerate poll on a tiny hidden-until-enabled
--- root ticker, no per-frame churn/allocations and nothing shown while off.
+-- Optional in-game FPS readout (0.59.0, play-window render rate 0.65.0):
+-- persistent play.showFps (default off), 0.5 s throttled measurement of the
+-- addon's own Play.Render frames over elapsed play-window time on a tiny
+-- hidden-until-enabled root ticker, no per-frame churn/allocations/string
+-- builds and nothing shown while off.
 SU.fps = {
 	label = nil, ticker = nil, timer = 0, interval = 0.5,
-	raw = nil, lastText = "", shown = false, tickerShown = false,
+	raw = 0, lastText = "", lastRounded = nil, shown = false,
+	tickerShown = false, frames = 0, windowStart = 0, phaseKey = nil,
 }
 -- Music room and ending panel widgets/state (tables keep the module within
 -- Lua 5.1's 200-local limit).
@@ -2934,44 +2937,58 @@ function SU.settingToggleValue(def)
 	return T.Settings.GetBool(def.key)
 end
 
-function SU.readFramerate()
-	if type(GetFramerate) ~= "function" then return 0 end
-	local ok, value = pcall(GetFramerate)
-	if ok and type(value) == "number" and value == value and value >= 0 then
-		return value
+function SU.fpsClock()
+	local fn = rawget(_G, "GetTime")
+	if type(fn) == "function" then
+		local t = fn()
+		if type(t) == "number" and t == t then return t end
 	end
-	return 0
+	fn = rawget(_G, "debugprofilestop")
+	if type(fn) == "function" then
+		local t = fn()
+		if type(t) == "number" and t == t then return t * 0.001 end
+	end
+	return nil
 end
 
-function SU.updateFpsNow()
+function SU.setFpsText(text)
 	local label = SU.fps.label
-	if not label then return end
-	local fps = SU.readFramerate()
-	SU.fps.raw = fps
-	local text = string.format("FPS %d", floor(fps + 0.5))
-	if SU.fps.lastText ~= text then
+	if label and SU.fps.lastText ~= text then
 		SU.fps.lastText = text
 		setText(label, text)
 	end
+end
+
+function SU.resetFpsWindow()
+	local now = SU.fpsClock()
+	SU.fps.frames = 0
 	SU.fps.timer = 0
+	SU.fps.windowStart = now or 0
+	SU.fps.raw = 0
+	SU.fps.lastRounded = nil
 end
 
 function SU.syncFps()
 	local enabled = T.Settings and T.Settings.GetShowFps and T.Settings.GetShowFps() or false
 	local want = enabled and frame ~= nil and phase ~= "hidden"
 		and (phase == "playing" or phase == "menu") and not SU.anySubmenuOpen()
-	if want == SU.fps.shown and want == SU.fps.tickerShown then return end
+	local phaseKey = want and phase or nil
+	if want == SU.fps.shown and want == SU.fps.tickerShown and phaseKey == SU.fps.phaseKey then return end
 	local label, ticker = SU.fps.label, SU.fps.ticker
 	if want then
 		if label and not label:IsShown() then label:Show() end
 		if ticker and not ticker:IsShown() then ticker:Show() end
 		SU.fps.shown, SU.fps.tickerShown = true, true
-		SU.updateFpsNow()
+		SU.fps.phaseKey = phaseKey
+		SU.resetFpsWindow()
+		SU.setFpsText("FPS --")
 	else
 		if label and label:IsShown() then label:Hide() end
 		if ticker and ticker:IsShown() then ticker:Hide() end
 		SU.fps.shown, SU.fps.tickerShown = false, false
-		SU.fps.timer = 0
+		SU.fps.phaseKey = nil
+		SU.resetFpsWindow()
+		SU.setFpsText("FPS --")
 	end
 end
 
@@ -2981,11 +2998,35 @@ function SU.fpsTick(elapsed)
 		SU.syncFps()
 		return
 	end
-	elapsed = tonumber(elapsed) or 0
-	if elapsed < 0 then elapsed = 0 end
-	SU.fps.timer = SU.fps.timer + elapsed
+	local now = SU.fpsClock()
+	if now then
+		local e = now - (SU.fps.windowStart or now)
+		if e < 0 then e = 0 end
+		SU.fps.timer = e
+	else
+		elapsed = tonumber(elapsed) or 0
+		if elapsed < 0 then elapsed = 0 end
+		SU.fps.timer = SU.fps.timer + elapsed
+	end
 	if SU.fps.timer >= SU.fps.interval then
-		SU.updateFpsNow()
+		local windowTime = SU.fps.timer
+		local frames = SU.fps.frames
+		SU.fps.frames = 0
+		SU.fps.windowStart = now or 0
+		SU.fps.timer = 0
+		if phase == "playing" then
+			local fps = windowTime > 0 and (frames / windowTime) or 0
+			SU.fps.raw = fps
+			local rounded = floor(fps + 0.5)
+			if SU.fps.lastRounded ~= rounded then
+				SU.fps.lastRounded = rounded
+				SU.setFpsText("FPS " .. rounded)
+			end
+		else
+			SU.fps.raw = 0
+			SU.fps.lastRounded = nil
+			SU.setFpsText("FPS --")
+		end
 	end
 end
 
@@ -7860,6 +7901,9 @@ function Play.Render()
 	stats.apiHide = P.hideUpdates - p0Hide
 	stats.poolCapped = (P.poolCapped or 0) - capped0
 	P.frames = P.frames + 1
+	if phase == "playing" and SU.fps.tickerShown then
+		SU.fps.frames = SU.fps.frames + 1
+	end
 	P.bgCellsTotal = P.bgCellsTotal + stats.bgCells
 	P.bgDrawnTotal = P.bgDrawnTotal + stats.bgDrawn
 	P.bgFogAddTotal = P.bgFogAddTotal + stats.bgFogAdd
@@ -8192,8 +8236,9 @@ function Play._GetFpsState()
 		shown = SU.fps.shown == true,
 		tickerShown = SU.fps.tickerShown == true,
 		text = SU.fps.label and SU.fps.label:GetText() or "",
-		raw = SU.fps.raw,
+		raw = SU.fps.raw or 0,
 		timer = SU.fps.timer,
+		frames = SU.fps.frames,
 		labelVisible = SU.fps.label ~= nil and SU.fps.label:IsShown(),
 		label = SU.fps.label,
 	}
@@ -8216,7 +8261,7 @@ function Play.GetPerfSummary()
 	local s = Play.GetGCState()
 	local fpsOn = T.Settings and T.Settings.GetShowFps and T.Settings.GetShowFps() or false
 	return string.format(
-		"Render perf: fps=%.1f showFps=%s frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
+		"Render perf: renderFps=%.1f showFps=%s frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
 		"bgCulled=%.1f/f bgInstCulled=%.1f/f " ..
 		"bgCoarsened=%d bgDropped=%d bgRefined=%d " ..
 		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
@@ -8224,7 +8269,7 @@ function Play.GetPerfSummary()
 		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d " ..
 		"gcRuns=%d gcFreedPools=%d gcFreedTextures=%d gcFreedWarm=%d gcFreedBgJobs=%d " ..
 		"livePools=%d liveTextures=%d liveFrames=%d liveRegions=%d luaKB=%.0f baselineKB=%.0f",
-		SU.readFramerate(), fpsOn and "on" or "off",
+		SU.fps.raw or 0, fpsOn and "on" or "off",
 		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f,
 		(p.bgFogAddTotal or 0) / f, (p.bgCulledTotal or 0) / f,
 		(p.bgInstCulledTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,

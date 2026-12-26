@@ -104,7 +104,7 @@ for entry in entries:
     rel = Path(entry.replace("\\", "/"))
     assert (root / rel).is_file(), f"TOC entry missing: {entry}"
     assert rel.suffix == ".lua", f"unexpected TOC entry: {entry}"
-for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 0.64.0"):
+for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 0.65.0"):
     assert any(l.startswith("## " + required) for l in lines), f"TOC missing {required}"
 
 # WoW TGA textures should be power-of-two. Check size, dimensions, uncompressed
