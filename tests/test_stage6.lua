@@ -58,17 +58,20 @@ do
 	H.near(enemy.exInsFunc6Angle, Ecl.ToF32(9 * math.rad(1.0)), 1e-7, "angle advances by 1 degree per call")
 end
 
--- EX id 10 (ExInsStage6XFunc10): bomb clears the ex animation/interaction for
--- 60 ticks, then restores interaction and anmExLeft=0xa1.
+-- EX id 10 (ExInsStage6XFunc10 / ExInsBatTransformation): bomb disables poses,
+-- switches the primary ANM to ANM_SCRIPT_ENEMY_END (local 0xa5) and clears
+-- interaction for 60 ticks, then restores script 160 + pose left 161 and
+-- interaction.
 do
 	local sim, c = newCombat(1, 0x1234)
 	local enemy = Ecl.NewEnemy({ x = 192, y = 100, z = 0 }, 100, 0, 0)
 	enemy.currentContext = Ecl.NewContext(0, 0, 0)
-	enemy.anmExLeft = 0x42
+	enemy.anmPoseDefault, enemy.anmPoseLeft, enemy.anmPoseRight = 160, 161, 162
 	enemy.flags.isInteractable = true
 	c.bomb.active = true
 	sim:exInsStage6XFunc10(enemy)
-	H.eq(enemy.anmExLeft, -1, "bomb clears anmExLeft")
+	H.eq(enemy.anmPoseLeft, -1, "bomb disables pose scripts")
+	H.eq(sim.anms[#sim.anms].script, 0xa5, "bomb switches primary ANM to ENEMY_END 0xa5")
 	H.eq(enemy.flags.isInteractable, false, "bomb disables interaction")
 	H.eq(enemy.exInsFunc10Timer, 60, "bomb sets the 60-tick restore timer")
 	c.bomb.active = false
@@ -77,7 +80,8 @@ do
 	H.eq(enemy.flags.isInteractable, false, "interaction still disabled at timer 1")
 	sim:exInsStage6XFunc10(enemy)
 	H.eq(enemy.exInsFunc10Timer, 0, "timer reaches zero")
-	H.eq(enemy.anmExLeft, 0xa1, "anmExLeft restored to 0xa1")
+	H.eq(enemy.anmPoseLeft, 161, "pose left restored to 161")
+	H.eq(sim.anms[#sim.anms].script, 160, "primary ANM restored to script 160")
 	H.eq(enemy.flags.isInteractable, true, "interaction restored")
 end
 

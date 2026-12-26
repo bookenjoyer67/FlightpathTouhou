@@ -3462,6 +3462,7 @@ local function ensureVisual()
 		fx = {},
 		orbits = {},
 		orbitCursor = 1,
+		orbitResetCursor = 1,
 		templates = buildBulletTemplates(),
 		playerKey = playerAnmKey(),
 		faceCharKeys = characterFaceKeys(),
@@ -3649,7 +3650,8 @@ local function spawnParticleVisuals(v, t)
 					initialized = false,
 					pos1x = ev.x or 0,
 					pos1y = ev.y or 0,
-					vx = 0, vy = 0, ax = 0, ay = 0,
+					vx = ev.vx or 0, vy = ev.vy or 0,
+					ax = ev.ax or 0, ay = ev.ay or 0,
 					dirX = 0, dirY = 0,
 					baseX = ev.x or 0, baseY = ev.y or 0,
 				}
@@ -3695,6 +3697,15 @@ local function updateParticleVisuals(v)
 				end
 				e.pos1x = e.dirX * angle + e.baseX
 				e.pos1y = e.dirY * angle + e.baseY
+			elseif kind == 19 then
+				-- Effect_Move (PARTICLE_DIM_SPARK bat-wing trail): position
+				-- += velocity * gameSpeed; velocity += acceleration * gameSpeed
+				-- where ExInsBatWingEffect set vx/vy and accel = -v/120.
+				local gs = sim.speedScale or 1
+				e.pos1x = e.pos1x + e.vx * gs
+				e.pos1y = e.pos1y + e.vy * gs
+				e.vx = e.vx + e.ax * gs
+				e.vy = e.vy + e.ay * gs
 			end
 			Anm.Step(e.vm)
 			e.timer = e.timer + 1
@@ -3730,6 +3741,23 @@ local function spawnOrbitVisuals(v, t)
 			dying = false,
 			fade = 0,
 		}
+	end
+end
+
+-- EnemyManager.cpp ResetOrbitEffects: ExInsBatWingEffect resets an invisible
+-- enemy's orbit effects; the source marks them isFadingOut (16-tick fade).
+local function processOrbitResets(v, t)
+	while v.orbitResetCursor <= #sim.orbitResets
+		and eventTick(sim.orbitResets[v.orbitResetCursor]) <= t do
+		local ev = sim.orbitResets[v.orbitResetCursor]
+		v.orbitResetCursor = v.orbitResetCursor + 1
+		for i = 1, #v.orbits do
+			local o = v.orbits[i]
+			if o.enemy == ev.enemy and not o.dying then
+				o.dying = true
+				o.fade = 0
+			end
+		end
 	end
 end
 
@@ -3887,6 +3915,7 @@ local function stepVisualTick(v, t)
 	end
 
 	spawnOrbitVisuals(v, t)
+	processOrbitResets(v, t)
 	updateOrbitVisuals(v)
 	spawnParticleVisuals(v, t)
 	updateParticleVisuals(v)
@@ -4055,7 +4084,7 @@ function Play.Render()
 	drawCounts = {}
 	local stats = {
 		items = 0, enemies = 0, player = false, playerBullets = 0, lasers = 0,
-		enemyBullets = 0, effects = 0, bgVisible = 0, bgDrawn = 0, bgFogged = 0,
+		enemyBullets = 0, effects = 0, tailParticles = 0, bgVisible = 0, bgDrawn = 0, bgFogged = 0,
 		spellBackground = false, sfxPlayed = v.sfxPlayed or 0,
 		collisions = 0, spellName = false, spellPortrait = false,
 		bombName = false, bombPortrait = false,
@@ -4401,6 +4430,7 @@ function Play.Render()
 		if not e.vm.finished then
 			drawVM("fx", e.vm, e.pos1x, e.pos1y)
 			stats.effects = stats.effects + 1
+			if e.kind == 19 then stats.tailParticles = stats.tailParticles + 1 end
 		end
 	end
 

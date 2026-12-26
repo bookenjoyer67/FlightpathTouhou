@@ -145,6 +145,7 @@ function Sim.New(eclData, opts)
 	self.spellcardsCaptured = 0
 	self.particles = {}
 	self.orbitEffects = {}
+	self.orbitResets = {}
 	self.droppedItems = {}
 	self.exInsCalls = {}
 	self.bossLifeCounts = {}
@@ -409,11 +410,25 @@ function Sim:spawnOrbitEffect(enemy, colorId, direction, radius)
 	self.orbitEffects[#self.orbitEffects + 1] = entry
 end
 
-function Sim:spawnParticles(kind, position, count, color)
-	self.particles[#self.particles + 1] = {
+-- EnemyManager.cpp ResetOrbitEffects: fade out and clear all orbit effects
+-- owned by the enemy (called by ExInsBatWingEffect while invisible).
+function Sim:resetOrbitEffects(enemy)
+	local entry = { tick = self.timelineTime, gameTick = self.tick, enemy = enemy }
+	self.orbitResets[#self.orbitResets + 1] = entry
+	return entry
+end
+
+function Sim:spawnParticles(kind, position, count, color, opts)
+	local entry = {
 		tick = self.timelineTime, gameTick = self.tick,
 		kind = kind, count = count, color = color, x = position.x, y = position.y,
 	}
+	if opts then
+		entry.vx, entry.vy = opts.vx, opts.vy
+		entry.ax, entry.ay = opts.ax, opts.ay
+	end
+	self.particles[#self.particles + 1] = entry
+	return entry
 end
 
 function Sim:dropItems(enemy, count)
@@ -498,10 +513,12 @@ function Sim:activeBulletPool()
 	return self.combat and self.combat.enemyBullets or nil
 end
 
--- Shared body of ExInsStage6XFunc6 / ExInsStage6XFunc10.
+-- Shared body of ExInsStage6XFunc6 / ExInsStage6XFunc10 (EnemyEclInstr.cpp
+-- ExInsBatWingEffect): Remilia/Flandre bat-wing trail particles.
 function Sim:exInsStage6XFunc6(enemy)
 	if enemy.flags.isInvisible then
 		enemy.effectIdx = 0
+		self:resetOrbitEffects(enemy)
 		return
 	end
 	enemy.exInsFunc6Angle = f32v((enemy.exInsFunc6Angle or 0) + math.rad(1.0))
@@ -520,17 +537,31 @@ function Sim:exInsStage6XFunc6(enemy)
 		else
 			baseAngleModifier = 0
 		end
-		local distanceModifier = (baseAngleModifier * 160.0) / 16.0 + 32.0
-		local finalAngle = enemy.exInsFunc6Angle - (baseAngleModifier * math.rad(180.0)) / 40.0
+		local distanceModifier = f32v((baseAngleModifier * 160.0) / 16.0 + 32.0)
+		local finalAngle = f32v(enemy.exInsFunc6Angle - (baseAngleModifier * math.rad(180.0)) / 40.0)
+		-- Source quirk: distanceModifier is 32..192 while RADIANS(-45) is
+		-- ~-0.785, so this branch never fires; kept for source-exactness.
 		if distanceModifier < math.rad(-45.0) then distanceModifier = distanceModifier + math.rad(90.0) end
 		local ep = enemy.position
 		local dx, dy = sincosMul(finalAngle, distanceModifier)
+		local vy = f32v((8.0 * baseAngleModifier) / 60.0 - (4.0 / 15.0))
 		for side = 1, 2 do
-			local pos = { x = ep.x + dx, y = ep.y + dy, z = 0 }
-			if side == 2 then pos.x = ep.x - dx end
-			self:spawnParticles(19, pos, 1, 0xff3030ff)
-			-- effect->unk_11c.x = (random01*40 - 20)/60; one draw per effect.
-			self:randomFloat(1.0)
+			local pos
+			if side == 1 then
+				pos = { x = f32v(ep.x + dx), y = f32v(ep.y + dy), z = 0 }
+			else
+				pos = { x = f32v(ep.x - dx), y = f32v(ep.y + dy), z = 0 }
+			end
+			-- SpawnParticles(PARTICLE_DIM_SPARK, pos, 1, COLOR_DEEP_BLUE)
+			-- runs its t=0 SetRandomSprite immediately (Combat models the
+			-- extra U16); the effect velocity.x draw happens after spawn.
+			local ev = self:spawnParticles(19, pos, 1, 0xff3030ff)
+			local rand40 = self:randomF32(40.0)
+			if type(ev) == "table" then
+				local vx = f32v((rand40 - 20.0) / 60.0)
+				ev.vx, ev.vy = vx, vy
+				ev.ax, ev.ay = f32v(-vx / 120.0), f32v(-vy / 120.0)
+			end
 		end
 	end
 	enemy.exInsFunc6TimerPrev = current
@@ -542,7 +573,12 @@ function Sim:exInsStage6XFunc10(enemy)
 	self:exInsStage6XFunc6(enemy)
 	local bombActive = self.combat and self.combat.bomb and self.combat.bomb.active
 	if bombActive then
-		if (enemy.anmExLeft or -1) >= 0 then enemy.anmExLeft = -1 end
+		if (enemy.anmPoseLeft or -1) >= 0 then
+			-- ANM_SCRIPT_ENEMY_END (0x1a5) minus ANM_OFFSET_ENEMY (0x100)
+			-- resolves to local enemy script 0xa5 (Stage 6/7 enemies2 165).
+			self:setAnm(enemy, nil, 0xa5)
+			enemy.anmPoseLeft = -1 -- disable poses for the transformation
+		end
 		enemy.flags.isInteractable = false
 		enemy.exInsFunc10Timer = 60
 	else
@@ -551,7 +587,10 @@ function Sim:exInsStage6XFunc10(enemy)
 			t = t - 1
 			enemy.exInsFunc10Timer = t
 			if t == 0 then
-				if (enemy.anmExLeft or -1) < 0 then enemy.anmExLeft = 0xa1 end
+				if (enemy.anmPoseLeft or -1) < 0 then
+					self:setAnm(enemy, nil, 160) -- ANM_OFFSET_ENEMY + 160
+					enemy.anmPoseLeft = 161
+				end
 				enemy.flags.isInteractable = true
 			end
 		end

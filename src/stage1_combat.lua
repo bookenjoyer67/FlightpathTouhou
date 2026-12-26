@@ -530,9 +530,10 @@ function Combat.Attach(sim, opts)
 	sim.cancelBullets = cancelWrapper
 	sim.cancelAllBullets = cancelWrapper
 	local baseParticles = sim.spawnParticles
-	sim.spawnParticles = function(s, effectId, pos, count, color)
-		baseParticles(s, effectId, pos, count, color)
+	sim.spawnParticles = function(s, effectId, pos, count, color, opts)
+		local entry = baseParticles(s, effectId, pos, count, color, opts)
 		C:spawnParticleEffects(effectId or 0, count or 1)
+		return entry
 	end
 	local baseSpawnLaser = sim.spawnLaser
 	sim.spawnLaser = function(s, enemy, props)
