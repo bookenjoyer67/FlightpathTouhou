@@ -1,8 +1,11 @@
 # BigWigs packager manifest for FlightpathTouhou.
 # Everything not listed here ships inside FlightpathTouhou-<version>.zip,
 # which contains a single top-level FlightpathTouhou/ folder. The private
-# local/ data pack, tests, tools, docs-site/dev files, and CI scripts never
-# ship.
+# local/ data pack, tests, dev/CI files, and every tools/ file except the
+# standalone data-pack extractor tools/extract_data.py never ship. BigWigs
+# packager ignore entries have no negation support, so the non-shipping
+# tools/ entries are listed individually (verify-package.sh enforces the
+# exact tools/ file set).
 ignore:
   - .github
   - .pkgmeta
@@ -12,7 +15,21 @@ ignore:
   - local
   - dist
   - tests
-  - tools
+  - tools/__pycache__
+  - tools/bump_version.sh
+  - tools/lua_oracle_trace.lua
+  - tools/make_bench_assets.py
+  - tools/oracle_compare.py
+  - tools/oracle_setup.sh
+  - tools/oracle_shots.sh
+  - tools/oracle_stage1.sh
+  - tools/oracle_stage2.sh
+  - tools/oracle_stage3.sh
+  - tools/oracle_stage4.sh
+  - tools/oracle_stage5.sh
+  - tools/oracle_stage6.sh
+  - tools/oracle_stage7.sh
+  - tools/render_bench.lua
   - AGENTS.md
   - HANDOFF.md
   - handoff.sh

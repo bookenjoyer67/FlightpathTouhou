@@ -63,7 +63,7 @@ local originals = {
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005, cvars = originals })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings = T.Settings
-H.eq(T.VERSION, "0.67.0", "addon version")
+H.eq(T.VERSION, "0.68.0", "addon version")
 H.eq(Settings.GetAutoLowGfx(), false, "autoLowGfx defaults off")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.autoLowGfx, false, "autoLowGfx persisted plain false")
 H.contains(table.concat(Settings.SummaryLines(), "\n"), "autoLowGfx: off", "summary includes autoLowGfx off")

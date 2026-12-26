@@ -36,14 +36,27 @@ for required in \
     FlightpathTouhou/LICENSE.txt \
     FlightpathTouhou/NOTICE.md \
     FlightpathTouhou/README.md \
-    FlightpathTouhou/CHANGELOG.md; do
+    FlightpathTouhou/CHANGELOG.md \
+    FlightpathTouhou/tools/extract_data.py; do
     if ! grep -Fxq "$required" <<< "$entries"; then
         echo "Package is missing required file: $required" >&2
         exit 1
     fi
 done
 
-forbidden='(^|/)\.git(/|$)|(^|/)\.github(/|$)|(^|/)\.pkgmeta$|(^|/)\.gitignore$|(^|/)\.release[^/]*(/|$)|(^|/)tests(/|$)|(^|/)tools(/|$)|(^|/)local(/|$)|(^|/)AGENTS\.md$|(^|/)HANDOFF\.md$|(^|/)handoff\.sh$|(^|/)release\.sh$|\.(zip|sha256|ogg|dat|exe)$'
+# tools/ ships only the standalone data-pack extractor.
+while IFS= read -r entry; do
+    [[ -z "$entry" ]] && continue
+    case "$entry" in
+        FlightpathTouhou/tools|FlightpathTouhou/tools/|FlightpathTouhou/tools/extract_data.py) ;;
+        FlightpathTouhou/tools/*)
+            echo "Package contains a tools file that must not ship: $entry" >&2
+            exit 1
+            ;;
+    esac
+done <<< "$entries"
+
+forbidden='(^|/)\.git(/|$)|(^|/)\.github(/|$)|(^|/)\.pkgmeta$|(^|/)\.gitignore$|(^|/)\.release[^/]*(/|$)|(^|/)tests(/|$)|(^|/)local(/|$)|(^|/)AGENTS\.md$|(^|/)HANDOFF\.md$|(^|/)handoff\.sh$|(^|/)release\.sh$|(^|/)tools/[^/]+\.(sh|lua|pyc)$|(^|/)tools/(bump_version\.sh|lua_oracle_trace\.lua|make_bench_assets\.py|oracle[^/]*|render_bench\.lua|__pycache__)(/|$)|(^|/)tools/__pycache__/|\.(zip|sha256|ogg|dat|exe)$'
 if grep -Eiq "$forbidden" <<< "$entries"; then
     echo "Package contains files that must not ship:" >&2
     grep -Ei "$forbidden" <<< "$entries" >&2
