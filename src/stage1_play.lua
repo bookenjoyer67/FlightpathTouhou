@@ -1608,6 +1608,7 @@ SU.releaseAll = function(reason)
 	SU.itemFrame = nil
 	SU.laserDrawCache = nil
 	SU.tileCache = nil
+	SU.fxSnap = nil
 	SU.hudVisibleApplied = nil
 	lastRenderStats = {}
 	saveState.lastScoreResult = nil
@@ -1781,7 +1782,8 @@ local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, 
 	if not tex then return end
 	tex._bToken = nil
 	if tex._px ~= x or tex._py ~= y then
-		tex._px, tex._py = x, y
+		tex._py = y
+		tex._px = x
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", x, -y)
 		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 	end
@@ -1949,7 +1951,8 @@ local function drawSprite(layerKey, sheetKey, spriteId, cx, cy, opts, info)
 	local x = PF_X + left
 	local y = PF_Y + top
 	if tex._px ~= x or tex._py ~= y then
-		tex._px, tex._py = x, y
+		tex._py = y
+		tex._px = x
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", x, -y)
 		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 	end
@@ -2018,7 +2021,8 @@ SU.drawSpriteInfoFast = function(pool, info, cx, cy, rot, add, alpha)
 	tex._bToken = nil
 	local px, py = PF_X + x, PF_Y + y
 	if tex._px ~= px or tex._py ~= py then
-		tex._px, tex._py = px, py
+		tex._py = py
+		tex._px = px
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", px, -py)
 		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 	end
@@ -2091,7 +2095,8 @@ SU.drawBulletFast = function(pool, info, cx, cy, angle)
 	tex._bToken = nil
 	local px, py = PF_X + x, PF_Y + y
 	if tex._px ~= px or tex._py ~= py then
-		tex._px, tex._py = px, py
+		tex._py = py
+		tex._px = px
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", px, -py)
 		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 	end
@@ -2234,7 +2239,8 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 		local x = px + d.xOff
 		local y = py + d.yOff
 		if tex._px ~= x or tex._py ~= y then
-			tex._px, tex._py = x, y
+			tex._py = y
+			tex._px = x
 			tex:SetPoint("TOPLEFT", d.layer, "TOPLEFT", x, -y)
 			SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 		end
@@ -2368,7 +2374,8 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 	local x = px + xOff
 	local y = py + yOff
 	if tex._px ~= x or tex._py ~= y then
-		tex._px, tex._py = x, y
+		tex._py = y
+		tex._px = x
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", x, -y)
 		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 	end
@@ -2469,7 +2476,8 @@ local function drawVMDef(layerKey, vm, wx, wy)
 		local x = wx + d.xOff
 		local y = wy + d.yOff
 		if tex._px ~= x or tex._py ~= y then
-			tex._px, tex._py = x, y
+			tex._py = y
+			tex._px = x
 			tex:SetPoint("TOPLEFT", d.layer, "TOPLEFT", x, -y)
 			SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 		end
@@ -2534,13 +2542,73 @@ end
 -- steady cache hit inline avoids 40 per-frame function calls/prologues; any
 -- cache miss/property/position change falls back to drawVMDef so behaviour,
 -- property guards and counters are identical.
+SU.fxSnap = nil
+
+SU.newFxSnap = function()
+	return {
+		valid = false, n = 0, epoch = nil, poolN = 0, tails = 0,
+		pools = {},
+		d = {}, ex = {}, ey = {}, rev = {}, a = {}, rot = {}, sx = {}, sy = {}, tex = {}, tok = {},
+	}
+end
+
 SU.drawFxList = function(fx)
+	local n = #fx
+	local dc = drawCounts
+	local epoch = SU.sheetEpoch
+	local snap = SU.fxSnap
+	-- Unchanged effect-list snapshot (0.78.0): validate the whole list in one
+	-- lean pass (VM cache refs/fields, entry positions, pooled texture tokens
+	-- and per-pool start counts) and restore the per-pool draw counts in
+	-- bulk, avoiding per-effect d.pid/index/token lookups and drawCounts
+	-- churn. Any VM/entry/texture/pool change falls through to the exact
+	-- per-effect path below (drawVMDef fallback) and recaptures next frame.
+	if snap and snap.valid and snap.n == n and snap.epoch == epoch then
+		local ok = true
+		local pools = snap.pools
+		for p = 1, snap.poolN do
+			local pe = pools[p]
+			if dc[pe.pid] ~= pe.start then ok = false; break end
+		end
+		if ok then
+			local dA, ex, ey = snap.d, snap.ex, snap.ey
+			local rev, aA, rot, sxA, syA = snap.rev, snap.a, snap.rot, snap.sx, snap.sy
+			local tx, tok = snap.tex, snap.tok
+			for i = 1, n do
+				local e = fx[i]
+				local vm = e.vm
+				if vm._defCache ~= dA[i] or vm.finished or not vm.visible
+					or e.pos1x ~= ex[i] or e.pos1y ~= ey[i]
+					or vm._geoRev ~= rev[i]
+					or vm.a ~= aA[i] or vm.rotationZ ~= rot[i]
+					or vm.scaleX ~= sxA[i] or vm.scaleY ~= syA[i]
+					or tx[i]._bToken ~= tok[i] then
+					ok = false
+					break
+				end
+			end
+			if ok then
+				for p = 1, snap.poolN do
+					local pe = pools[p]
+					dc[pe.pid] = pe.start + pe.count
+				end
+				return n, snap.tails
+			end
+		end
+		snap.valid = false
+	end
+	if not snap then
+		snap = SU.newFxSnap()
+		SU.fxSnap = snap
+	end
+	local sD, sEx, sEy = snap.d, snap.ex, snap.ey
+	local sRev, sA, sRot, sSx, sSy = snap.rev, snap.a, snap.rot, snap.sx, snap.sy
+	local sTex, sTok = snap.tex, snap.tok
+	local sPools = snap.pools
+	local cap = n > 0
+	local poolN = 0
 	local fxCount = 0
 	local tails = 0
-	local dc = drawCounts
-	local perf = SU.perf
-	local epoch = SU.sheetEpoch
-	local n = #fx
 	for i = 1, n do
 		local e = fx[i]
 		local vm = e.vm
@@ -2552,7 +2620,6 @@ SU.drawFxList = function(fx)
 				if d and d.geoRev == vm._geoRev
 					and d.aIn == vm.a
 					and d.rotIn == vm.rotationZ
-					and d.epoch == epoch
 					and d.sx == vm.scaleX and d.sy == vm.scaleY then
 					local pid = d.pid
 					local idx = dc[pid] + 1
@@ -2562,14 +2629,48 @@ SU.drawFxList = function(fx)
 					if tex and tex._bToken == d.token
 						and tex._px == px and tex._py == py then
 						dc[pid] = idx
+						if cap then
+							sD[i], sEx[i], sEy[i] = d, e.pos1x, e.pos1y
+							sRev[i], sA[i], sRot[i] = vm._geoRev, vm.a, vm.rotationZ
+							sSx[i], sSy[i] = vm.scaleX, vm.scaleY
+							sTex[i], sTok[i] = tex, d.token
+							local pe
+							for p = 1, poolN do
+								local cand = sPools[p]
+								if cand.pid == pid then pe = cand; break end
+							end
+							if pe then
+								pe.count = pe.count + 1
+							else
+								poolN = poolN + 1
+								pe = sPools[poolN]
+								if not pe then pe = {}; sPools[poolN] = pe end
+								pe.pid, pe.start, pe.count = pid, idx - 1, 1
+							end
+						end
 					else
+						cap = false
 						drawVMDef("fx", vm, e.pos1x, e.pos1y)
 					end
 				else
+					cap = false
 					drawVMDef("fx", vm, e.pos1x, e.pos1y)
 				end
+			else
+				cap = false
 			end
+		else
+			cap = false
 		end
+	end
+	if cap then
+		snap.valid = true
+		snap.n = n
+		snap.tails = tails
+		snap.poolN = poolN
+		snap.epoch = epoch
+	else
+		snap.valid = false
 	end
 	return fxCount, tails
 end
@@ -2585,7 +2686,7 @@ local function finishDraws()
 		if n and n > 0 then
 			total = total + n
 			drawCounts[pool.id] = 0
-			poolFinish(pool, n)
+			if pool.shown ~= n then poolFinish(pool, n) end
 		elseif pool.shown > 0 then
 			poolFinish(pool, 0)
 		end
@@ -2923,8 +3024,37 @@ end
 -- the 384x448 playfield and scrolls it vertically).
 local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH, scrollX, scrollY,
 		r, g, b, a, add)
+	local dc = drawCounts
+	local epoch = SU.sheetEpoch
+	local cache = SU.tileCache
+	-- Unchanged spell-cloud draw cache (0.58.0, early-validated 0.78.0):
+	-- exact argument/pool/start-count validation lets a repeated declaration-
+	-- cloud frame restore the pool draw count without GetFile/pool lookup/
+	-- modPositive/floor tiling setup or re-clipping every texture cell.
+	if cache and a > 0 and cache.layerKey == layerKey and cache.sheetKey == sheetKey
+		and cache.fileKey == fileKey and cache.epoch == epoch
+		and SU.drawSheetValid[sheetKey] and cache.rectX == rectX
+		and cache.rectY == rectY and cache.rectW == rectW and cache.rectH == rectH
+		and cache.scrollX == scrollX and cache.scrollY == scrollY
+		and cache.r == r and cache.g == g and cache.b == b and cache.a == a
+		and cache.add == add then
+		local cpid = cache.pid
+		if dc[cpid] == cache.start then
+			cache.hits = (cache.hits or 0) + 1
+			dc[cpid] = cache.start + cache.draws
+			return
+		end
+	end
 	local f = Anm.GetFile(fileKey)
 	if not f then return end
+	if not SU.drawSheetValid[sheetKey] then return end
+	if a <= 0 then return end
+	local byLayer = SU.poolLookup[layerKey]
+	local pool = byLayer and byLayer[sheetKey]
+	if not pool or pool.epoch ~= epoch then pool = getPool(layerKey, sheetKey) end
+	local pid = pool.id
+	local items = pool.items
+	local startCount = dc[pid]
 	local texW, texH = f.width or SPRITE_SHEET, f.height or SPRITE_SHEET
 	local sx = modPositive(scrollX, texW)
 	local sy = modPositive(scrollY, texH)
@@ -2932,33 +3062,8 @@ local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH
 	local n1 = floor((rectX + rectW + sx) / texW) + 1
 	local m0 = floor((rectY + sy) / texH)
 	local m1 = floor((rectY + rectH + sy) / texH) + 1
-	if not SU.drawSheetValid[sheetKey] then return end
-	if a <= 0 then return end
-	local byLayer = SU.poolLookup[layerKey]
-	local pool = byLayer and byLayer[sheetKey]
-	local epoch = SU.sheetEpoch
-	if not pool or pool.epoch ~= epoch then pool = getPool(layerKey, sheetKey) end
-	local pid = pool.id
-	local items = pool.items
 	local layer = pool.layer
-	local dc = drawCounts
 	local perf = SU.perf
-	-- Unchanged spell-cloud draw cache: exact argument/pool/start-count
-	-- validation lets a repeated declaration-cloud frame restore the pool
-	-- draw count without re-tiling/clipping every texture cell.
-	local cache = SU.tileCache
-	local startCount = dc[pid]
-	if cache and cache.pool == pool and cache.epoch == epoch
-		and cache.start == startCount and cache.sheetKey == sheetKey
-		and cache.fileKey == fileKey and cache.rectX == rectX
-		and cache.rectY == rectY and cache.rectW == rectW and cache.rectH == rectH
-		and cache.sx == sx and cache.sy == sy
-		and cache.r == r and cache.g == g and cache.b == b and cache.a == a
-		and cache.add == add and cache.items == items then
-		cache.hits = (cache.hits or 0) + 1
-		dc[pid] = startCount + cache.draws
-		return
-	end
 	local wantBlend = add and "ADD" or "BLEND"
 	local rx0, ry0 = rectX, rectY
 	local rx1, ry1 = rectX + rectW, rectY + rectH
@@ -2984,7 +3089,8 @@ local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH
 							tex._bToken = nil
 							local px, py = PF_X + x0, PF_Y + y0
 							if tex._px ~= px or tex._py ~= py then
-								tex._px, tex._py = px, py
+								tex._py = py
+								tex._px = px
 								tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
 								perf.pointUpdates = perf.pointUpdates + 1
 							end
@@ -3037,10 +3143,11 @@ local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH
 		end
 	end
 	if not cache then cache = { hits = 0 }; SU.tileCache = cache end
-	cache.pool, cache.epoch, cache.start = pool, epoch, startCount
-	cache.sheetKey, cache.fileKey = sheetKey, fileKey
+	cache.pool, cache.pid, cache.epoch, cache.start = pool, pid, epoch, startCount
+	cache.layerKey, cache.sheetKey, cache.fileKey = layerKey, sheetKey, fileKey
 	cache.rectX, cache.rectY, cache.rectW, cache.rectH = rectX, rectY, rectW, rectH
 	cache.sx, cache.sy = sx, sy
+	cache.scrollX, cache.scrollY = scrollX, scrollY
 	cache.r, cache.g, cache.b, cache.a, cache.add = r, g, b, a, add
 	cache.items = items
 	cache.draws = dc[pid] - startCount
@@ -7811,12 +7918,38 @@ end
 SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 	local n = #quads
 	if n < 1 then return end
+	local sheetEpoch = SU.sheetEpoch
+	local fogRn, fogGn, fogBn = fogR or 0, fogG or 0, fogB or 0
+	-- Whole-background draw cache (0.57.0, early-validated 0.78.0): when
+	-- CollectQuads did not rewrite the cell list and the pool/fog inputs are
+	-- unchanged, every pooled quad already has the exact state from the
+	-- previous frame, so only restore the counters and draw-count slots
+	-- (textures stay shown/placed). Validated before pool lookup/setup locals.
+	local cache = quads._bgCache
+	local quadsRev = quads._bgRev or 0
+	if cache and quadsRev ~= 0 and cache.rev == quadsRev
+		and cache.epoch == sheetEpoch and cache.n == n
+		and cache.fogR == fogRn and cache.fogG == fogGn and cache.fogB == fogBn
+		and SU.drawSheetValid["bg_objects"] then
+		local pool = cache.pool
+		if pool and cache.path == pool.path
+			and (cache.fogN == 0 or cache.fogPool == pools[SU.FOG_POOL_KEY]) then
+			stats.bgDrawn = (stats.bgDrawn or 0) + cache.addDrawn
+			stats.bgFogged = (stats.bgFogged or 0) + cache.addFogged
+			stats.bgFogAdd = (stats.bgFogAdd or 0) + cache.addFogAdd
+			drawCounts[pool.id] = (drawCounts[pool.id] or 0) + cache.bgN
+			if cache.fogPool and cache.fogN > 0 then
+				drawCounts[cache.fogPool.id] = (drawCounts[cache.fogPool.id] or 0) + cache.fogN
+			end
+			return
+		end
+	end
 	local perf = SU.perf
 	local valid = SU.drawSheetValid["bg_objects"]
 	local pool = valid and getPool("bg", "bg_objects") or nil
 	if pool then
 		pool = SU.poolLookup["bg"]["bg_objects"]
-		if not pool or pool.epoch ~= SU.sheetEpoch then pool = getPool("bg", "bg_objects") end
+		if not pool or pool.epoch ~= sheetEpoch then pool = getPool("bg", "bg_objects") end
 	end
 	local ix0, iy0, ix1, iy1 = 0, 0, 0, 0
 	local poolId = pool and pool.id
@@ -7828,27 +7961,6 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 	local bgFogAddN = stats.bgFogAdd or 0
 	local fogPool, fogN = nil, 0
 	local PFW, PFH, PFX, PFY = PF_W, PF_H, PF_X, PF_Y
-	local fogRn, fogGn, fogBn = fogR or 0, fogG or 0, fogB or 0
-	local sheetEpoch = SU.sheetEpoch
-	-- Whole-background draw cache (0.57.0): when CollectQuads did not rewrite
-	-- the cell list and the pool/fog inputs are unchanged, every pooled quad
-	-- already has the exact state from the previous frame, so only restore the
-	-- counters and draw-count slots (textures stay shown/placed).
-	local cache = quads._bgCache
-	local quadsRev = quads._bgRev or 0
-	if cache and pool and quadsRev ~= 0 and cache.rev == quadsRev
-		and cache.pool == pool and cache.epoch == sheetEpoch and cache.path == pool.path
-		and cache.n == n and cache.fogR == fogRn and cache.fogG == fogGn and cache.fogB == fogBn
-		and (cache.fogN == 0 or cache.fogPool == pools[SU.FOG_POOL_KEY]) then
-		stats.bgDrawn = (stats.bgDrawn or 0) + cache.addDrawn
-		stats.bgFogged = (stats.bgFogged or 0) + cache.addFogged
-		stats.bgFogAdd = (stats.bgFogAdd or 0) + cache.addFogAdd
-		drawCounts[pool.id] = (drawCounts[pool.id] or 0) + cache.bgN
-		if cache.fogPool and cache.fogN > 0 then
-			drawCounts[cache.fogPool.id] = (drawCounts[cache.fogPool.id] or 0) + cache.fogN
-		end
-		return
-	end
 	local baseDrawn = stats.bgDrawn or 0
 	local baseFogged = stats.bgFogged or 0
 	local baseFogAdd = stats.bgFogAdd or 0
@@ -7903,7 +8015,8 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 							if ftex then
 								local px, py = tex._px, tex._py
 								if ftex._px ~= px or ftex._py ~= py then
-									ftex._px, ftex._py = px, py
+									ftex._py = py
+									ftex._px = px
 									ftex:SetPoint("TOPLEFT", fogPool.layer, "TOPLEFT", px, -py)
 									perf.pointUpdates = perf.pointUpdates + 1
 								end
@@ -7979,7 +8092,8 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 					if tex then
 						local px, py = PFX + ix0, PFY + iy0
 						if tex._px ~= px or tex._py ~= py then
-							tex._px, tex._py = px, py
+							tex._py = py
+							tex._px = px
 							tex:SetPoint("TOPLEFT", poolLayer, "TOPLEFT", px, -py)
 							perf.pointUpdates = perf.pointUpdates + 1
 						end
@@ -8053,7 +8167,8 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 					if ftex then
 						local px, py = PFX + ix0, PFY + iy0
 						if ftex._px ~= px or ftex._py ~= py then
-							ftex._px, ftex._py = px, py
+							ftex._py = py
+							ftex._px = px
 							ftex:SetPoint("TOPLEFT", fogPool.layer, "TOPLEFT", px, -py)
 							perf.pointUpdates = perf.pointUpdates + 1
 						end
@@ -8200,7 +8315,8 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 					if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
 						hit = false; fc.probeRef = b; break
 					end
-					tex._px, tex._py = px, py
+					tex._py = py
+					tex._px = px
 					tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
 					pu = pu + 1
 				end
@@ -8208,17 +8324,14 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 			if hit then
 				for i = v1 + 1, n1 do
 					local b = r1[i]
-					if not b.active or b.state ~= 1 or b.sprite ~= sp1[i]
-						or b.spriteOffset ~= co1[i] then
-						hit = false; fc.probeRef = b; break
-					end
 					local bx, by = b.x, b.y
 					if bx ~= x1[i] or by ~= y1[i] then
 						moved = true
 						if bx > -64 and bx < maxX and by > -64 and by < maxY then
 							hit = false; fc.probeRef = b; break
 						end
-						x1[i], y1[i] = bx, by
+						x1[i] = bx
+						y1[i] = by
 					end
 				end
 			end
@@ -8239,7 +8352,8 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
 							hit = false; fc.probeRef = b; break
 						end
-						tex._px, tex._py = px, py
+						tex._py = py
+						tex._px = px
 						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
 						pu = pu + 1
 					end
@@ -8247,17 +8361,14 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 				if hit then
 					for i = v2 + 1, n2 do
 						local b = r2[i]
-						if not b.active or b.state ~= 1 or b.sprite ~= sp2[i]
-							or b.spriteOffset ~= co2[i] or b.angle ~= ang2[i] then
-							hit = false; fc.probeRef = b; break
-						end
 						local bx, by = b.x, b.y
 						if bx ~= x2[i] or by ~= y2[i] then
 							moved = true
 							if bx > -64 and bx < maxX and by > -64 and by < maxY then
 								hit = false; fc.probeRef = b; break
 							end
-							x2[i], y2[i] = bx, by
+							x2[i] = bx
+							y2[i] = by
 						end
 					end
 				end
@@ -8282,7 +8393,8 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
 							hit = false; fc.probeRef = b; break
 						end
-						tex._px, tex._py = px, py
+						tex._py = py
+						tex._px = px
 						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
 						pu = pu + 1
 					end
@@ -8290,19 +8402,14 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 				if hit then
 					for i = v3 + 1, n3 do
 						local b = r3[i]
-						local sa = ang3[i]
-						if not b.active or b.state ~= 1 or b.sprite ~= sp3[i]
-							or b.spriteOffset ~= co3[i] or b.age ~= age3[i]
-							or (sa and b.angle ~= sa) then
-							hit = false; fc.probeRef = b; break
-						end
 						local bx, by = b.x, b.y
 						if bx ~= x3[i] or by ~= y3[i] then
 							moved = true
 							if bx > -64 and bx < maxX and by > -64 and by < maxY then
 								hit = false; fc.probeRef = b; break
 							end
-							x3[i], y3[i] = bx, by
+							x3[i] = bx
+							y3[i] = by
 						end
 					end
 				end
@@ -8339,26 +8446,25 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 					end
 					local tex = te1[i]
 					local px, py = xo1[i] + bx, yo1[i] + by
-					tex._px, tex._py = px, py
+					tex._py = py
+					tex._px = px
 					tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
 					pu = pu + 1
-					x1[i], y1[i] = bx, by
+					x1[i] = bx
+					y1[i] = by
 				end
 			end
 			if hit then
 				for i = v1 + 1, n1 do
 					local b = r1[i]
-					if not b.active or b.state ~= 1 or b.sprite ~= sp1[i]
-						or b.spriteOffset ~= co1[i] then
-						hit = false; fc.probeRef = b; break
-					end
 					local bx, by = b.x, b.y
 					if bx ~= x1[i] or by ~= y1[i] then
 						moved = true
 						if bx > -64 and bx < maxX and by > -64 and by < maxY then
 							hit = false; fc.probeRef = b; break
 						end
-						x1[i], y1[i] = bx, by
+						x1[i] = bx
+						y1[i] = by
 					end
 				end
 			end
@@ -8379,26 +8485,25 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 						end
 						local tex = te2[i]
 						local px, py = xo2[i] + bx, yo2[i] + by
-						tex._px, tex._py = px, py
+						tex._py = py
+						tex._px = px
 						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
 						pu = pu + 1
-						x2[i], y2[i] = bx, by
+						x2[i] = bx
+						y2[i] = by
 					end
 				end
 				if hit then
 					for i = v2 + 1, n2 do
 						local b = r2[i]
-						if not b.active or b.state ~= 1 or b.sprite ~= sp2[i]
-							or b.spriteOffset ~= co2[i] or b.angle ~= ang2[i] then
-							hit = false; fc.probeRef = b; break
-						end
 						local bx, by = b.x, b.y
 						if bx ~= x2[i] or by ~= y2[i] then
 							moved = true
 							if bx > -64 and bx < maxX and by > -64 and by < maxY then
 								hit = false; fc.probeRef = b; break
 							end
-							x2[i], y2[i] = bx, by
+							x2[i] = bx
+							y2[i] = by
 						end
 					end
 				end
@@ -8423,28 +8528,25 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 						end
 						local tex = te3[i]
 						local px, py = xo3[i] + bx, yo3[i] + by
-						tex._px, tex._py = px, py
+						tex._py = py
+						tex._px = px
 						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
 						pu = pu + 1
-						x3[i], y3[i] = bx, by
+						x3[i] = bx
+						y3[i] = by
 					end
 				end
 				if hit then
 					for i = v3 + 1, n3 do
 						local b = r3[i]
-						local sa = ang3[i]
-						if not b.active or b.state ~= 1 or b.sprite ~= sp3[i]
-							or b.spriteOffset ~= co3[i] or b.age ~= age3[i]
-							or (sa and b.angle ~= sa) then
-							hit = false; fc.probeRef = b; break
-						end
 						local bx, by = b.x, b.y
 						if bx ~= x3[i] or by ~= y3[i] then
 							moved = true
 							if bx > -64 and bx < maxX and by > -64 and by < maxY then
 								hit = false; fc.probeRef = b; break
 							end
-							x3[i], y3[i] = bx, by
+							x3[i] = bx
+							y3[i] = by
 						end
 					end
 				end
@@ -8674,12 +8776,12 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 		if hit then
 			cache.hits = (cache.hits or 0) + 1
 			if poolId and cache.draws > 0 then dc[poolId] = startCount + cache.draws end
-			if cache.beams > 0 then stats.lasers = (stats.lasers or 0) + cache.beams end
+			stats.lasers = cache.beams
 			return
 		end
 		cache.valid = false
 	end
-	local beams0 = stats.lasers or 0
+	local beams0 = 0
 	-- Lasers (etama3 scripts 9.. + color sprite offset, additive beam + origin
 	-- big-ball glow from BulletManager::OnDraw).
 	local laserBulletFile = Anm.GetFile("bullets")
@@ -8739,7 +8841,7 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 					lo.a = alpha
 					drawSprite("bullet", "bullets", spriteId,
 						l.pos.x + ca * midOff, l.pos.y + sa * midOff, lo, info)
-					stats.lasers = stats.lasers + 1
+					beams0 = beams0 + 1
 				end
 				if (l.startOffset or 0) < 16 or (l.speed or 0) == 0 then
 					local off = BULLET_OFF16[(color % 16) + 1] or 0
@@ -8768,7 +8870,8 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 		end
 	end
 
-	local beams = (stats.lasers or 0) - beams0
+	local beams = beams0
+	stats.lasers = beams
 	local poolAfter = SU.poolLookup["bullet"] and SU.poolLookup["bullet"]["bullets"]
 	local poolIdAfter = poolAfter and poolAfter.id
 	local draws = 0
@@ -8956,23 +9059,12 @@ function Play.Render()
 		stats = {}
 		lastRenderStats = stats
 	end
-	stats.items = 0
-	stats.enemies = 0
 	stats.player = false
-	stats.playerBullets = 0
-	stats.lasers = 0
-	stats.enemyBullets = 0
-	stats.effects = 0
-	stats.tailParticles = 0
-	stats.bgVisible = 0
 	stats.bgDrawn = 0
 	stats.bgFogged = 0
 	stats.bgFogAdd = 0
-	stats.bgCulled = 0
-	stats.bgInstCulled = 0
 	stats.spellBackground = false
 	stats.sfxPlayed = v.sfxPlayed or 0
-	stats.collisions = 0
 	stats.spellName = false
 	stats.spellPortrait = false
 	stats.spellBar = false
@@ -9061,19 +9153,19 @@ function Play.Render()
 		end
 	end
 	local itemPool = v.itemPool
-	local itemInfos = v.itemInfos
 	local itemPid = itemPool and itemPool.id
+	local itemStartCount = itemPid and drawCounts[itemPid] or 0
+	local itemsList = combat.items
+	local itemsLen = #itemsList
+	if not SU.itemFrameHit(v, combat, stats, drawCounts, itemPid, itemStartCount, itemsLen) then
+	local itemInfos = v.itemInfos
 	local itemItems = itemPool and itemPool.items
 	local itemLayer = itemPool and itemPool.layer
-	local itemStartCount = itemPid and drawCounts[itemPid] or 0
 	local itemCount = itemStartCount
 	local itemPointUpdates = 0
 	local itemPerf = SU.perf
-	local itemsList = combat.items
-	local itemsLen = #itemsList
 	local itemMaxX, itemMaxY = PF_W + 32, PF_H + 32
 	local itemPfx, itemPfy = PF_X, PF_Y
-	if not SU.itemFrameHit(v, combat, stats, drawCounts, itemPid, itemStartCount, itemsLen) then
 	local itemCap = SU.itemFrame and SU.itemFrame.capture
 	for i = 1, itemsLen do
 		local it = itemsList[i]
@@ -9109,7 +9201,8 @@ function Play.Render()
 					if tex then
 						local px, py = itemPfx + ix - info.hw, itemPfy + y - info.hh
 						if tex._px ~= px or tex._py ~= py then
-							tex._px, tex._py = px, py
+							tex._py = py
+							tex._px = px
 							tex:SetPoint("TOPLEFT", itemLayer, "TOPLEFT", px, -py)
 							itemPointUpdates = itemPointUpdates + 1
 						end
@@ -9178,6 +9271,7 @@ function Play.Render()
 	end
 
 	-- Enemies (ANM scripts driven by ECL ANM_SET_MAIN / slots / poses).
+	local enemiesN = 0
 	for i = 1, #sim.enemies do
 		local e = sim.enemies[i]
 		if not e._dead and not (e.flags and e.flags.isInvisible) then
@@ -9189,11 +9283,12 @@ function Play.Render()
 					for s = 0, 3 do SU.drawEnemySlot(st.slots[s], false, x, y, e, flash) end
 					if st.main then SU.drawEnemySlot(st.main, true, x, y, e, flash) end
 					for s = 4, 7 do SU.drawEnemySlot(st.slots[s], false, x, y, e, flash) end
-					stats.enemies = stats.enemies + 1
+					enemiesN = enemiesN + 1
 				end
 			end
 		end
 	end
+	stats.enemies = enemiesN
 
 	-- Player (ANM idle/move/stop scripts, spawn/death scale, invuln flash) and
 	-- focus option orbs.
@@ -9228,6 +9323,7 @@ function Play.Render()
 	-- Player shots: per-bullet ANM VMs on the active character's sheet
 	-- (ReimuA/B: player00 scripts 64..66; MarisaA: player01 64..68;
 	-- MarisaB: player01 64 main shot + 69..71 orb lasers).
+	local playerBulletsN = 0
 	for i = 1, #combat.playerBullets do
 		local b = combat.playerBullets[i]
 		if b.active and b.state ~= "collided" then
@@ -9235,9 +9331,10 @@ function Play.Render()
 			if entry and entry.vm then
 				drawVMDef("entity", entry.vm, b.x, b.y)
 			end
-			stats.playerBullets = stats.playerBullets + 1
+			playerBulletsN = playerBulletsN + 1
 		end
 	end
+	stats.playerBullets = playerBulletsN
 
 	SU.drawLasers(v, combat, stats, drawCounts, SU.sheetEpoch)
 
@@ -9245,19 +9342,14 @@ function Play.Render()
 	-- donut fade state 5 driven by per-bullet ANM VMs).
 	local pool = combat.enemyBullets
 	local templates = v.templates
-	local defaultTemplate = templates[0]
-	local sheetValid = SU.drawSheetValid
 	local sheetEpoch = SU.sheetEpoch
-	local halfPiMinus = PI * 0.5
-	local maxX, maxY = PF_W + 64, PF_H + 64
 	local dc = drawCounts
-	local perf = SU.perf
-	local pfx, pfy = PF_X, PF_Y
 	-- Resolve all bullet template sheet pools once per sheet epoch (0.55.0):
 	-- removes per-bullet pool/epoch checks from the dense bullet loop.
 	-- Pools are still lazy texture-wise (no textures until drawn).
 	if v.bulletPoolEpoch ~= sheetEpoch then
 		v.bulletPoolEpoch = sheetEpoch
+		local sheetValid = SU.drawSheetValid
 		for ti = 0, 9 do
 			local tpl = templates[ti]
 			if tpl then
@@ -9269,6 +9361,20 @@ function Play.Render()
 			end
 		end
 	end
+	local poolN = #pool
+	local mainPool = templates[0] and templates[0].pool
+	local mainId = mainPool and mainPool.id
+	local fxPool = templates[9] and templates[9].pool
+	local fxId = fxPool and fxPool.id
+	if fxId == mainId then fxId = nil end
+	local mainCount = mainId and dc[mainId] or 0
+	local fxCount = fxId and dc[fxId] or 0
+	if not SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fxPool, mainCount, fxCount, sheetEpoch, stats, dc) then
+	local defaultTemplate = templates[0]
+	local halfPiMinus = PI * 0.5
+	local maxX, maxY = PF_W + 64, PF_H + 64
+	local perf = SU.perf
+	local pfx, pfy = PF_X, PF_Y
 	local enemyBulletsN = 0
 	local rcache = v.bulletDrawCache
 	if not rcache or v.bulletDrawGenPool ~= templates or v.bulletDrawGenEpoch ~= sheetEpoch then
@@ -9278,25 +9384,16 @@ function Play.Render()
 		v.bulletDrawGenEpoch = sheetEpoch
 		v.bulletDrawPrefill = 0
 	end
-	local poolN = #pool
 	if (v.bulletDrawPrefill or 0) < poolN then
 		for j = (v.bulletDrawPrefill or 0) + 1, poolN do
 			if not rcache[j] then rcache[j] = {} end
 		end
 		v.bulletDrawPrefill = poolN
 	end
-	local mainPool = templates[0] and templates[0].pool
-	local mainId = mainPool and mainPool.id
 	local mainItems = mainPool and mainPool.items
-	local fxPool = templates[9] and templates[9].pool
-	local fxId = fxPool and fxPool.id
 	local fxItems = fxPool and fxPool.items
-	if fxId == mainId then fxId = nil end
-	local mainCount = mainId and dc[mainId] or 0
-	local fxCount = fxId and dc[fxId] or 0
 	local tokenSeq = SU.bulletTokenSeq or 0
 	local pointUpdatesN = 0
-	if not SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fxPool, mainCount, fxCount, sheetEpoch, stats, dc) then
 	local hasNonFast = false
 	local usedOtherPool = false
 	local startMain, startFx = mainCount, fxCount
@@ -9405,7 +9502,8 @@ function Play.Render()
 						if tex then
 							local px, py = rc[12] + bx, rc[13] + by
 							if tex._px ~= px or tex._py ~= py then
-								tex._px, tex._py = px, py
+								tex._py = py
+								tex._px = px
 								tex:SetPoint("TOPLEFT", rc[11], "TOPLEFT", px, -py)
 								pointUpdatesN = pointUpdatesN + 1
 							end
@@ -9567,8 +9665,8 @@ function Play.Render()
 	end
 
 	-- Spellcard orbit effects (ECL SPELLCARDEFFECT / Enemy::UpdateEffects).
-	local fxCount = stats.effects
-	local tails = stats.tailParticles
+	local fxCount = 0
+	local tails = 0
 	local orbits = v.orbits
 	for i = 1, #orbits do
 		local o = orbits[i]
@@ -9587,15 +9685,17 @@ function Play.Render()
 
 	-- Player bullet collision animations (player00 script 96/97, source
 	-- Player::DrawBulletExplosions; additive 30/20-tick fade).
+	local collisionsN = 0
 	if v.collisions then
 		for i = 1, #v.collisions do
 			local c = v.collisions[i]
 			if not c.vm.finished then
 				drawVMDef("fx", c.vm, c.x, c.y)
-				stats.collisions = stats.collisions + 1
+				collisionsN = collisionsN + 1
 			end
 		end
 	end
+	stats.collisions = collisionsN
 
 	-- Declaration portraits first, then the source front.anm name-bar
 	-- backgrounds + text banners in Gui::DrawStageElements order:
@@ -10418,6 +10518,7 @@ function Play._GetRenderCaches()
 		bgSortScratch = SU.bgSortScratch,
 		bulletFrame = SU.bulletFrame,
 		itemFrame = SU.itemFrame,
+		fxSnap = SU.fxSnap,
 		laserDrawCache = SU.laserDrawCache,
 		drawLasers = SU.drawLasers,
 		tileCache = SU.tileCache,

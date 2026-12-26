@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Settings = T.Settings
-H.eq(T.VERSION, "0.77.0", "addon version")
+H.eq(T.VERSION, "0.78.0", "addon version")
 
 -- ------------------------------------------------------------ defaults
 H.eq(Settings.GetExtraUnlocked(), false, "Extra locked by default")

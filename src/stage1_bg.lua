@@ -39,7 +39,71 @@ local function unpackColor(packed)
 		floor(packed / 65536) % 256
 end
 
+-- Instance placement tables are immutable data-pack metadata except that the
+-- placement `pos` table can be replaced at runtime (tests/diagnostics replace
+-- std.instances[i].pos). Each instance is wrapped once with a lightweight
+-- pos accessor that bumps a shared revision counter; the unchanged-frame
+-- CollectQuads cache validates that single revision instead of reading every
+-- instance placement table each frame (0.78.0).
+local instanceWraps = setmetatable({}, { __mode = "k" })
+
+local function wrapInstances(std)
+	local wrap = instanceWraps[std]
+	if wrap then return wrap end
+	local rev = { n = 0 }
+	local list = {}
+	local insts = std.instances
+	if insts then
+		for i = 1, #insts do
+			local inst = insts[i]
+			local data = { id = inst.id, pos = inst.pos }
+			for k, v in pairs(inst) do
+				if k ~= "id" and k ~= "pos" then data[k] = v end
+			end
+			local proxy = {}
+			setmetatable(proxy, {
+				__index = function(_, k) return data[k] end,
+				__newindex = function(_, k, v)
+					if k == "pos" then
+						data.pos = v
+						rev.n = rev.n + 1
+					else
+						data[k] = v
+					end
+				end,
+			})
+			insts[i] = proxy
+			list[i] = data
+		end
+	end
+	wrap = { rev = rev, list = list }
+	instanceWraps[std] = wrap
+	return wrap
+end
+
+local function wrapObject(o, rev)
+	local state = { active = true, _geomDirty = true, _staticsDirty = true }
+	o.active, o._geomDirty, o._staticsDirty = nil, nil, nil
+	o._statics = o._statics or false
+	setmetatable(o, {
+		__index = function(_, k) return state[k] end,
+		__newindex = function(t, k, v)
+			if k == "active" or k == "_geomDirty" or k == "_staticsDirty" then
+				if state[k] ~= v then
+					state[k] = v
+					rev.n = rev.n + 1
+				end
+			else
+				rawset(t, k, v)
+			end
+		end,
+	})
+	return o
+end
+
 function Bg.New(std, anmData)
+	local iwrap = wrapInstances(std)
+	local objRev = { n = 0 }
 	local bg = {
 		std = std,
 		script = std.script or {},
@@ -63,6 +127,9 @@ function Bg.New(std, anmData)
 		unpause = false,
 		objects = {},
 		_sceneRev = 0,
+		_instData = iwrap.list,
+		_instRev = iwrap.rev,
+		_objRev = objRev,
 	}
 	-- Default facing interpolation duration is 1 with timer 0 (AddedCallback).
 	bg.facingDuration = 1
@@ -71,7 +138,7 @@ function Bg.New(std, anmData)
 	bg.facingFinalX, bg.facingFinalY, bg.facingFinalZ = 0, 0, 1
 
 	for oi, obj in ipairs(std.objectList or {}) do
-		local o = { def = obj, active = true, quads = {}, _geomDirty = true, _staticsDirty = true }
+		local o = wrapObject({ def = obj, quads = {} }, objRev)
 		for qi, q in ipairs(obj.quads or {}) do
 			local vm = Anm.NewVM("bg_objects", q.anmScript)
 			vm.quad = q
@@ -865,41 +932,10 @@ function Bg.CollectQuads(bg, out)
 			or bg._cacheMaxGrid ~= Bg.MAX_GRID or bg._cacheNEAR ~= Bg.NEAR
 			or bg._cachePosCull ~= (Bg.QUAD_CULL ~= false)
 			or bg._cacheInstCull ~= (Bg.INSTANCE_CULL ~= false)
-			or bg._cacheSceneRev ~= (bg._sceneRev or 0) then
+			or bg._cacheSceneRev ~= (bg._sceneRev or 0)
+			or bg._cacheInstRev ~= bg._instRev.n
+			or bg._cacheObjRev ~= bg._objRev.n then
 			cacheHit = false
-		end
-	end
-	if cacheHit then
-		local objs = bg.objects
-		if #objs ~= cacheData.objN then
-			cacheHit = false
-		else
-			local objActive, objQuads = cacheData.objActive, cacheData.objQuads
-			local objSD, objGD = cacheData.objStaticsDirty, cacheData.objGeomDirty
-			for oi = 1, #objs do
-				local o = objs[oi]
-				if o._staticsDirty ~= objSD[oi] or o._geomDirty ~= objGD[oi]
-					or o.active ~= objActive[oi] or #o.quads ~= objQuads[oi] then
-					cacheHit = false
-					break
-				end
-			end
-		end
-	end
-	if cacheHit then
-		local insts = bg.std.instances or {}
-		if #insts ~= cacheData.instN then
-			cacheHit = false
-		else
-			local posA = cacheData.instPos
-			for ii = 1, #insts do
-				-- STD instance ids are immutable data-pack metadata; only the
-				-- placement pos table can be replaced at runtime (0.77.0).
-				if insts[ii].pos ~= posA[ii] then
-					cacheHit = false
-					break
-				end
-			end
 		end
 	end
 	if cacheHit then
@@ -958,7 +994,9 @@ function Bg.CollectQuads(bg, out)
 	local usedBase = 0
 	collectStamp = collectStamp + 1
 	local stamp = collectStamp
-	for _, inst in ipairs(bg.std.instances or {}) do
+	local instData = bg._instData or {}
+	for ii = 1, #instData do
+		local inst = instData[ii]
 		local obj = bg.objects[inst.id + 1]
 		if obj then
 			local ip = inst.pos
@@ -2582,25 +2620,11 @@ end
 	stats.tolerance = tolerance
 	stats.substepTolerance = substepTolerance
 	if not cacheData then
-		cacheData = { objActive = {}, objQuads = {}, objStaticsDirty = {}, objGeomDirty = {},
-			instPos = {} }
+		cacheData = {}
 		bg._cacheData = cacheData
 	end
-	local objs = bg.objects
-	cacheData.objN = #objs
-	for oi = 1, #objs do
-		local o = objs[oi]
-		cacheData.objActive[oi] = o.active
-		cacheData.objQuads[oi] = #o.quads
-		cacheData.objStaticsDirty[oi] = o._staticsDirty
-		cacheData.objGeomDirty[oi] = o._geomDirty
-	end
-	local insts = bg.std.instances or {}
-	cacheData.instN = #insts
-	for ii = 1, #insts do
-		local inst = insts[ii]
-		cacheData.instPos[ii] = inst.pos
-	end
+	cacheData.objN = #bg.objects
+	cacheData.instN = #(bg._instData or {})
 	bg._cacheOut = out
 	out._bgOwner = bg
 	bg._cachePosX, bg._cachePosY, bg._cachePosZ = bg.posX, bg.posY, bg.posZ
@@ -2613,6 +2637,8 @@ end
 	bg._cacheNEAR = NEAR
 	bg._cachePosCull, bg._cacheInstCull = positionCull, instanceCull
 	bg._cacheSceneRev = bg._sceneRev or 0
+	bg._cacheInstRev = bg._instRev.n
+	bg._cacheObjRev = bg._objRev.n
 	local cs = bg._cacheStats
 	if not cs then cs = {}; bg._cacheStats = cs end
 	cs.cells, cs.coarsened, cs.dropped, cs.refined = stats.cells, stats.coarsened, stats.dropped, stats.refined
