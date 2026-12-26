@@ -283,26 +283,37 @@ function GetFramerate() return M.framerate end
 M.cvars = { maxFPS = "120", maxFPSForeground = "120", vsync = "0" }
 M.cvarSetCalls = {}
 M.cvarCascadeCalls = {}
--- Optional preset map for tests: M.graphicsQualityPresets[tostring(value)]
--- lists the dependent CVars the client rewrites internally when
--- SetCVar("graphicsQuality", value) applies a graphics preset.
+-- Optional per-name refusal map: M.cvarRefuse[name] = true makes SetCVar
+-- return false without changing M.cvars (simulates rejected/invalid cvars).
+M.cvarRefuse = {}
+-- Optional preset maps for tests: M.graphicsQualityPresets[tostring(value)]
+-- and M.raidGraphicsQualityPresets[tostring(value)] list the dependent CVars
+-- the client rewrites internally when SetCVar("graphicsQuality"/
+-- "raidGraphicsQuality", value) applies a graphics preset.
 M.graphicsQualityPresets = nil
+M.raidGraphicsQualityPresets = nil
 function GetCVar(name)
 	return M.cvars[name]
 end
+local function applyCvarPreset(tableMap, presetName, value)
+	if type(tableMap) ~= "table" then return end
+	local preset = tableMap[tostring(value)]
+	if type(preset) ~= "table" then return end
+	for dep, depValue in pairs(preset) do
+		if dep ~= presetName then
+			M.cvars[dep] = depValue
+			M.cvarCascadeCalls[dep] = (M.cvarCascadeCalls[dep] or 0) + 1
+		end
+	end
+end
 function SetCVar(name, value)
 	M.cvarSetCalls[name] = (M.cvarSetCalls[name] or 0) + 1
+	if M.cvarRefuse[name] then return false end
 	M.cvars[name] = value
-	if name == "graphicsQuality" and type(M.graphicsQualityPresets) == "table" then
-		local preset = M.graphicsQualityPresets[tostring(value)]
-		if type(preset) == "table" then
-			for dep, depValue in pairs(preset) do
-				if dep ~= "graphicsQuality" then
-					M.cvars[dep] = depValue
-					M.cvarCascadeCalls[dep] = (M.cvarCascadeCalls[dep] or 0) + 1
-				end
-			end
-		end
+	if name == "graphicsQuality" then
+		applyCvarPreset(M.graphicsQualityPresets, name, value)
+	elseif name == "raidGraphicsQuality" then
+		applyCvarPreset(M.raidGraphicsQualityPresets, name, value)
 	end
 	return true
 end

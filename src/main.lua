@@ -917,12 +917,19 @@ local function stage1Command(message)
 			if sub == "toggle" then value = T.Settings.ToggleAutoLowGfx() else value = T.Settings.SetAutoLowGfx(sub == "on") end
 			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
 			T.Print("lowgfx: " .. (value and "on" or "off"))
+		elseif sub == "probe" or sub == "diag" or sub == "diagnostics" then
+			if not T.Settings.FormatLowGraphicsProbe then
+				T.Print("lowgfx probe: unavailable")
+			else
+				local lines = T.Settings.FormatLowGraphicsProbe()
+				for i = 1, #lines do T.Print(lines[i]) end
+			end
 		elseif sub == "" or sub == "status" then
 			local active = T.Settings.IsLowGraphicsActive and T.Settings.IsLowGraphicsActive()
 			T.Print("lowgfx: " .. (T.Settings.GetAutoLowGfx() and "on" or "off")
 				.. (active and " (active)" or ""))
 		else
-			T.Print("usage: /fpttouhou lowgfx [on|off|toggle]")
+			T.Print("usage: /fpttouhou lowgfx [on|off|toggle|status|probe]")
 		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
@@ -1168,7 +1175,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou ending [stage6|extra|list|next|prev|close] - list/open endings (unlocked by Stage 6 and Stage 7/Extra clears)")
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
-		T.Print("/fpttouhou lowgfx [on|off|toggle] - temporarily lower WoW graphics while the play window is open (also in the Settings panel)")
+		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
 		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")

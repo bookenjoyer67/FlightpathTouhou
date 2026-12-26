@@ -16,6 +16,9 @@ function H.boot(opts)
 	if opts.graphicsQualityPresets then
 		M.graphicsQualityPresets = opts.graphicsQualityPresets
 	end
+	if opts.raidGraphicsQualityPresets then
+		M.raidGraphicsQualityPresets = opts.raidGraphicsQualityPresets
+	end
 	if opts.seed then FlightpathTouhouDB = opts.seed end
 	if opts.dataPack then M.addonPaths["FlightpathTouhou_Data"] = H.DATA_DIR end
 

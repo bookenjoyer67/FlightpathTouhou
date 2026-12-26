@@ -43,27 +43,109 @@ Settings.TOGGLE_NAMES = TOGGLE_NAMES
 local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps", "autoLowGfx" }
 Settings.FLAG_NAMES = FLAG_NAMES
 
--- Base System graphics quality preset (leftmost slider value is 1 on this
+-- Base System graphics quality presets (leftmost slider value is 1 on this
 -- client) plus safe visual-only WoW CVars temporarily lowered while the play
--- window is visible with play.autoLowGfx enabled. Only CVars that exist on the
--- client (GetCVar returns non-nil) are touched; audio/UI scale/display/refresh/
--- VSync settings are deliberately absent. Originals are restored exactly.
+-- window is visible with play.autoLowGfx enabled. The modern WoW Forever 1.60
+-- client stores per-profile prefixed CVars (normal graphics* + raidGraphics*
+-- plus shared/RAID* variants) in Config.wtf; legacy unprefixed names are kept
+-- as optional fallbacks only. Audio/UI scale/display/fullscreen/resolution/
+-- refresh/VSync settings are deliberately absent. Every target is attempted
+-- via SetCVar even when GetCVar returns nil (some prefixed CVars are settable
+-- without a readable value); originals are captured only when readable and
+-- restored exactly.
 Settings.GRAPHICS_QUALITY_CVAR = "graphicsQuality"
+Settings.RAID_GRAPHICS_QUALITY_CVAR = "raidGraphicsQuality"
 Settings.GRAPHICS_QUALITY_LOW = "1"
+Settings.GRAPHICS_PRESET_CVARS = { "graphicsQuality", "raidGraphicsQuality" }
 Settings.LOW_GFX_TARGETS = {
-	{ "graphicsQuality", "1" },
+	-- Normal/world profile: base preset first (may cascade dependent cvars).
+	-- Slider CVars use the client's internal 0..9 range (UI displays +1, so 0
+	-- is the leftmost "1" notch).
+	{ "graphicsQuality", "0" },
+	{ "graphicsViewDistance", "0" },
+	{ "graphicsEnvironmentDetail", "0" },
+	{ "graphicsGroundClutter", "0" },
+	{ "graphicsShadowQuality", "0" },
+	{ "graphicsParticleDensity", "0" },
+	{ "graphicsSpellDensity", "0" },
+	{ "graphicsTextureResolution", "0" },
+	{ "graphicsLiquidDetail", "0" },
+	{ "graphicsPBRLiquidDetail", "0" },
+	{ "graphicsProjectedTextures", "0" },
+	{ "graphicsSSAO", "0" },
+	{ "graphicsDepthEffects", "0" },
+	{ "graphicsLightMode", "0" },
+	{ "graphicsComputeEffects", "0" },
+	{ "graphicsOutlineMode", "0" },
+	-- Shared/world profile visual cvars (also written by the engine under
+	-- these unprefixed names in Config.wtf).
+	{ "graphicsSunshafts", "0" },
+	{ "sunShafts", "0" },
+	{ "waterDetail", "0" },
+	{ "projectedTextures", "0" },
+	{ "SSAO", "0" },
+	{ "pbrLiquidDetail", "0" },
+	{ "groundEffectDensity", "0" },
+	{ "groundEffectDist", "70" },
+	{ "groundEffectFade", "0" },
+	{ "shadowMode", "0" },
+	{ "shadowNumCascades", "1" },
+	{ "shadowSoft", "0" },
+	{ "shadowTextureSize", "512" },
+	{ "shadowBlendCascades", "0" },
+	{ "refraction", "0" },
+	{ "weatherDensity", "0" },
+	{ "volumeFogLevel", "0" },
+	{ "giQuality", "0" },
+	-- Active raid/instanced profile: per-setting raidGraphics* (preset first).
+	{ "raidGraphicsQuality", "0" },
+	{ "raidGraphicsViewDistance", "0" },
+	{ "raidGraphicsEnvironmentDetail", "0" },
+	{ "raidGraphicsGroundClutter", "0" },
+	{ "raidGraphicsShadowQuality", "0" },
+	{ "raidGraphicsParticleDensity", "0" },
+	{ "raidGraphicsSpellDensity", "0" },
+	{ "raidGraphicsTextureResolution", "0" },
+	{ "raidGraphicsLiquidDetail", "0" },
+	{ "raidGraphicsPBRLiquidDetail", "0" },
+	{ "raidGraphicsProjectedTextures", "0" },
+	{ "raidGraphicsSSAO", "0" },
+	{ "raidGraphicsDepthEffects", "0" },
+	{ "raidGraphicsLightMode", "0" },
+	{ "raidGraphicsComputeEffects", "0" },
+	{ "raidGraphicsOutlineMode", "0" },
+	-- Raid profile shared/RAID* equivalents.
+	{ "raidGraphicsSunshafts", "0" },
+	{ "RAIDsunShafts", "0" },
+	{ "RAIDWaterDetail", "0" },
+	{ "RAIDprojectedTextures", "0" },
+	{ "RAIDSSAO", "0" },
+	{ "RAIDpbrLiquidDetail", "0" },
+	{ "RAIDgroundEffectDensity", "0" },
+	{ "RAIDgroundEffectDist", "70" },
+	{ "RAIDgroundEffectFade", "0" },
+	{ "RAIDshadowMode", "0" },
+	{ "RAIDshadowNumCascades", "1" },
+	{ "RAIDshadowSoft", "0" },
+	{ "RAIDshadowTextureSize", "512" },
+	{ "RAIDshadowBlendCascades", "0" },
+	{ "RAIDparticleDensity", "0" },
+	{ "RAIDparticleMTDensity", "0" },
+	{ "RAIDentityShadowFadeScale", "0" },
+	{ "RAIDrefraction", "0" },
+	{ "RAIDweatherDensity", "0" },
+	{ "RAIDVolumeFogLevel", "0" },
+	{ "RAIDgiQuality", "0" },
+	{ "RAIDOutlineEngineMode", "0" },
+	{ "RAIDreflectionMode", "0" },
+	{ "RAIDrippleDetail", "0" },
+	-- Legacy/unprefixed fallbacks (only captured/restored when readable).
 	{ "viewDistance", "1" },
 	{ "environmentDetail", "0" },
-	{ "groundEffectDensity", "0" },
-	{ "groundEffectDist", "0" },
 	{ "shadowQuality", "0" },
 	{ "particleDensity", "0" },
 	{ "textureResolution", "0" },
 	{ "texRes", "0" },
-	{ "projectedTextures", "0" },
-	{ "waterDetail", "0" },
-	{ "sunshafts", "0" },
-	{ "ssao", "0" },
 	{ "specular", "0" },
 	{ "trilinear", "0" },
 	{ "multisampling", "0" },
@@ -76,6 +158,11 @@ Settings.LOW_GFX_NAMES = LOW_GFX_NAMES
 
 local lowGfxActive = false
 local lowGfxOriginals = nil
+local lowGfxWrites = nil
+local GRAPHICS_PRESET_SET = {}
+for i = 1, #Settings.GRAPHICS_PRESET_CVARS do
+	GRAPHICS_PRESET_SET[Settings.GRAPHICS_PRESET_CVARS[i]] = true
+end
 
 local function validCVarValue(value)
 	if type(value) == "string" then return true end
@@ -294,12 +381,11 @@ end
 
 local function restoreOriginals(originals)
 	if type(originals) ~= "table" then return 0 end
-	local presetName = Settings.GRAPHICS_QUALITY_CVAR
 	local saved = {}
 	local order = {}
 	local seen = {}
 	local function add(name)
-		if seen[name] or name == presetName then return end
+		if seen[name] or GRAPHICS_PRESET_SET[name] then return end
 		seen[name] = true
 		local value = originals[name]
 		if value ~= nil and validCVarValue(value) then
@@ -312,38 +398,49 @@ local function restoreOriginals(originals)
 	end
 	local extras = {}
 	for name in pairs(originals) do
-		if not seen[name] and LOW_GFX_NAMES[name] and name ~= presetName then
+		if not seen[name] and LOW_GFX_NAMES[name] and not GRAPHICS_PRESET_SET[name] then
 			extras[#extras + 1] = name
 		end
 	end
 	table.sort(extras)
 	for i = 1, #extras do add(extras[i]) end
-	local presetValue = originals[presetName]
-	local hasPreset = presetValue ~= nil and validCVarValue(presetValue)
+	local presets = {}
+	for i = 1, #Settings.GRAPHICS_PRESET_CVARS do
+		local name = Settings.GRAPHICS_PRESET_CVARS[i]
+		local value = originals[name]
+		if value ~= nil and validCVarValue(value) then
+			presets[#presets + 1] = { name = name, value = value }
+		end
+	end
 	local count = 0
 	local function write(name, value)
 		if writeCVar(name, value) then count = count + 1 end
 	end
-	-- Restore the individual saved CVars first, then the saved base-quality
-	-- preset (which may cascade and rewrite dependent CVars), and finally
-	-- re-assert every saved original that the preset cascade disturbed so the
-	-- exact preset and all individual originals are present at the end.
-	for i = 1, #order do write(order[i], saved[order[i]]) end
-	if hasPreset then write(presetName, presetValue) end
-	for i = 1, #order do
-		local name = order[i]
-		if not sameCVarValue(readCVar(name), saved[name]) then
-			write(name, saved[name])
-		end
-	end
-	if hasPreset and not sameCVarValue(readCVar(presetName), presetValue) then
-		write(presetName, presetValue)
+	local function reassertIndividuals()
 		for i = 1, #order do
 			local name = order[i]
 			if not sameCVarValue(readCVar(name), saved[name]) then
 				write(name, saved[name])
 			end
 		end
+	end
+	-- Restore the individual saved CVars first, then each saved profile
+	-- preset (which may cascade and rewrite dependent CVars), and finally
+	-- re-assert every saved original that a preset cascade disturbed so the
+	-- exact presets and all individual originals are present at the end.
+	for i = 1, #order do write(order[i], saved[order[i]]) end
+	for i = 1, #presets do write(presets[i].name, presets[i].value) end
+	reassertIndividuals()
+	for pass = 1, 2 do
+		local changed = false
+		for i = 1, #presets do
+			if not sameCVarValue(readCVar(presets[i].name), presets[i].value) then
+				write(presets[i].name, presets[i].value)
+				changed = true
+			end
+		end
+		if not changed then break end
+		reassertIndividuals()
 	end
 	return count
 end
@@ -369,9 +466,12 @@ end
 -- snapshot. Repeated calls while active are no-ops (no per-frame SetCVar).
 function Settings.ApplyLowGraphics()
 	if lowGfxActive then return false end
-	-- Snapshot every original BEFORE changing anything: setting the
-	-- graphicsQuality preset can cascade and rewrite dependent CVars, while
-	-- the explicit individual targets below still lower them as fallback.
+	-- Snapshot every readable original BEFORE changing anything: setting the
+	-- graphicsQuality/raidGraphicsQuality presets can cascade and rewrite
+	-- dependent CVars, while the explicit individual targets below still
+	-- lower them as fallback. Every target is then written even when
+	-- GetCVar returned nil (some prefixed CVars are settable but unreadable
+	-- until after the write); only readable originals can be restored.
 	local originals = {}
 	for i = 1, #Settings.LOW_GFX_TARGETS do
 		local name = Settings.LOW_GFX_TARGETS[i][1]
@@ -380,9 +480,17 @@ function Settings.ApplyLowGraphics()
 	end
 	lowGfxOriginals = originals
 	lowGfxActive = true
+	local writes = {}
+	lowGfxWrites = writes
 	for i = 1, #Settings.LOW_GFX_TARGETS do
 		local name, low = Settings.LOW_GFX_TARGETS[i][1], Settings.LOW_GFX_TARGETS[i][2]
-		if originals[name] ~= nil then writeCVar(name, low) end
+		local ok = writeCVar(name, low)
+		local after = readCVar(name)
+		writes[name] = {
+			existed = originals[name] ~= nil,
+			ok = ok == true,
+			after = (after ~= nil and validCVarValue(after)) and after or nil,
+		}
 	end
 	persistLowGfx(originals)
 	return true
@@ -406,6 +514,7 @@ function Settings.RestoreLowGraphics()
 	end
 	lowGfxActive = false
 	lowGfxOriginals = nil
+	lowGfxWrites = nil
 	if play and play.lowGfx ~= nil then play.lowGfx = nil end
 	return restored
 end
@@ -426,6 +535,7 @@ function Settings.RestorePendingLowGraphics()
 	play.lowGfx = nil
 	lowGfxActive = false
 	lowGfxOriginals = nil
+	lowGfxWrites = nil
 	return true
 end
 
@@ -437,6 +547,74 @@ function Settings.SyncLowGraphics(visible)
 	else
 		Settings.RestoreLowGraphics()
 	end
+end
+
+local function fmtProbeValue(value)
+	if value == nil then return "nil" end
+	return tostring(value)
+end
+
+-- Diagnostics for the real client: list every candidate target with whether
+-- GetCVar currently returns it, its current value, the desired low value, the
+-- saved original, the last apply write result, and whether the current value
+-- matches the desired low value.
+function Settings.ProbeLowGraphics()
+	local state = Settings.GetLowGraphicsState()
+	local rows = {}
+	for i = 1, #Settings.LOW_GFX_TARGETS do
+		local name, target = Settings.LOW_GFX_TARGETS[i][1], Settings.LOW_GFX_TARGETS[i][2]
+		local current = readCVar(name)
+		local original = state.originals[name]
+		local write = lowGfxWrites and lowGfxWrites[name] or nil
+		local lowered = nil
+		if current ~= nil and validCVarValue(current) then
+			lowered = tostring(current) == tostring(target)
+		end
+		rows[#rows + 1] = {
+			name = name,
+			target = target,
+			exists = current ~= nil,
+			value = (current ~= nil and validCVarValue(current)) and current or nil,
+			original = original,
+			writeOk = write and write.ok or nil,
+			writeTried = write ~= nil,
+			lowered = lowered,
+			active = state.active,
+		}
+	end
+	return {
+		active = state.active,
+		autoLowGfx = Settings.GetAutoLowGfx(),
+		originalCount = state.count,
+		targetCount = #Settings.LOW_GFX_TARGETS,
+		rows = rows,
+	}
+end
+
+function Settings.FormatLowGraphicsProbe()
+	local probe = Settings.ProbeLowGraphics()
+	local lines = {}
+	lines[#lines + 1] = string.format(
+		"lowgfx probe: autoLowGfx=%s active=%s targets=%d originals=%d",
+		probe.autoLowGfx and "on" or "off",
+		probe.active and "on" or "off",
+		probe.targetCount, probe.originalCount)
+	for i = 1, #probe.rows do
+		local row = probe.rows[i]
+		local writeText = "untried"
+		if row.writeTried then writeText = row.writeOk and "ok" or "fail" end
+		local loweredText = "nil"
+		if row.lowered == true then loweredText = "yes"
+		elseif row.lowered == false then loweredText = "no" end
+		lines[#lines + 1] = "lowgfx probe " .. row.name
+			.. ": exists=" .. (row.exists and "yes" or "no")
+			.. " value=" .. fmtProbeValue(row.value)
+			.. " target=" .. tostring(row.target)
+			.. " original=" .. fmtProbeValue(row.original)
+			.. " write=" .. writeText
+			.. " lowered=" .. loweredText
+	end
+	return lines
 end
 
 function Settings.GetGCDelay()
