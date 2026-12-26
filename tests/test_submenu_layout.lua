@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play = env.T, env.T.Play
-H.eq(T.VERSION, "0.73.0", "addon version")
+H.eq(T.VERSION, "0.74.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local MAIN_KEYS = {
@@ -192,7 +192,7 @@ assertMainHidden("board")
 local boardWidgets = {
 	bb.tabGuild, bb.tabServer, bb.stagePrev, bb.stageNext, bb.stageLabel,
 	bb.diffPrev, bb.diffNext, bb.diffLabel, bb.pagePrev, bb.pageNext,
-	bb.pageLabel, bb.refresh, bb.share, bb.back, bb.status, bb.note,
+	bb.pageLabel, bb.watch, bb.refresh, bb.share, bb.back, bb.status, bb.note,
 }
 for i = 1, #bb.rows do boardWidgets[#boardWidgets + 1] = bb.rows[i] end
 checkPanel("board", panels.board, boardWidgets, {

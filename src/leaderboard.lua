@@ -34,6 +34,18 @@ LB.MAX_STAGE = 7
 LB.MAX_DIFF = 4
 LB.BOARDS = { "guild", "server" }
 LB.SHOT_NAMES = { "ReimuA", "ReimuB", "MarisaA", "MarisaB" }
+-- Replay verification transport/storage caps (0.74.0): compact base64url
+-- replay payloads <= 12 KB encoded, 190 payload chars per <250-byte RPL chunk,
+-- bounded reassembly and a capped peer replay cache (pruned with records).
+LB.REPLAY_MAX_BYTES = 12288
+LB.REPLAY_CHUNK_PAYLOAD = 190
+LB.REPLAY_MAX_CHUNKS = math.ceil(LB.REPLAY_MAX_BYTES / LB.REPLAY_CHUNK_PAYLOAD)
+LB.REPLAY_REQUEST_TIMEOUT = 30
+LB.REPLAY_COOLDOWN = 3
+LB.MAX_REPLAY_PENDING = 4
+LB.MAX_CACHED_REPLAYS = 16
+LB.MAX_REPLAY_CACHE_BYTES = 65536
+LB.MAX_OWN_REPLAYS = 32
 
 local function isFinite(v)
 	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -41,6 +53,50 @@ end
 
 local function isInt(v)
 	return isFinite(v) and v == math.floor(v)
+end
+
+-- 32-bit FNV-1a hex checksum implemented with exact Lua 5.1 arithmetic (no
+-- bit library dependency): XOR the low byte, then multiply by 16777619 mod
+-- 2^32 by splitting into 16-bit halves so products stay below 2^53.
+local function bxor8(a, b)
+	local r, bit = 0, 1
+	for _ = 1, 8 do
+		local aa, bb = a % 2, b % 2
+		if aa ~= bb then r = r + bit end
+		a = (a - aa) / 2
+		b = (b - bb) / 2
+		bit = bit * 2
+	end
+	return r
+end
+
+function LB.ChecksumHex(text)
+	if type(text) ~= "string" then return nil end
+	local h = 2166136261
+	for i = 1, #text do
+		local byte = string.byte(text, i)
+		local lo8 = h % 256
+		h = h - lo8 + bxor8(lo8, byte)
+		local lo = h % 65536
+		local hi = math.floor(h / 65536)
+		local p = lo * 16777619
+		local q = hi * 16777619 + math.floor(p / 65536)
+		h = (q % 65536) * 65536 + (p % 65536)
+	end
+	return string.format("%08x", h)
+end
+
+local function validChecksum(text)
+	return type(text) == "string" and #text == 8 and text:match("^[0-9a-f]+$") ~= nil
+end
+LB.ValidChecksum = validChecksum
+
+local function validReplayChars(text)
+	return type(text) == "string" and #text > 0 and text:match("^[A-Za-z0-9_-]+$") ~= nil
+end
+
+local function remoteStageExists(stage)
+	return isInt(stage) and stage >= 1 and stage <= LB.MAX_STAGE
 end
 
 local function nowTime()
@@ -161,6 +217,189 @@ function LB.OwnBestForStageDiff(stage, diff)
 	return best, bestShot
 end
 
+-- Validate a cached peer/own replay envelope { checksum, enc, at }. Encoded
+-- text must match its checksum, decode strictly, and describe the same
+-- stage/diff as the record (score may differ: that is shown as a mismatch).
+local function sanitizeReplayEnvelope(raw, stage, diff)
+	if type(raw) ~= "table" then return nil, "replay invalid" end
+	local checksum = raw.checksum
+	local enc = raw.enc
+	if not validChecksum(checksum) or type(enc) ~= "string" then return nil, "replay invalid" end
+	if #enc < 1 or #enc > LB.REPLAY_MAX_BYTES or not validReplayChars(enc) then
+		return nil, "replay invalid"
+	end
+	if LB.ChecksumHex(enc) ~= checksum then return nil, "checksum failed" end
+	if not (T.Replay and T.Replay.DecodeCompact) then return nil, "replay invalid" end
+	local rec = T.Replay.DecodeCompact(enc, remoteStageExists)
+	if not rec then return nil, "replay invalid" end
+	if rec.stage ~= stage or rec.difficulty ~= diff then return nil, "replay invalid" end
+	local at = raw.at
+	if not isFinite(at) or at < 0 then at = 0 end
+	return { checksum = checksum, enc = enc, at = math.floor(at) }, nil
+end
+LB.SanitizeReplayEnvelope = sanitizeReplayEnvelope
+
+function LB.EnforceReplayLimits(state, now)
+	now = now or nowTime()
+	local list = {}
+	local totalBytes = 0
+	for key, entry in pairs(state.entries or {}) do
+		for _, src in ipairs(LB.BOARDS) do
+			local recs = entry[src]
+			if type(recs) == "table" then
+				for rk, rec in pairs(recs) do
+					if type(rec) == "table" and type(rec.replay) == "table" then
+						local size = type(rec.replay.enc) == "string" and #rec.replay.enc or 0
+						totalBytes = totalBytes + size
+						list[#list + 1] = {
+							rec = rec, at = (rec.replay.at or 0), size = size,
+							key = key, src = src, rk = rk,
+						}
+					end
+				end
+			end
+		end
+	end
+	if #list <= LB.MAX_CACHED_REPLAYS and totalBytes <= LB.MAX_REPLAY_CACHE_BYTES then return state end
+	table.sort(list, function(a, b)
+		if a.at ~= b.at then return a.at < b.at end
+		if a.size ~= b.size then return a.size < b.size end
+		if a.key ~= b.key then return tostring(a.key) < tostring(b.key) end
+		if a.src ~= b.src then return a.src < b.src end
+		return tostring(a.rk) < tostring(b.rk)
+	end)
+	local count = #list
+	local idx = 1
+	while (count > LB.MAX_CACHED_REPLAYS or totalBytes > LB.MAX_REPLAY_CACHE_BYTES) and idx <= #list do
+		local item = list[idx]
+		idx = idx + 1
+		if item.rec.replay then
+			item.rec.replay = nil
+			count = count - 1
+			totalBytes = totalBytes - item.size
+		end
+	end
+	return state
+end
+
+function LB.SyncOwnReplay(stage, diff)
+	stage = tonumber(stage)
+	diff = LB.DifficultyIndex(diff)
+	if not stage or not diff or not isInt(stage) or not validStageDiff(stage, diff) then return nil end
+	local state = LB.GetState()
+	if type(state.ownReplays) ~= "table" then state.ownReplays = {} end
+	local key = tostring(stage) .. ":" .. tostring(diff)
+	local score, shot = LB.OwnBestForStageDiff(stage, diff)
+	if score <= 0 or shot == nil then
+		state.ownReplays[key] = nil
+		return nil
+	end
+	local ex = state.ownReplays[key]
+	if ex and ex.score == score and ex.shot == shot then
+		if (type(ex.enc) == "string" and validChecksum(ex.checksum)) or ex.unavailable == true then
+			return ex
+		end
+	end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local list = (T.Replay and T.Replay.List and T.Replay.List(db)) or {}
+	local anyMatch, unavailable = false, false
+	local foundEnc, foundChecksum = nil, nil
+	for i = #list, 1, -1 do
+		local r = list[i]
+		if type(r) == "table" and r.stage == stage and r.difficulty == diff
+			and ((r.character or 0) * 2 + (r.shot or 0)) == shot
+			and r.score == score then
+			anyMatch = true
+			if r.restore ~= nil then
+				unavailable = true
+			else
+				local enc = T.Replay.EncodeCompact and T.Replay.EncodeCompact(r, remoteStageExists) or nil
+				if enc and #enc >= 1 and #enc <= LB.REPLAY_MAX_BYTES then
+					foundEnc = enc
+					foundChecksum = LB.ChecksumHex(enc)
+					break
+				else
+					unavailable = true
+				end
+			end
+		end
+	end
+	local now = nowTime()
+	if foundEnc then
+		state.ownReplays[key] = {
+			score = score, shot = shot, checksum = foundChecksum,
+			enc = foundEnc, updated = now,
+		}
+		return state.ownReplays[key]
+	elseif anyMatch or unavailable then
+		state.ownReplays[key] = {
+			score = score, shot = shot, unavailable = true, updated = now,
+		}
+		return state.ownReplays[key]
+	end
+	state.ownReplays[key] = nil
+	return nil
+end
+
+local function ownReplayFor(stage, diff)
+	local score, shot = LB.OwnBestForStageDiff(stage, diff)
+	if score <= 0 or shot == nil then return nil, "none" end
+	local state = LB.GetState()
+	local ex = type(state.ownReplays) == "table" and state.ownReplays[tostring(stage) .. ":" .. tostring(diff)] or nil
+	if type(ex) ~= "table" or ex.score ~= score or ex.shot ~= shot then return nil, "none" end
+	if ex.unavailable then return nil, "unavailable" end
+	if type(ex.enc) ~= "string" or #ex.enc < 1 or #ex.enc > LB.REPLAY_MAX_BYTES
+		or not validChecksum(ex.checksum) then
+		return nil, "replay invalid"
+	end
+	if LB.ChecksumHex(ex.enc) ~= ex.checksum then return nil, "checksum failed" end
+	if not (T.Replay and T.Replay.DecodeCompact) then return nil, "replay invalid" end
+	local rec = T.Replay.DecodeCompact(ex.enc, remoteStageExists)
+	if not rec or rec.stage ~= stage or rec.difficulty ~= diff
+		or rec.score ~= score or ((rec.character or 0) * 2 + (rec.shot or 0)) ~= shot then
+		return nil, "replay invalid"
+	end
+	return rec, "available", ex.checksum
+end
+
+function LB.GetOwnReplayFor(stage, diff)
+	stage = tonumber(stage)
+	diff = LB.DifficultyIndex(diff)
+	if not stage or not diff or not isInt(stage) or not validStageDiff(stage, diff) then
+		return nil, "none"
+	end
+	LB.SyncOwnReplay(stage, diff)
+	return ownReplayFor(stage, diff)
+end
+
+function LB.GetPeerReplayFor(board, key, stage, diff)
+	if not validBoard(board) or type(key) ~= "string" then return nil, "none" end
+	if not isInt(stage) or not isInt(diff) or not validStageDiff(stage, diff) then return nil, "none" end
+	local state = LB.GetState()
+	local entry = state.entries[key]
+	local recs = type(entry) == "table" and entry[board] or nil
+	local rec = type(recs) == "table" and recs[tostring(stage) .. ":" .. tostring(diff)] or nil
+	if type(rec) ~= "table" then return nil, "none" end
+	if rec.replayError and not rec.replay then return nil, rec.replayError end
+	if type(rec.replay) == "table" then
+		local checksum = rec.replay.checksum
+		local enc = rec.replay.enc
+		if not validChecksum(checksum) or type(enc) ~= "string" or #enc < 1
+			or #enc > LB.REPLAY_MAX_BYTES or not validReplayChars(enc) then
+			return nil, "replay invalid"
+		end
+		if LB.ChecksumHex(enc) ~= checksum then return nil, "checksum failed" end
+		if not (T.Replay and T.Replay.DecodeCompact) then return nil, "replay invalid" end
+		local decoded = T.Replay.DecodeCompact(enc, remoteStageExists)
+		if not decoded or decoded.stage ~= stage or decoded.difficulty ~= diff then
+			return nil, "replay invalid"
+		end
+		return decoded, "available", checksum
+	end
+	if validChecksum(rec.replayChecksum) then return nil, "remote", rec.replayChecksum end
+	return nil, "none"
+end
+
 function LB.BuildOwnRecords()
 	local out = {}
 	for stage = 1, LB.MAX_STAGE do
@@ -169,14 +408,28 @@ function LB.BuildOwnRecords()
 		for diff = firstDiff, lastDiff do
 			local score, shot = LB.OwnBestForStageDiff(stage, diff)
 			if score > 0 and shot ~= nil then
-				out[#out + 1] = { shot = shot, stage = stage, diff = diff, score = score }
+				local ex = LB.SyncOwnReplay(stage, diff)
+				local rec = { shot = shot, stage = stage, diff = diff, score = score }
+				if ex and ex.score == score and ex.shot == shot and type(ex.enc) == "string"
+					and validChecksum(ex.checksum) then
+					rec.replayChecksum = ex.checksum
+				end
+				out[#out + 1] = rec
 			end
 		end
 	end
 	return out
 end
 
-local function sanitizeRecord(raw)
+function LB.OnReplayAdded(record)
+	if type(record) ~= "table" then return nil end
+	local stage = tonumber(record.stage)
+	local diff = LB.DifficultyIndex(record.difficulty)
+	if not stage or not diff or not validStageDiff(stage, diff) then return nil end
+	return LB.SyncOwnReplay(stage, diff)
+end
+
+local function sanitizeRecord(raw, stage, diff)
 	if type(raw) ~= "table" then return nil end
 	local score = raw.score
 	if not isInt(score) or score <= 0 or score > LB.MAX_SCORE then return nil end
@@ -184,7 +437,16 @@ local function sanitizeRecord(raw)
 	if not isInt(shot) or shot < 0 or shot > 3 then shot = 0 end
 	local updated = raw.updated
 	if not isFinite(updated) or updated < 0 then updated = 0 end
-	return { score = score, shot = math.floor(shot), updated = math.floor(updated) }
+	local out = { score = score, shot = math.floor(shot), updated = math.floor(updated) }
+	if validChecksum(raw.replayChecksum) then out.replayChecksum = raw.replayChecksum end
+	if raw.replay ~= nil then
+		local envelope, err = sanitizeReplayEnvelope(raw.replay, stage, diff)
+		if envelope then out.replay = envelope
+		else out.replayError = err or "replay invalid" end
+	elseif raw.replayError == "checksum failed" or raw.replayError == "replay invalid" then
+		out.replayError = raw.replayError
+	end
+	return out
 end
 
 local function sanitizeBoardRecords(raw, now)
@@ -196,7 +458,7 @@ local function sanitizeBoardRecords(raw, now)
 			local s, d = key:match("^(%d+):(%d+)$")
 			local stage, diff = tonumber(s), tonumber(d)
 			if stage and diff and validStageDiff(stage, diff) then
-				local r = sanitizeRecord(rec)
+				local r = sanitizeRecord(rec, stage, diff)
 				if r and (not cutoff or r.updated >= cutoff) then
 					r.stage = stage
 					r.diff = diff
@@ -291,6 +553,7 @@ function LB.Ensure(db)
 		version = LB.VERSION,
 		entries = {},
 		lastSync = { guild = 0, server = 0 },
+		ownReplays = {},
 	}
 	local raw = db.play.leaderboard
 	if type(raw) == "table" and raw.version == LB.VERSION then
@@ -326,10 +589,16 @@ function LB.Ensure(db)
 							for rk, r in pairs(recs) do
 								local ex = target[src][rk]
 								if not ex or r.score > ex.score or (r.score == ex.score and r.updated > ex.updated) then
-									target[src][rk] = {
-										score = r.score, shot = r.shot, stage = r.stage,
-										diff = r.diff, updated = r.updated,
-									}
+									local kept = { score = r.score, shot = r.shot, stage = r.stage, diff = r.diff, updated = r.updated }
+									if r.replayChecksum then kept.replayChecksum = r.replayChecksum end
+									if r.replay then kept.replay = r.replay end
+									if r.replayError then kept.replayError = r.replayError end
+									if ex and ex.replay and r.score == ex.score
+										and (not kept.replay) and ex.replay.checksum == kept.replayChecksum then
+										kept.replay = ex.replay
+										kept.replayError = nil
+									end
+									target[src][rk] = kept
 								end
 								if r.updated > target.updated then target.updated = r.updated end
 							end
@@ -338,8 +607,46 @@ function LB.Ensure(db)
 				end
 			end
 		end
+		local rawOwn = type(raw.ownReplays) == "table" and raw.ownReplays or nil
+		if rawOwn then
+			local count = 0
+			for key, entry in pairs(rawOwn) do
+				count = count + 1
+				if count > LB.MAX_OWN_REPLAYS * 4 then break end
+				if type(key) == "string" and type(entry) == "table" then
+					local s, d = key:match("^(%d+):(%d+)$")
+					local stage, diff = tonumber(s), tonumber(d)
+					if stage and diff and validStageDiff(stage, diff)
+						and isInt(entry.score) and entry.score > 0 and entry.score <= LB.MAX_SCORE
+						and isInt(entry.shot) and entry.shot >= 0 and entry.shot <= 3 then
+						local clean = { score = entry.score, shot = entry.shot }
+						if isFinite(entry.updated) and entry.updated >= 0 then clean.updated = math.floor(entry.updated) else clean.updated = 0 end
+						if entry.unavailable == true then
+							clean.unavailable = true
+							state.ownReplays[key] = clean
+						else
+							local envelope = sanitizeReplayEnvelope({
+								checksum = entry.checksum, enc = entry.enc, at = entry.updated,
+							}, stage, diff)
+							if envelope then
+								local rec = T.Replay and T.Replay.DecodeCompact and
+									T.Replay.DecodeCompact(envelope.enc, remoteStageExists)
+								if rec and rec.score == clean.score and rec.stage == stage
+									and rec.difficulty == diff
+									and ((rec.character or 0) * 2 + (rec.shot or 0)) == clean.shot then
+									clean.checksum = envelope.checksum
+									clean.enc = envelope.enc
+									state.ownReplays[key] = clean
+								end
+							end
+						end
+					end
+				end
+			end
+		end
 	end
 	LB.EnforceLimits(state, now)
+	LB.EnforceReplayLimits(state, now)
 	db.play.leaderboard = state
 	return state
 end
@@ -375,26 +682,43 @@ function LB.MergeRecords(state, name, realm, class, board, records, now)
 			and validStageDiff(r.stage, r.diff) and isInt(r.shot) and r.shot >= 0 and r.shot <= 3 then
 			local rk = tostring(r.stage) .. ":" .. tostring(r.diff)
 			local ex = recs[rk]
+			local rc = validChecksum(r.replayChecksum) and r.replayChecksum or nil
 			if ex then
 				if r.score > ex.score then
 					ex.score = math.floor(r.score)
 					ex.shot = math.floor(r.shot)
+					ex.replay = nil
+					ex.replayError = nil
+					ex.replayChecksum = rc
 					ex.updated = now
 					merged = merged + 1
+				elseif r.score == ex.score then
+					if rc and ex.replayChecksum ~= rc then
+						ex.replayChecksum = rc
+						if not (ex.replay and ex.replay.checksum == rc) then
+							ex.replay = nil
+							ex.replayError = nil
+						end
+					elseif rc and not ex.replayChecksum then
+						ex.replayChecksum = rc
+					end
 				end
 				ex.updated = now
 				if ex.updated < now then ex.updated = now end
 			else
-				recs[rk] = {
+				local entry = {
 					score = math.floor(r.score), shot = math.floor(r.shot),
 					stage = math.floor(r.stage), diff = math.floor(r.diff), updated = now,
 				}
+				if rc then entry.replayChecksum = rc end
+				recs[rk] = entry
 				merged = merged + 1
 			end
 		end
 	end
 	state.lastSync[board] = now
 	LB.EnforceLimits(state, now)
+	LB.EnforceReplayLimits(state, now)
 	return merged
 end
 
@@ -422,6 +746,17 @@ function LB.Query(opts)
 		local recs = entry[board]
 		local rec = type(recs) == "table" and recs[rk] or nil
 		if rec and rec.score and rec.score > 0 then
+			local replayState, replayChecksum = "none", nil
+			if type(rec.replay) == "table" and type(rec.replay.enc) == "string" then
+				replayState = "available"
+				replayChecksum = rec.replay.checksum
+			elseif rec.replayError then
+				replayState = rec.replayError
+				replayChecksum = rec.replayChecksum
+			elseif validChecksum(rec.replayChecksum) then
+				replayState = "remote"
+				replayChecksum = rec.replayChecksum
+			end
 			rows[#rows + 1] = {
 				key = key,
 				name = entry.name,
@@ -433,14 +768,27 @@ function LB.Query(opts)
 				score = rec.score,
 				updated = math.max(entry.updated or 0, rec.updated or 0),
 				isOwn = false,
+				replayState = replayState,
+				replayChecksum = replayChecksum,
 			}
 		end
 	end
 	local ownName, ownRealm, ownClass = ownIdentity()
 	local ownScore, ownShot = LB.OwnBestForStageDiff(stage, diff)
 	if ownScore > 0 and ownShot ~= nil then
+		local ownKey = playerKey(ownName, ownRealm) or (ownName:lower() .. "|" .. ownRealm:lower())
+		local replayState, replayChecksum = "none", nil
+		local ownRep = type(state.ownReplays) == "table" and state.ownReplays[rk] or nil
+		if type(ownRep) == "table" and ownRep.score == ownScore and ownRep.shot == ownShot then
+			if type(ownRep.enc) == "string" and validChecksum(ownRep.checksum) then
+				replayState = "available"
+				replayChecksum = ownRep.checksum
+			elseif ownRep.unavailable == true then
+				replayState = "unavailable"
+			end
+		end
 		rows[#rows + 1] = {
-			key = playerKey(ownName, ownRealm) or (ownName:lower() .. "|" .. ownRealm:lower()),
+			key = ownKey,
 			name = ownName,
 			realm = ownRealm,
 			displayName = ownRealm ~= "" and (ownName .. "-" .. ownRealm) or ownName,
@@ -450,6 +798,8 @@ function LB.Query(opts)
 			score = ownScore,
 			updated = now,
 			isOwn = true,
+			replayState = replayState,
+			replayChecksum = replayChecksum,
 		}
 	end
 	table.sort(rows, function(a, b)
@@ -546,15 +896,20 @@ local function parseRecords(payload)
 	for i = 1, #tokens do
 		local token = tokens[i]
 		if token == "" then return nil end
-		local a, b, c, d = token:match("^(%d+),(%d+),(%d+),(%d+)$")
-		if not a then return nil end
-		local shot = parseUInt(a, 3)
-		local stage = parseUInt(b, LB.MAX_STAGE)
-		local diff = parseUInt(c, LB.MAX_DIFF)
-		local score = parseUInt(d, LB.MAX_SCORE)
+		local parts = splitSep(token, ",", 5)
+		if not parts or (#parts ~= 4 and #parts ~= 5) then return nil end
+		local shot = parseUInt(parts[1], 3)
+		local stage = parseUInt(parts[2], LB.MAX_STAGE)
+		local diff = parseUInt(parts[3], LB.MAX_DIFF)
+		local score = parseUInt(parts[4], LB.MAX_SCORE)
 		if not shot or not stage or not diff or not score or score <= 0 then return nil end
 		if not validStageDiff(stage, diff) then return nil end
-		records[#records + 1] = { shot = shot, stage = stage, diff = diff, score = score }
+		local rec = { shot = shot, stage = stage, diff = diff, score = score }
+		if #parts == 5 then
+			if not validChecksum(parts[5]) then return nil end
+			rec.replayChecksum = parts[5]
+		end
+		records[#records + 1] = rec
 	end
 	if #records == 0 then return nil end
 	return records
@@ -571,7 +926,9 @@ function LB.EncodeRecords(records, xferId, class)
 		local r = records[i]
 		if type(r) == "table" and isInt(r.shot) and r.shot >= 0 and r.shot <= 3
 			and validStageDiff(r.stage, r.diff) and isInt(r.score) and r.score > 0 and r.score <= LB.MAX_SCORE then
-			current[#current + 1] = string.format("%d,%d,%d,%d", r.shot, r.stage, r.diff, r.score)
+			local token = string.format("%d,%d,%d,%d", r.shot, r.stage, r.diff, r.score)
+			if validChecksum(r.replayChecksum) then token = token .. "," .. r.replayChecksum end
+			current[#current + 1] = token
 			count = count + 1
 			if count >= LB.MAX_RECORDS_PER_MSG then
 				chunks[#chunks + 1] = table.concat(current, ";")
@@ -605,8 +962,15 @@ local rt = {
 	sendTimer = 0,
 	pending = {},
 	pendingCount = 0,
+	replayPending = {},
+	replayPendingCount = 0,
+	replayWaiting = {},
+	replayCooldown = {},
+	replayReqCooldown = {},
+	replayOut = {},
 	xferSeq = 0,
 	reqSeq = 0,
+	replayReqSeq = 0,
 	respCooldown = {},
 	lastRequest = {},
 	loginDelay = nil,
@@ -616,6 +980,9 @@ local rt = {
 	stats = {
 		sent = 0, recv = 0, dropped = 0, requests = 0,
 		responses = 0, merged = 0, lastBoard = nil,
+		replayRequests = 0, replaysSent = 0, replaysRecv = 0,
+		replaysStored = 0, replayChunksSent = 0, replayDropped = 0,
+		replayTimeouts = 0, replayAbandoned = 0, replayChecksumFail = 0,
 	},
 }
 
@@ -677,7 +1044,8 @@ end
 
 local function updateTicker()
 	if not rt.frame then return end
-	if queueCount() > 0 or rt.pendingCount > 0 or rt.loginDelay ~= nil then
+	if queueCount() > 0 or rt.pendingCount > 0 or rt.replayPendingCount > 0
+		or rt.loginDelay ~= nil or next(rt.replayWaiting) ~= nil then
 		if not rt.frame:IsShown() then rt.frame:Show() end
 	else
 		if rt.frame:IsShown() then rt.frame:Hide() end
@@ -721,6 +1089,39 @@ local function nextXferId()
 	return "x" .. tostring(rt.xferSeq)
 end
 
+local function nextReplayReqId()
+	rt.replayReqSeq = rt.replayReqSeq + 1
+	if rt.replayReqSeq > 999999999 then rt.replayReqSeq = 1 end
+	return "r" .. tostring(rt.replayReqSeq)
+end
+
+local function queueSpace()
+	return LB.MAX_QUEUE - queueCount()
+end
+
+-- Split a compact ASCII replay payload into bounded RPL addon messages:
+-- FPTT|1|RPL|<xferId>|<seq>|<count>|<fnv8>|<payload>
+function LB.EncodeReplayChunks(encoded, checksum, xferId)
+	if type(encoded) ~= "string" or #encoded < 1 or #encoded > LB.REPLAY_MAX_BYTES then
+		return nil, "replay too large or empty"
+	end
+	if not validReplayChars(encoded) then return nil, "invalid replay payload" end
+	if not validChecksum(checksum) then return nil, "invalid checksum" end
+	if type(xferId) ~= "string" or not parseId(xferId) then return nil, "invalid xfer id" end
+	local count = math.ceil(#encoded / LB.REPLAY_CHUNK_PAYLOAD)
+	if count < 1 or count > LB.REPLAY_MAX_CHUNKS then return nil, "too many chunks" end
+	local messages = {}
+	for seq = 1, count do
+		local first = (seq - 1) * LB.REPLAY_CHUNK_PAYLOAD + 1
+		local last = math.min(#encoded, first + LB.REPLAY_CHUNK_PAYLOAD - 1)
+		local msg = string.format("%s|%d|RPL|%s|%d|%d|%s|%s",
+			LB.PREFIX, LB.PROTOCOL, xferId, seq, count, checksum, encoded:sub(first, last))
+		if #msg > LB.MAX_MESSAGE then return nil, "chunk too large" end
+		messages[seq] = msg
+	end
+	return messages
+end
+
 function LB.JoinServerChannel()
 	if not LB.ShareEnabled() then return false end
 	local id = getChannelId(LB.CHANNEL_NAME)
@@ -762,6 +1163,12 @@ local function clearOutgoing()
 	rt.sendTimer = 0
 	rt.pending = {}
 	rt.pendingCount = 0
+	rt.replayPending = {}
+	rt.replayPendingCount = 0
+	rt.replayWaiting = {}
+	rt.replayCooldown = {}
+	rt.replayReqCooldown = {}
+	rt.replayOut = {}
 	rt.loginDelay = nil
 end
 
@@ -855,7 +1262,13 @@ function LB.BroadcastBest(stage, diff)
 	if not stage or not diff or not validStageDiff(stage, diff) then return false end
 	local score, shot = LB.OwnBestForStageDiff(stage, diff)
 	if score <= 0 or shot == nil then return false end
-	local records = { { shot = shot, stage = stage, diff = diff, score = score } }
+	local own = LB.SyncOwnReplay(stage, diff)
+	local rec = { shot = shot, stage = stage, diff = diff, score = score }
+	if own and own.score == score and own.shot == shot and type(own.enc) == "string"
+		and validChecksum(own.checksum) then
+		rec.replayChecksum = own.checksum
+	end
+	local records = { rec }
 	local a = LB.SendRecords("guild", records)
 	local b = LB.SendRecords("server", records)
 	return a or b
@@ -868,7 +1281,146 @@ function LB.OnScoreRecorded(result)
 	if not stage or stage < 1 or stage > LB.MAX_STAGE then return false end
 	local diff = LB.DifficultyIndex(result.difficulty)
 	if not diff or not validStageDiff(stage, diff) then return false end
+	LB.SyncOwnReplay(stage, diff)
 	return LB.BroadcastBest(stage, diff)
+end
+
+-- Ask a peer (by name/realm) for the compact replay attached to their
+-- stage/difficulty best. Requests are throttled, queued through the normal
+-- outgoing ticker, and only accepted back while the request is live.
+function LB.RequestReplay(board, name, realm, stage, diff)
+	if not LB.ShareEnabled() then return false, "sharing off" end
+	if not validBoard(board) then return false, "bad board" end
+	local targetName = cleanText(name, LB.MAX_NAME, nil)
+	if not targetName then return false, "bad target" end
+	local targetRealm = cleanText(realm, LB.MAX_REALM, "") or ""
+	stage = tonumber(stage)
+	diff = LB.DifficultyIndex(diff)
+	if not stage or not diff or not isInt(stage) or not validStageDiff(stage, diff) then
+		return false, "bad stage"
+	end
+	local now = nowTime()
+	local targetKey = targetName:lower() .. "|" .. targetRealm:lower()
+	local waiting = rt.replayWaiting[targetKey]
+	if waiting and (now - (waiting.at or now)) <= LB.REPLAY_REQUEST_TIMEOUT then
+		return false, "already pending"
+	end
+	local last = rt.replayReqCooldown[targetKey]
+	if last and (now - last) < 1 then return false, "throttled" end
+	if board == "server" then LB.JoinServerChannel() end
+	local reqId = nextReplayReqId()
+	local msg = string.format("%s|%d|RREQ|%s|%s|%s|%d|%d",
+		LB.PREFIX, LB.PROTOCOL, reqId, targetName, targetRealm, stage, diff)
+	if not enqueue(board, msg) then return false, "queue full" end
+	rt.replayReqCooldown[targetKey] = now
+	rt.replayWaiting[targetKey] = {
+		name = targetName, realm = targetRealm, stage = stage, diff = diff,
+		board = board, at = now, reqId = reqId,
+	}
+	rt.stats.replayRequests = rt.stats.replayRequests + 1
+	return true, nil, reqId
+end
+
+-- Queue an owner's replay response for one RREQ. All chunks are queued in
+-- one go only when the bounded outgoing queue has room; otherwise the
+-- transfer is abandoned (never partially queued).
+local function serveOwnReplay(board, senderKey, stage, diff)
+	local enc
+	local rec, state = LB.GetOwnReplayFor(stage, diff)
+	if rec then
+		local st = LB.GetState()
+		local ex = type(st.ownReplays) == "table" and st.ownReplays[tostring(stage) .. ":" .. tostring(diff)] or nil
+		if ex and ex.score == rec.score and ex.shot ~= nil and type(ex.enc) == "string" then
+			enc = ex.enc
+			local checksum = ex.checksum
+			local xferId = nextXferId()
+			local msgs = LB.EncodeReplayChunks(enc, checksum, xferId)
+			if msgs then
+				if queueSpace() < #msgs then
+					rt.stats.replayAbandoned = rt.stats.replayAbandoned + 1
+					return false, "queue full"
+				end
+				for i = 1, #msgs do
+					if not enqueue(board, msgs[i]) then
+						rt.stats.replayAbandoned = rt.stats.replayAbandoned + 1
+						return false, "enqueue failed"
+					end
+				end
+				rt.replayOut[senderKey] = {
+					xferId = xferId, chunks = #msgs,
+					untilAt = nowTime() + #msgs * LB.SEND_INTERVAL,
+				}
+				rt.stats.replaysSent = rt.stats.replaysSent + 1
+				rt.stats.replayChunksSent = rt.stats.replayChunksSent + #msgs
+				return true
+			end
+		end
+	end
+	return false, state or "unavailable"
+end
+
+local function dropReplayPending(key, reason)
+	local pg = rt.replayPending[key]
+	if not pg then return false end
+	rt.replayPending[key] = nil
+	rt.replayPendingCount = rt.replayPendingCount - 1
+	if pg.senderKey then rt.replayWaiting[pg.senderKey] = nil end
+	rt.stats.replayDropped = rt.stats.replayDropped + 1
+	if reason == "checksum" then rt.stats.replayChecksumFail = rt.stats.replayChecksumFail + 1 end
+	rt.stats.dropped = rt.stats.dropped + 1
+	return true
+end
+
+local function finishReplayPending(key, now)
+	local pg = rt.replayPending[key]
+	if not pg then return false end
+	if pg.got ~= pg.count then return false end
+	local parts = {}
+	local total = 0
+	for i = 1, pg.count do
+		local chunk = pg.chunks[i]
+		if type(chunk) ~= "string" then
+			dropReplayPending(key, "incomplete")
+			return false
+		end
+		parts[i] = chunk
+		total = total + #chunk
+		if total > LB.REPLAY_MAX_BYTES then
+			dropReplayPending(key, "oversize")
+			return false
+		end
+	end
+	local enc = table.concat(parts)
+	if #enc < 1 or #enc > LB.REPLAY_MAX_BYTES or LB.ChecksumHex(enc) ~= pg.checksum then
+		dropReplayPending(key, "checksum")
+		return false
+	end
+	local rec = T.Replay and T.Replay.DecodeCompact and T.Replay.DecodeCompact(enc, remoteStageExists) or nil
+	if not rec or rec.stage ~= pg.stage or rec.difficulty ~= pg.diff then
+		dropReplayPending(key, "invalid")
+		return false
+	end
+	rt.replayPending[key] = nil
+	rt.replayPendingCount = rt.replayPendingCount - 1
+	rt.replayWaiting[pg.senderKey] = nil
+	local state = LB.GetState()
+	local entry = state.entries[pg.senderKey]
+	local recs = type(entry) == "table" and entry[pg.board] or nil
+	local rk = tostring(pg.stage) .. ":" .. tostring(pg.diff)
+	local target = type(recs) == "table" and recs[rk] or nil
+	if type(target) ~= "table" then
+		rt.stats.replayDropped = rt.stats.replayDropped + 1
+		rt.stats.dropped = rt.stats.dropped + 1
+		return false
+	end
+	target.replay = { checksum = pg.checksum, enc = enc, at = now or nowTime() }
+	target.replayError = nil
+	target.replayChecksum = pg.checksum
+	LB.EnforceReplayLimits(state, now or nowTime())
+	rt.stats.replaysRecv = rt.stats.replaysRecv + 1
+	rt.stats.replaysStored = rt.stats.replaysStored + 1
+	if LB.OnChanged then pcall(LB.OnChanged) end
+	return true
 end
 
 local function mergePending(senderKey, board, pg, now)
@@ -965,6 +1517,109 @@ local function handleAddonMessage(prefix, text, channel, sender, target, zoneCha
 		if not messages then return end
 		for i = 1, #messages do enqueue(board, messages[i]) end
 		rt.stats.responses = rt.stats.responses + 1
+		return
+	elseif kind == "RREQ" then
+		if #fields ~= 8 then rt.stats.dropped = rt.stats.dropped + 1; return end
+		local reqId = parseId(fields[4])
+		local targetName = cleanText(fields[5], LB.MAX_NAME, nil)
+		local targetRealm = cleanText(fields[6], LB.MAX_REALM, "") or ""
+		local stage = parseUInt(fields[7], LB.MAX_STAGE)
+		local diff = parseUInt(fields[8], LB.MAX_DIFF)
+		if not reqId or not targetName or not stage or not diff
+			or not validStageDiff(stage, diff) then
+			rt.stats.dropped = rt.stats.dropped + 1
+			return
+		end
+		if not LB.ShareEnabled() then return end
+		local ownName, ownRealm = ownIdentity()
+		local ownKey = playerKey(ownName, ownRealm)
+		local targetKey = targetName:lower() .. "|" .. targetRealm:lower()
+		if not ownKey or targetKey ~= ownKey then return end
+		local last = rt.replayCooldown[senderKey]
+		if last and (now - last) < LB.REPLAY_COOLDOWN then return end
+		local out = rt.replayOut[senderKey]
+		if out then
+			if out.untilAt and now < out.untilAt then return end
+			if out.xferId then
+				local marker = "|RPL|" .. tostring(out.xferId) .. "|"
+				for qi = rt.queueHead, rt.queueTail do
+					local item = rt.queue[qi]
+					if item and type(item.text) == "string" and item.text:find(marker, 1, true) then
+						return
+					end
+				end
+			end
+		end
+		rt.replayCooldown[senderKey] = now
+		serveOwnReplay(board, senderKey, stage, diff)
+		return
+	elseif kind == "RPL" then
+		if #fields ~= 8 then rt.stats.dropped = rt.stats.dropped + 1; return end
+		local xferId = parseId(fields[4])
+		local seq = parseUInt(fields[5], LB.REPLAY_MAX_CHUNKS)
+		local count = parseUInt(fields[6], LB.REPLAY_MAX_CHUNKS)
+		local checksum = fields[7]
+		local payload = fields[8]
+		if not xferId or not seq or not count or seq < 1 or count < 1 or seq > count then
+			rt.stats.dropped = rt.stats.dropped + 1; return
+		end
+		if not validChecksum(checksum) or type(payload) ~= "string"
+			or #payload < 1 or #payload > LB.REPLAY_CHUNK_PAYLOAD
+			or not validReplayChars(payload) then
+			rt.stats.dropped = rt.stats.dropped + 1; return
+		end
+		if count * LB.REPLAY_CHUNK_PAYLOAD < LB.REPLAY_CHUNK_PAYLOAD then
+			rt.stats.dropped = rt.stats.dropped + 1; return
+		end
+		local wait = rt.replayWaiting[senderKey]
+		if not wait or wait.board ~= board then
+			rt.stats.dropped = rt.stats.dropped + 1; return
+		end
+		if now - (wait.at or now) > LB.REPLAY_REQUEST_TIMEOUT then
+			rt.replayWaiting[senderKey] = nil
+			rt.stats.dropped = rt.stats.dropped + 1
+			return
+		end
+		wait.at = now
+		local pkey = senderKey .. "|" .. xferId
+		local pg = rt.replayPending[pkey]
+		if not pg then
+			if rt.replayPendingCount >= LB.MAX_REPLAY_PENDING then
+				rt.stats.dropped = rt.stats.dropped + 1; return
+			end
+			local senderPending = 0
+			for _, p in pairs(rt.replayPending) do
+				if p.senderKey == senderKey then senderPending = senderPending + 1 end
+			end
+			if senderPending >= 2 then rt.stats.dropped = rt.stats.dropped + 1; return end
+			pg = {
+				senderKey = senderKey, name = senderName, realm = senderRealm,
+				xferId = xferId, count = count, checksum = checksum, chunks = {},
+				got = 0, bytes = 0, updated = now, board = board,
+				stage = wait.stage, diff = wait.diff,
+			}
+			rt.replayPending[pkey] = pg
+			rt.replayPendingCount = rt.replayPendingCount + 1
+		else
+			if pg.count ~= count or pg.board ~= board or pg.checksum ~= checksum then
+				dropReplayPending(pkey, "mismatch")
+				return
+			end
+		end
+		if pg.chunks[seq] == nil then
+			pg.bytes = pg.bytes + #payload
+			if pg.bytes > LB.REPLAY_MAX_BYTES then
+				dropReplayPending(pkey, "oversize")
+				return
+			end
+			pg.chunks[seq] = payload
+			pg.got = pg.got + 1
+		end
+		pg.updated = now
+		if pg.got == pg.count then
+			finishReplayPending(pkey, now)
+		end
+		updateTicker()
 		return
 	elseif kind == "DATA" or kind == "CHUNK" then
 		if #fields ~= 8 then rt.stats.dropped = rt.stats.dropped + 1; return end
@@ -1070,6 +1725,26 @@ function LB.ProcessTick(elapsed)
 			rt.stats.dropped = rt.stats.dropped + 1
 		end
 	end
+	if rt.replayPendingCount > 0 or next(rt.replayWaiting) ~= nil then
+		local now = nowTime()
+		local expired = {}
+		for key, pg in pairs(rt.replayPending) do
+			if now - (pg.updated or now) > LB.REASSEMBLY_TIMEOUT then expired[#expired + 1] = key end
+		end
+		for i = 1, #expired do
+			local pg = rt.replayPending[expired[i]]
+			if pg and pg.senderKey then rt.replayWaiting[pg.senderKey] = nil end
+			dropReplayPending(expired[i], "timeout")
+			rt.stats.replayTimeouts = rt.stats.replayTimeouts + 1
+		end
+		local stale = {}
+		for senderKey, wait in pairs(rt.replayWaiting) do
+			if now - (wait.at or now) > LB.REPLAY_REQUEST_TIMEOUT then
+				stale[#stale + 1] = senderKey
+			end
+		end
+		for i = 1, #stale do rt.replayWaiting[stale[i]] = nil end
+	end
 	local qcount = queueCount()
 	if qcount > 0 then
 		rt.sendTimer = rt.sendTimer + elapsed
@@ -1131,7 +1806,22 @@ function LB._GetStats()
 		joined = rt.joined == true, channelId = rt.channelId,
 		loginDelay = rt.loginDelay,
 		tickerShown = rt.frame ~= nil and rt.frame:IsShown(),
+		replayRequests = rt.stats.replayRequests,
+		replaysSent = rt.stats.replaysSent,
+		replaysRecv = rt.stats.replaysRecv,
+		replaysStored = rt.stats.replaysStored,
+		replayChunksSent = rt.stats.replayChunksSent,
+		replayDropped = rt.stats.replayDropped,
+		replayTimeouts = rt.stats.replayTimeouts,
+		replayAbandoned = rt.stats.replayAbandoned,
+		replayChecksumFail = rt.stats.replayChecksumFail,
+		replayPending = rt.replayPendingCount,
+		replayWaiting = (next(rt.replayWaiting) ~= nil) and true or false,
 	}
+end
+
+function LB._GetReplayPendingCount()
+	return rt.replayPendingCount
 end
 
 function LB._GetQueue()
@@ -1159,6 +1849,7 @@ function LB._ResetRuntimeForTests()
 	rt.channelId = nil
 	rt.xferSeq = 0
 	rt.reqSeq = 0
+	rt.replayReqSeq = 0
 	for k in pairs(rt.stats) do
 		if type(rt.stats[k]) == "number" then rt.stats[k] = 0 end
 	end

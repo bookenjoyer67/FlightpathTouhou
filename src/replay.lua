@@ -18,12 +18,14 @@ T.Replay = Replay
 local floor = math.floor
 
 Replay.VERSION = 1
+Replay.COMPACT_VERSION = 1
 Replay.MAX_RECORDS = 5
 Replay.MAX_TICKS = 2000000
 Replay.MAX_RUNS = 250000
 Replay.MAX_ADVANCES = 20000
 Replay.MAX_SCORE = 1e12
 Replay.MAX_NAME = 24
+Replay.MAX_COMPACT_NAME = 64
 
 local INPUT_ORDER = { "left", "right", "up", "down", "focus", "shoot", "bomb" }
 local INPUT_BITS = { left = 1, right = 2, up = 4, down = 8, focus = 16, shoot = 32, bomb = 64 }
@@ -38,6 +40,9 @@ local REASON_LABELS = {
 	clear = "Clear", gameover = "Game Over", closed = "Closed",
 	stopped = "Stopped", unknown = "Unknown",
 }
+local REASON_ORDER = { "clear", "gameover", "closed", "stopped", "unknown" }
+local REASON_CODES = {}
+for i = 1, #REASON_ORDER do REASON_CODES[REASON_ORDER[i]] = i - 1 end
 
 local DIFF_NAMES = { [0] = "Easy", [1] = "Normal", [2] = "Hard", [3] = "Lunatic", [4] = "Extra" }
 local SHOT_NAMES = { "ReimuA", "ReimuB", "MarisaA", "MarisaB" }
@@ -324,6 +329,247 @@ function Replay.Finish(rec, ticks, meta)
 	return Replay.Validate(raw, meta.stageExists)
 end
 
+------------------------------------------------------------------------ compact wire encoding
+-- Compact ASCII transport form for leaderboard replay verification:
+-- binary field stream (LEB128 varints, delta-coded input/advance ticks) in a
+-- URL-safe base64 alphabet (A-Z a-z 0-9 - _) which never contains the protocol
+-- pipe/comma/semicolon separators. Restore snapshots embed a full checkpoint
+-- table and are not encodable; callers mark those replays unavailable.
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+local B64VAL = {}
+for i = 1, #B64 do B64VAL[B64:sub(i, i)] = i - 1 end
+
+local function b64encode(bytes)
+	local out = {}
+	local i = 1
+	local len = #bytes
+	while i <= len do
+		local a = string.byte(bytes, i) or 0
+		local b = string.byte(bytes, i + 1)
+		local c = string.byte(bytes, i + 2)
+		local c1 = floor(a / 4)
+		local c2 = (a % 4) * 16 + floor((b or 0) / 16)
+		out[#out + 1] = B64:sub(c1 + 1, c1 + 1)
+		out[#out + 1] = B64:sub(c2 + 1, c2 + 1)
+		if b then
+			local c3 = (b % 16) * 4 + floor((c or 0) / 64)
+			out[#out + 1] = B64:sub(c3 + 1, c3 + 1)
+		end
+		if c then
+			local c4 = c % 64
+			out[#out + 1] = B64:sub(c4 + 1, c4 + 1)
+		end
+		i = i + 3
+	end
+	return table.concat(out)
+end
+
+local function b64decode(text)
+	if type(text) ~= "string" then return nil end
+	local len = #text
+	if len == 0 or len % 4 == 1 then return nil end
+	local vals = {}
+	for i = 1, len do
+		local v = B64VAL[text:sub(i, i)]
+		if v == nil then return nil end
+		vals[i] = v
+	end
+	local out = {}
+	local i = 1
+	while i <= len do
+		local v1 = vals[i]
+		local v2 = vals[i + 1]
+		if v1 == nil or v2 == nil then return nil end
+		local v3 = vals[i + 2]
+		local v4 = vals[i + 3]
+		out[#out + 1] = string.char(v1 * 4 + floor(v2 / 16))
+		if v3 then
+			out[#out + 1] = string.char((v2 % 16) * 16 + floor(v3 / 4))
+			if v4 then
+				out[#out + 1] = string.char((v3 % 4) * 64 + v4)
+			elseif v3 % 4 ~= 0 then
+				return nil
+			end
+		elseif v2 % 16 ~= 0 then
+			return nil
+		end
+		i = i + 4
+	end
+	return table.concat(out)
+end
+
+local function writeVarint(buf, n)
+	n = floor(tonumber(n) or 0)
+	if n < 0 then n = 0 end
+	repeat
+		local b = n % 128
+		n = floor(n / 128)
+		if n > 0 then b = b + 128 end
+		buf[#buf + 1] = string.char(b)
+	until n == 0
+end
+
+local function readVarint(bytes, pos)
+	local value, mult = 0, 1
+	for _ = 1, 8 do
+		if pos > #bytes then return nil, pos end
+		local b = string.byte(bytes, pos)
+		pos = pos + 1
+		value = value + (b % 128) * mult
+		if b < 128 then return value, pos end
+		mult = mult * 128
+		if mult > 281474976710656 then return nil, pos end
+	end
+	return nil, pos
+end
+
+-- Encode a validated replay record into compact ASCII (no chunking/checksum;
+-- the leaderboard transport adds those). Returns text or nil, err.
+function Replay.EncodeCompact(record, stageExists)
+	local rec = Replay.Validate(record, stageExists)
+	if not rec then return nil, "invalid replay" end
+	if rec.restore ~= nil then
+		return nil, "restore snapshot not supported in compact replay"
+	end
+	local buf = {}
+	buf[#buf + 1] = string.char(Replay.COMPACT_VERSION)
+	writeVarint(buf, rec.stage)
+	writeVarint(buf, rec.difficulty)
+	writeVarint(buf, rec.character)
+	writeVarint(buf, rec.shot)
+	writeVarint(buf, rec.seed)
+	writeVarint(buf, rec.ticks)
+	writeVarint(buf, rec.score)
+	writeVarint(buf, floor(tonumber(rec.savedAt) or 0))
+	local reasonCode = REASON_CODES[rec.reason]
+	if reasonCode == nil then reasonCode = #REASON_ORDER - 1 end
+	local flags = reasonCode * 2 + (rec.practice and 1 or 0)
+	buf[#buf + 1] = string.char(flags)
+	local name = rec.name or ""
+	writeVarint(buf, #name)
+	if #name > 0 then buf[#buf + 1] = name end
+	local runs = rec.runs or {}
+	writeVarint(buf, #runs)
+	local prevT = 0
+	for i = 1, #runs do
+		local r = runs[i]
+		local delta = r.t - prevT
+		if delta < 0 then delta = 0 end
+		writeVarint(buf, delta * 128 + r.m)
+		prevT = r.t
+	end
+	local advances = rec.advances or {}
+	writeVarint(buf, #advances)
+	local prevA = 0
+	for i = 1, #advances do
+		local t = advances[i]
+		local delta = t - prevA
+		if delta < 0 then delta = 0 end
+		writeVarint(buf, delta)
+		prevA = t
+	end
+	return b64encode(table.concat(buf))
+end
+
+-- Strictly decode compact ASCII back into a validated plain replay record.
+function Replay.DecodeCompact(text, stageExists)
+	if type(text) ~= "string" or #text == 0 or #text > 65536 then
+		return nil, "invalid compact replay"
+	end
+	local bytes = b64decode(text)
+	if not bytes or #bytes < 2 then return nil, "invalid base64" end
+	local pos = 1
+	if string.byte(bytes, 1) ~= Replay.COMPACT_VERSION then
+		return nil, "unsupported compact version"
+	end
+	pos = 2
+	local function nextVar()
+		local v
+		v, pos = readVarint(bytes, pos)
+		return v
+	end
+	local stage = nextVar()
+	local difficulty = nextVar()
+	local character = nextVar()
+	local shot = nextVar()
+	local seed = nextVar()
+	local ticks = nextVar()
+	local score = nextVar()
+	local savedAt = nextVar()
+	if not stage or not difficulty or not character or not shot or not seed
+		or not ticks or not score or not savedAt then
+		return nil, "truncated replay header"
+	end
+	if pos > #bytes then return nil, "truncated replay flags" end
+	local flags = string.byte(bytes, pos)
+	pos = pos + 1
+	local practice = (flags % 2) == 1
+	local reasonCode = floor(flags / 2)
+	if reasonCode < 0 or reasonCode >= #REASON_ORDER then return nil, "invalid replay reason" end
+	local nameLen = nextVar()
+	if not nameLen or nameLen > Replay.MAX_COMPACT_NAME or pos + nameLen - 1 > #bytes then
+		return nil, "invalid replay name"
+	end
+	local name = ""
+	if nameLen > 0 then
+		name = bytes:sub(pos, pos + nameLen - 1)
+		pos = pos + nameLen
+	end
+	if not ticks or ticks < 1 or ticks > Replay.MAX_TICKS then return nil, "invalid replay ticks" end
+	local runCount = nextVar()
+	if not runCount or runCount < 1 or runCount > Replay.MAX_RUNS then
+		return nil, "invalid replay run count"
+	end
+	local runs = {}
+	local prevT = 0
+	for i = 1, runCount do
+		local v = nextVar()
+		if not v then return nil, "truncated replay runs" end
+		local delta = floor(v / 128)
+		local mask = v % 128
+		local t = prevT + delta
+		if t < 0 or t >= ticks then return nil, "invalid replay run tick" end
+		if i > 1 and t <= prevT then return nil, "replay runs not increasing" end
+		prevT = t
+		runs[i] = { t = t, m = mask }
+	end
+	local advCount = nextVar()
+	if not advCount or advCount < 0 or advCount > Replay.MAX_ADVANCES then
+		return nil, "invalid replay advance count"
+	end
+	local advances = {}
+	local prevA = 0
+	for i = 1, advCount do
+		local delta = nextVar()
+		if not delta then return nil, "truncated replay advances" end
+		local t = prevA + delta
+		if t < 0 or t > ticks then return nil, "invalid replay advance tick" end
+		if i > 1 and t <= prevA then return nil, "replay advances not increasing" end
+		prevA = t
+		advances[i] = t
+	end
+	if pos <= #bytes then return nil, "trailing replay bytes" end
+	local raw = {
+		version = Replay.VERSION,
+		stage = stage,
+		difficulty = difficulty,
+		character = character,
+		shot = shot,
+		seed = seed,
+		practice = practice,
+		name = name,
+		ticks = ticks,
+		runs = runs,
+		advances = advances,
+		score = score,
+		reason = REASON_ORDER[reasonCode + 1],
+		savedAt = savedAt,
+	}
+	local rec, err = Replay.Validate(raw, stageExists)
+	if not rec then return nil, err or "invalid replay" end
+	return rec
+end
+
 -- Playback cursor: feed the same tick values that were recorded before Step.
 function Replay.NewPlayer(record)
 	return {
@@ -412,6 +658,9 @@ function Replay.Add(db, record, stageExists)
 	local state = Replay.Ensure(db)
 	state.records[#state.records + 1] = rec
 	while #state.records > Replay.MAX_RECORDS do table.remove(state.records, 1) end
+	if db == rawget(_G, "FlightpathTouhouDB") and T.Leaderboard and T.Leaderboard.OnReplayAdded then
+		pcall(T.Leaderboard.OnReplayAdded, rec)
+	end
 	return rec
 end
 

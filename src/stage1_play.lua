@@ -349,6 +349,7 @@ SU.endingUI = { panel = nil, buttons = {}, kind = nil, page = 1, data = nil, ava
 local replayUI = {
 	buttons = {}, mode = nil, recorder = nil, player = nil,
 	record = nil, committed = false, lastResult = nil, index = 1,
+	verify = nil, lastVerification = nil,
 }
 -- Manual save-slot panel state (kept in one table for the 200-local limit).
 SU.slotUI = {
@@ -358,8 +359,10 @@ SU.slotUI = {
 -- In-game leaderboard panel state (cached peer scores exchanged over WoW
 -- addon messages; no backend). Kept in a table for the 200-local limit.
 SU.boardUI = {
-	panel = nil, buttons = {}, rows = {}, highlights = {},
+	panel = nil, buttons = {}, rows = {}, highlights = {}, selectHighlight = nil,
+	rowButtons = {}, watch = nil,
 	board = "guild", stage = 1, diff = 1, page = 1, flash = nil,
+	selected = 1, verifyResults = {},
 	lastQuery = nil, title = nil, stageLabel = nil, diffLabel = nil,
 	status = nil, pageLabel = nil, note = nil,
 }
@@ -422,6 +425,26 @@ end
 
 function SU.isReplayActive()
 	return saveState.replay == true or replayUI.mode == "play"
+end
+
+-- Finish an in-progress peer-replay verification as unverified when the
+-- playback is abandoned (restart/stage switch/close) rather than reaching the
+-- end/clear/game-over result.
+function SU.abandonVerification(status)
+	local verify = replayUI.verify
+	if not verify then return end
+	status = status or "unverified"
+	local ver = {
+		status = status, reportedScore = verify.reportedScore or 0,
+		replayScore = verify.replayScore or 0, actualScore = nil,
+		checksum = verify.checksum, board = verify.board, key = verify.key,
+		name = verify.name, realm = verify.realm, stage = verify.stage,
+		diff = verify.diff, reason = status, metaOnly = false,
+	}
+	replayUI.verify = nil
+	replayUI.lastVerification = ver
+	if verify.cacheKey then SU.boardUI.verifyResults[verify.cacheKey] = ver end
+	SU.boardUI.flash = "Unverified: replay playback did not finish"
 end
 
 function SU.advanceDialogue()
@@ -4334,11 +4357,65 @@ function SU.boardQuery()
 	return q
 end
 
+function SU.boardVerifyKey(board, key, stage, diff)
+	return tostring(board) .. "|" .. tostring(key) .. "|" .. tostring(stage) .. ":" .. tostring(diff)
+end
+
+function SU.boardReplayMarker(state, vr)
+	if vr and vr.status then
+		if vr.status == "verified" then return "[verified]"
+		elseif vr.status == "score mismatch" then return "[score mismatch]"
+		elseif vr.status == "checksum failed" then return "[checksum failed]"
+		elseif vr.status == "replay invalid" then return "[replay invalid]"
+		elseif vr.status == "unavailable" then return "[replay too large]"
+		elseif vr.status == "unverified" then return "[unverified]"
+		end
+	end
+	if state == "checksum failed" then return "[checksum failed]"
+	elseif state == "replay invalid" then return "[replay invalid]"
+	end
+	if state == "available" then return "[replay unverified]"
+	elseif state == "remote" then return "[replay remote]"
+	elseif state == "unavailable" then return "[replay too large]"
+	end
+	return "[no replay]"
+end
+
+function SU.boardWatchStatus(q)
+	local ui = SU.boardUI
+	if not q then return "No Replay", false, nil, nil, nil end
+	local idx = floor(tonumber(ui.selected) or 1)
+	local row = q.rows and q.rows[idx] or nil
+	if not row then return "No Replay", false, nil, nil, nil end
+	local state = row.replayState or "none"
+	local key = SU.boardVerifyKey(ui.board, row.key, q.stage, q.difficulty)
+	local vr = ui.verifyResults[key]
+	if vr and vr.status then
+		if vr.status == "checksum failed" then return "Checksum Failed", false, row, key, state end
+		if vr.status == "replay invalid" then return "Replay Invalid", false, row, key, state end
+		if vr.status == "unavailable" then return "Replay Too Large", false, row, key, state end
+	end
+	if state == "checksum failed" then return "Checksum Failed", false, row, key, state end
+	if state == "replay invalid" then return "Replay Invalid", false, row, key, state end
+	if state == "available" then return "Watch Replay", true, row, key, state end
+	if state == "remote" then return "Fetch Replay", true, row, key, state end
+	if state == "unavailable" then return "Replay Too Large", false, row, key, state end
+	return "No Replay", false, row, key, state
+end
+
 function SU.refreshBoardPanel()
 	local ui = SU.boardUI
 	if not ui.panel then return end
 	local q = SU.boardQuery()
 	if not q then return end
+	local rowCount = #q.rows
+	if rowCount <= 0 then
+		ui.selected = 1
+	else
+		ui.selected = floor(tonumber(ui.selected) or 1)
+		if ui.selected < 1 then ui.selected = 1 end
+		if ui.selected > rowCount then ui.selected = rowCount end
+	end
 	setText(ui.title, "LEADERBOARD")
 	setText(ui.tabsGuild, ui.board == "guild" and "Guild [on]" or "Guild")
 	setText(ui.tabsServer, ui.board == "server" and "Server [on]" or "Server")
@@ -4354,11 +4431,21 @@ function SU.refreshBoardPanel()
 			local name = tostring(row.displayName or row.name or "?")
 			if #name > 20 then name = name:sub(1, 20) end
 			local scoreText = (T.Scores and T.Scores.FormatScore) and T.Scores.FormatScore(row.score) or tostring(row.score)
+			local key = SU.boardVerifyKey(ui.board, row.key, q.stage, q.difficulty)
+			local vr = ui.verifyResults[key]
+			local marker = SU.boardReplayMarker(row.replayState, vr)
+			local suffix = (row.isOwn and "  [you]" or "") .. "  " .. marker
 			setText(line, string.format("%2d. %-20s %-7s %12s%s", row.rank or i, name,
-				tostring(row.shotName or "?"), scoreText, row.isOwn and "  [you]" or ""))
-			line:SetTextColor(row.isOwn and COLORS.gold[1] or COLORS.text[1],
-				row.isOwn and COLORS.gold[2] or COLORS.text[2],
-				row.isOwn and COLORS.gold[3] or COLORS.text[3])
+				tostring(row.shotName or "?"), scoreText, suffix))
+			local bad = vr and (vr.status == "score mismatch" or vr.status == "checksum failed"
+				or vr.status == "replay invalid")
+			if row.isOwn then
+				line:SetTextColor(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3])
+			elseif bad then
+				line:SetTextColor(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3])
+			else
+				line:SetTextColor(COLORS.text[1], COLORS.text[2], COLORS.text[3])
+			end
 			if hl then
 				if row.isOwn then hl:Show() else hl:Hide() end
 			end
@@ -4372,6 +4459,16 @@ function SU.refreshBoardPanel()
 			if hl then hl:Hide() end
 		end
 	end
+	if ui.selectHighlight then
+		local row = q.rows[ui.selected]
+		if row then
+			ui.selectHighlight:ClearAllPoints()
+			ui.selectHighlight:SetPoint("CENTER", ui.panel, "CENTER", 0, 116 - (ui.selected - 1) * 20)
+			ui.selectHighlight:Show()
+		else
+			ui.selectHighlight:Hide()
+		end
+	end
 	local last = q.lastSync or 0
 	local lastText = last > 0 and T.FormatTimestamp(last) or "never"
 	local status = string.format("%d players cached, %d records  -  last sync: %s  -  Share: %s",
@@ -4380,10 +4477,122 @@ function SU.refreshBoardPanel()
 	if ui.flash and ui.flash ~= "" then status = status .. "  -  " .. ui.flash end
 	setText(ui.status, status)
 	setText(ui.pageLabel, "Page " .. tostring(q.page) .. " of " .. tostring(q.pageCount) ..
-		"  (" .. tostring(q.total or 0) .. " entries)")
+		" (" .. tostring(q.total or 0) .. ")")
 	if ui.pagePrev then ui.pagePrev:SetEnabled((q.pageCount or 1) > 1) end
 	if ui.pageNext then ui.pageNext:SetEnabled((q.pageCount or 1) > 1) end
 	if ui.shareBtn then ui.shareBtn:SetLabel("Share: " .. (q.share and "On" or "Off")) end
+	local label, enabled = SU.boardWatchStatus(q)
+	if ui.watch then
+		ui.watch:SetLabel(label)
+		ui.watch:SetEnabled(enabled)
+	end
+end
+
+function SU.boardSelectRow(index)
+	local ui = SU.boardUI
+	local q = ui.lastQuery or SU.boardQuery()
+	if not q or not q.rows then return false end
+	index = floor(tonumber(index) or 0)
+	if index < 1 or index > #q.rows then return false end
+	ui.selected = index
+	local row = q.rows[index]
+	local key = SU.boardVerifyKey(ui.board, row.key, q.stage, q.difficulty)
+	ui.flash = "Selected #" .. tostring(row.rank or index) .. " " ..
+		tostring(row.displayName or row.name or "?") .. "  " ..
+		SU.boardReplayMarker(row.replayState, ui.verifyResults[key])
+	SU.refreshBoardPanel()
+	return true
+end
+
+function SU.boardWatchSelected()
+	local ui = SU.boardUI
+	local q = ui.lastQuery or SU.boardQuery()
+	if not q then
+		ui.flash = "No leaderboard query"
+		SU.refreshBoardPanel()
+		return false, "no query"
+	end
+	local label, enabled, row, cacheKey, state = SU.boardWatchStatus(q)
+	if not row then
+		ui.flash = "No row selected"
+		SU.refreshBoardPanel()
+		return false, "no row"
+	end
+	local stage, diff = q.stage, q.difficulty
+	if state == "remote" then
+		local ok, err = T.Leaderboard.RequestReplay(ui.board, row.name, row.realm, stage, diff)
+		if ok then
+			ui.flash = "Replay requested from " .. tostring(row.name) .. "..."
+		elseif err == "sharing off" then
+			ui.flash = "Sharing is off - cannot request replay"
+		elseif err == "already pending" then
+			ui.flash = "Replay request already pending"
+		else
+			ui.flash = "Replay request throttled - try again shortly"
+		end
+		SU.refreshBoardPanel()
+		return false, err or "request"
+	end
+	local rec, rstate, checksum
+	if row.isOwn then
+		rec, rstate, checksum = T.Leaderboard.GetOwnReplayFor(stage, diff)
+	else
+		rec, rstate, checksum = T.Leaderboard.GetPeerReplayFor(ui.board, row.key, stage, diff)
+	end
+	if not rec then
+		rstate = rstate or state
+		if rstate == "unavailable" then
+			ui.verifyResults[cacheKey] = {
+				status = "unavailable", reportedScore = row.score,
+				replayScore = nil, checksum = checksum, metaOnly = true,
+			}
+			ui.flash = "Replay is too large/unsupported and marked unavailable"
+		elseif rstate == "checksum failed" then
+			ui.verifyResults[cacheKey] = {
+				status = "checksum failed", reportedScore = row.score,
+				checksum = checksum, metaOnly = true,
+			}
+			ui.flash = "Replay checksum/integrity failure - replay rejected"
+		elseif rstate == "replay invalid" then
+			ui.verifyResults[cacheKey] = {
+				status = "replay invalid", reportedScore = row.score,
+				checksum = checksum, metaOnly = true,
+			}
+			ui.flash = "Replay integrity failure - replay invalid"
+		else
+			ui.flash = "No replay available for this entry"
+		end
+		SU.refreshBoardPanel()
+		return false, rstate
+	end
+	local metaMatch = rec.score == row.score
+	local metaStatus = metaMatch and "verified" or "score mismatch"
+	local vr = {
+		status = metaStatus, reportedScore = row.score, replayScore = rec.score,
+		actualScore = nil, checksum = checksum, metaOnly = true,
+		board = ui.board, key = row.key, name = row.name, realm = row.realm,
+		stage = stage, diff = diff,
+	}
+	ui.verifyResults[cacheKey] = vr
+	if metaMatch then
+		ui.flash = "Replay ready - meta score matches reported " .. formatScore(row.score)
+	else
+		ui.flash = "Score mismatch: reported " .. formatScore(row.score) ..
+			", replay meta " .. formatScore(rec.score)
+	end
+	local verify = {
+		board = ui.board, key = row.key, name = row.name, realm = row.realm,
+		stage = stage, diff = diff, shot = row.shot,
+		reportedScore = row.score, replayScore = rec.score,
+		checksum = checksum, cacheKey = cacheKey, metaMatch = metaMatch,
+		isOwn = row.isOwn == true,
+	}
+	if not Play.StartReplay(rec, { verify = verify }) then
+		ui.flash = "Could not start replay playback"
+		SU.refreshBoardPanel()
+		return false, "start failed"
+	end
+	return true, metaStatus
 end
 
 function SU.boardSetTab(board)
@@ -4391,6 +4600,7 @@ function SU.boardSetTab(board)
 	if board ~= "guild" and board ~= "server" then return end
 	ui.board = board
 	ui.page = 1
+	ui.selected = 1
 	ui.flash = nil
 	if board == "server" and T.Leaderboard and T.Leaderboard.ShareEnabled and T.Leaderboard.ShareEnabled()
 		and T.Leaderboard.JoinServerChannel then
@@ -4407,6 +4617,7 @@ function SU.boardCycleStage(delta)
 	ui.stage = stage
 	if stage == 7 then ui.diff = 4 elseif ui.diff == 4 then ui.diff = 1 end
 	ui.page = 1
+	ui.selected = 1
 	ui.flash = nil
 	SU.refreshBoardPanel()
 end
@@ -4419,6 +4630,7 @@ function SU.boardCycleDiff(delta)
 	ui.diff = ((ui.diff or 1) + delta) % 4
 	if ui.diff < 0 then ui.diff = 0 end
 	ui.page = 1
+	ui.selected = 1
 	ui.flash = nil
 	SU.refreshBoardPanel()
 end
@@ -4431,6 +4643,7 @@ function SU.boardSetPage(delta)
 	if delta < 0 then delta = -1 else delta = 1 end
 	local page = ((q.page or 1) - 1 + delta) % q.pageCount + 1
 	ui.page = page
+	ui.selected = 1
 	SU.refreshBoardPanel()
 end
 
@@ -4473,6 +4686,11 @@ function SU.buildBoardWidgets(parent)
 	ui.stagePrev, ui.stageNext = stagePrev, stageNext
 	ui.diffPrev, ui.diffNext = diffPrev, diffNext
 
+	ui.selectHighlight = ui.panel:CreateTexture(nil, "BACKGROUND")
+	ui.selectHighlight:SetColorTexture(0.20, 0.34, 0.52, 0.40)
+	ui.selectHighlight:SetSize(578, 19)
+	ui.selectHighlight:SetPoint("CENTER", ui.panel, "CENTER", 0, 116)
+	ui.selectHighlight:Hide()
 	for i = 1, 10 do
 		local y = 116 - (i - 1) * 20
 		local hl = ui.panel:CreateTexture(nil, "BACKGROUND")
@@ -4484,14 +4702,28 @@ function SU.buildBoardWidgets(parent)
 		local line = label(ui.panel, "GameFontNormal", "CENTER", 0, y, "", COLORS.text, 574)
 		line:SetJustifyH("LEFT")
 		ui.rows[i] = line
+		local rowBtn = CreateFrame("Button", nil, ui.panel)
+		rowBtn:SetSize(574, 18)
+		rowBtn:SetPoint("CENTER", ui.panel, "CENTER", 0, y)
+		rowBtn:EnableMouse(true)
+		rowBtn:SetScript("OnClick", function()
+			SU.boardSelectRow(i)
+		end)
+		ui.rowButtons[i] = rowBtn
 	end
 
 	ui.status = label(ui.panel, "GameFontNormalSmall", "CENTER", 0, -92, "", COLORS.dim, 590)
-	ui.pageLabel = label(ui.panel, "GameFontNormal", "CENTER", 0, -120, "Page 1 of 1", COLORS.gold)
-	local pagePrev = makeButton(ui.panel, "<", 40, 24, "secondary", function() SU.boardSetPage(-1) end)
-	pagePrev:SetPoint("CENTER", ui.panel, "CENTER", -190, -120)
-	local pageNext = makeButton(ui.panel, ">", 40, 24, "secondary", function() SU.boardSetPage(1) end)
-	pageNext:SetPoint("CENTER", ui.panel, "CENTER", 190, -120)
+	ui.pageLabel = label(ui.panel, "GameFontNormal", "CENTER", -148, -120, "Page 1 of 1", COLORS.gold, 150)
+	local pagePrev = makeButton(ui.panel, "<", 36, 24, "secondary", function() SU.boardSetPage(-1) end)
+	pagePrev:SetPoint("CENTER", ui.panel, "CENTER", -258, -120)
+	local pageNext = makeButton(ui.panel, ">", 36, 24, "secondary", function() SU.boardSetPage(1) end)
+	pageNext:SetPoint("CENTER", ui.panel, "CENTER", -48, -120)
+	local watchBtn = makeButton(ui.panel, "Watch Replay", 180, 24, "secondary", function()
+		SU.boardWatchSelected()
+	end)
+	watchBtn:SetPoint("CENTER", ui.panel, "CENTER", 110, -120)
+	watchBtn:SetEnabled(false)
+	ui.watch = watchBtn
 
 	local refreshBtn = makeButton(ui.panel, "Refresh", 120, 26, "primary", function()
 		Play.RequestLeaderboardRefresh()
@@ -4513,10 +4745,23 @@ function SU.buildBoardWidgets(parent)
 		stagePrev = stagePrev, stageNext = stageNext,
 		diffPrev = diffPrev, diffNext = diffNext,
 		pagePrev = pagePrev, pageNext = pageNext,
+		watch = watchBtn,
 		refresh = refreshBtn, share = shareBtn, back = backBtn,
 	}
 	ui.panel:SetScript("OnKeyDown", function(_, key)
-		if key == "ESCAPE" then Play.CloseLeaderboard() end
+		if key == "ESCAPE" then
+			Play.CloseLeaderboard()
+		elseif key == "UP" then
+			local q = ui.lastQuery
+			local n = q and q.rows and #q.rows or 0
+			if n > 0 then SU.boardSelectRow(((ui.selected or 1) - 2) % n + 1) end
+		elseif key == "DOWN" then
+			local q = ui.lastQuery
+			local n = q and q.rows and #q.rows or 0
+			if n > 0 then SU.boardSelectRow(((ui.selected or 1) % n) + 1) end
+		elseif key == "ENTER" or key == "SPACE" then
+			if ui.watch and ui.watch.enabled then SU.boardWatchSelected() end
+		end
 	end)
 	ui.panel:SetScript("OnHide", function(self)
 		if self.EnableKeyboard then self:EnableKeyboard(false) end
@@ -5284,6 +5529,7 @@ end
 local function finishReplay(reason)
 	if replayUI.mode ~= "play" then return false end
 	local rec = replayUI.record
+	local verify = replayUI.verify
 	local result = { reason = reason or "End of replay", replay = true }
 	if sim then
 		result.stage = (stageData and stageData.id) or activeStageId
@@ -5299,12 +5545,48 @@ local function finishReplay(reason)
 		result.shotsFired = combat and combat.shotsFired or 0
 		result.practice = saveState.practice == true
 	end
+	local verification = nil
+	if verify then
+		local reported = tonumber(verify.reportedScore) or 0
+		local metaScore = tonumber(verify.replayScore) or 0
+		local actual = tonumber(result.score) or 0
+		local status
+		if reason == "Stopped" then
+			status = "unverified"
+		elseif actual == reported and metaScore == reported then
+			status = "verified"
+		else
+			status = "score mismatch"
+		end
+		verification = {
+			status = status, reportedScore = reported, replayScore = metaScore,
+			actualScore = actual, checksum = verify.checksum,
+			board = verify.board, key = verify.key, name = verify.name,
+			realm = verify.realm, stage = verify.stage, diff = verify.diff,
+			reason = reason, metaOnly = false,
+		}
+		result.verification = verification
+		replayUI.lastVerification = verification
+		local ui = SU.boardUI
+		if ui then
+			if verify.cacheKey then ui.verifyResults[verify.cacheKey] = verification end
+			if status == "verified" then
+				ui.flash = "Verified: replay score matches reported " .. formatScore(reported)
+			elseif status == "score mismatch" then
+				ui.flash = "Score mismatch: reported " .. formatScore(reported) ..
+					", replay " .. formatScore(actual)
+			else
+				ui.flash = "Unverified: replay stopped before the end"
+			end
+		end
+	end
 	replayUI.lastResult = result
 	replayUI.mode = nil
 	replayUI.record = nil
 	replayUI.player = nil
 	replayUI.recorder = nil
 	replayUI.committed = true
+	replayUI.verify = nil
 	saveState.replay = false
 	Play.StopCapture()
 	accumulator, clearTicks = 0, 0
@@ -5326,8 +5608,24 @@ local function finishReplay(reason)
 		desc = desc .. string.format("\nFinal state: Score %s   Lives %d   Bombs %d   Tick %d",
 			formatScore(result.score), result.lives or 0, result.bombs or 0, result.ticks or 0)
 	end
+	if verification then
+		if verification.status == "verified" then
+			desc = desc .. "\n\nVerification: VERIFIED - replay final score matches reported " ..
+				formatScore(verification.reportedScore) .. "."
+		elseif verification.status == "score mismatch" then
+			desc = desc .. "\n\nVerification: SCORE MISMATCH - reported " ..
+				formatScore(verification.reportedScore) .. ", replay final score " ..
+				formatScore(verification.actualScore) .. "."
+			if verification.replayScore ~= verification.actualScore then
+				desc = desc .. " (replay meta " .. formatScore(verification.replayScore) .. ")"
+			end
+		else
+			desc = desc .. "\n\nVerification: UNVERIFIED - playback stopped before the end."
+		end
+	end
 	desc = desc .. "\n\n" .. menuDescription(sid, shortName)
 	showCard("REPLAY FINISHED", desc, SU.startLabel(sid), false, true, SU.currentSave() ~= nil)
+	if SU.boardUI.panel then SU.refreshBoardPanel() end
 	refreshStageLabels()
 	refreshFooter()
 	Play.Render()
@@ -5359,8 +5657,8 @@ local function onGameOver()
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
-	local scoreResult = SU.recordRun()
 	SU.commitReplay("gameover")
+	local scoreResult = SU.recordRun()
 	local sid = stageInfo()
 	local desc = string.format("Stage %d%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
 		sid, practice and " (Practice)" or "", difficultyName(sid), shotName(), summaryText())
@@ -5387,8 +5685,8 @@ local function onStageClear()
 			justUnlocked = true
 		end
 	end
-	local scoreResult = SU.recordRun()
 	SU.commitReplay("clear")
+	local scoreResult = SU.recordRun()
 	-- Endings unlock after campaign clears of Stage 6 and Stage 7/Extra.
 	local endingKind = nil
 	if not practice and sid >= 6 then
@@ -5532,6 +5830,7 @@ local function newSimulation(opts)
 			replayUI.player = T.Replay.NewPlayer(rec)
 			replayUI.recorder = nil
 			replayUI.committed = true
+			replayUI.verify = opts.verify
 		else
 			local restoreMeta = nil
 			if restored then
@@ -5549,6 +5848,7 @@ local function newSimulation(opts)
 			replayUI.record = nil
 			replayUI.player = nil
 			replayUI.committed = false
+			replayUI.verify = nil
 			replayUI.recorder = T.Replay.NewRecorder({
 				stage = sid,
 				difficulty = sim.difficulty or selectedDifficultyFor(sid),
@@ -5564,12 +5864,14 @@ local function newSimulation(opts)
 		replayUI.recorder = nil
 		replayUI.player = nil
 		replayUI.record = nil
+		replayUI.verify = nil
 	end
 	return true
 end
 
 function Play.Restart()
 	if not buildUI() then return end
+	SU.abandonVerification("unverified")
 	SU.flushStageLoad()
 	local sw = SU.stageSwitchBegin()
 	refreshStageData()
@@ -5707,6 +6009,7 @@ SU.abandonRunForSlotChange = function(saveFirst)
 	end
 	Play.StopCapture()
 	hideDialogue()
+	SU.abandonVerification("unverified")
 	sim, combat, visual = nil, nil, nil
 	held = {}
 	accumulator, clearTicks = 0, 0
@@ -5715,6 +6018,7 @@ SU.abandonRunForSlotChange = function(saveFirst)
 	replayUI.player = nil
 	replayUI.record = nil
 	replayUI.committed = false
+	replayUI.verify = nil
 	saveState.replay = false
 	phase = "menu"
 	return true
@@ -5866,7 +6170,8 @@ end
 -- Start deterministic replay playback from a validated plain-data record.
 -- Playback does not write run saves, high scores, replay entries or Extra
 -- unlocks; it only reproduces the recorded inputs and stage selection.
-function Play.StartReplay(record)
+function Play.StartReplay(record, opts)
+	opts = opts or {}
 	if not buildUI() then return false end
 	SU.flushStageLoad()
 	if not (T.Replay and T.Replay.Validate) then return false end
@@ -5886,7 +6191,8 @@ function Play.StartReplay(record)
 	refreshStageLabels()
 	preloadStageTextures()
 	prewarmPools()
-	if not newSimulation({ seed = rec.seed, restore = rec.restore, practice = rec.practice, replay = true, replayRecord = rec }) then
+	if not newSimulation({ seed = rec.seed, restore = rec.restore, practice = rec.practice,
+		replay = true, replayRecord = rec, verify = opts.verify }) then
 		return false
 	end
 	refreshStageLabels()
@@ -6021,6 +6327,7 @@ SU.switchStageVisible = function(id, pendingPoolJobs)
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
+	SU.abandonVerification("unverified")
 	sim, combat, visual = nil, nil, nil
 	held = {}
 	accumulator, clearTicks = 0, 0
@@ -6029,6 +6336,7 @@ SU.switchStageVisible = function(id, pendingPoolJobs)
 	replayUI.player = nil
 	replayUI.record = nil
 	replayUI.committed = false
+	replayUI.verify = nil
 	saveState.replay = false
 	SU.musicUI.playing = false
 	SU.musicUI.currentPath = nil
@@ -6226,6 +6534,7 @@ function Play.Close(saveReason)
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
+	SU.abandonVerification("unverified")
 	SU.syncMainCardVisibility()
 	SU.cancelStageLoad()
 	if overlay then overlay:Hide() end
@@ -6242,6 +6551,7 @@ function Play.Close(saveReason)
 	replayUI.player = nil
 	replayUI.record = nil
 	replayUI.committed = false
+	replayUI.verify = nil
 	saveState.replay = false
 	SU.musicUI.playing = false
 	SU.musicUI.currentPath = nil
@@ -9209,6 +9519,52 @@ function Play.RequestLeaderboardRefresh()
 	return ok, err
 end
 
+function Play.SelectLeaderboardRow(index)
+	if not Play.IsLeaderboardOpen() then return false end
+	return SU.boardSelectRow(index)
+end
+
+-- Select a row (default current selection / 1) and watch/fetch its replay.
+-- Opens the board panel when hidden; prints/returns the resulting status.
+function Play.WatchLeaderboardRow(index)
+	local ui = SU.boardUI
+	if index ~= nil then
+		index = tonumber(index)
+		if not index or index ~= floor(index) or index < 1 then return false, "invalid row" end
+		if not Play.IsLeaderboardOpen() then
+			if not Play.OpenLeaderboard() then return false, "open failed" end
+		end
+		SU.refreshBoardPanel()
+		local n = ui.lastQuery and ui.lastQuery.rows and #ui.lastQuery.rows or 0
+		if index > n then
+			ui.flash = "No row selected"
+			SU.refreshBoardPanel()
+			return false, "no row", ui.flash
+		end
+		ui.selected = index
+		SU.refreshBoardPanel()
+	elseif not Play.IsLeaderboardOpen() then
+		if not Play.OpenLeaderboard() then return false, "open failed" end
+	end
+	local ok, info = SU.boardWatchSelected()
+	return ok, info, ui.flash
+end
+
+function Play._GetReplayVerification()
+	local active = replayUI.verify
+	local out = nil
+	if active then
+		out = {
+			active = true, board = active.board, key = active.key,
+			name = active.name, realm = active.realm,
+			stage = active.stage, diff = active.diff,
+			reportedScore = active.reportedScore, replayScore = active.replayScore,
+			checksum = active.checksum,
+		}
+	end
+	return out, replayUI.lastVerification
+end
+
 ------------------------------------------------------------------------ inspection (tests)
 function Play.IsShown()
 	return frame ~= nil and frame:IsShown()
@@ -9405,6 +9761,8 @@ function Play._GetLeaderboardButtons()
 		pagePrev = ui.buttons.pagePrev, pageNext = ui.buttons.pageNext,
 		refresh = ui.buttons.refresh, share = ui.buttons.share,
 		back = ui.buttons.back, note = ui.note,
+		watch = ui.watch, rowButtons = ui.rowButtons,
+		selectHighlight = ui.selectHighlight,
 	}
 end
 function Play._GetLeaderboardState()
@@ -9414,13 +9772,26 @@ function Play._GetLeaderboardState()
 	if q and q.rows then
 		for i = 1, #q.rows do
 			local r = q.rows[i]
+			local key = SU.boardVerifyKey(ui.board, r.key, q.stage, q.difficulty)
+			local vr = ui.verifyResults[key]
 			rows[i] = {
 				rank = r.rank, name = r.name, realm = r.realm,
 				displayName = r.displayName, class = r.class,
 				shot = r.shot, shotName = r.shotName, score = r.score,
 				updated = r.updated, isOwn = r.isOwn and true or false,
+				key = r.key, replayState = r.replayState or "none",
+				replayChecksum = r.replayChecksum,
+				verification = (vr and vr.status) or
+					(((r.replayState == "checksum failed" or r.replayState == "replay invalid")
+						and r.replayState) or nil),
+				verificationResult = vr,
 			}
 		end
+	end
+	local label, enabled, selRow, selKey, selState = SU.boardWatchStatus(q)
+	local results = {}
+	for k, v in pairs(ui.verifyResults) do
+		results[k] = T.CopyPlain and T.CopyPlain(v) or v
 	end
 	return {
 		open = Play.IsLeaderboardOpen(),
@@ -9433,6 +9804,12 @@ function Play._GetLeaderboardState()
 		share = (T.Leaderboard and T.Leaderboard.ShareEnabled and T.Leaderboard.ShareEnabled()) or false,
 		rows = rows, flash = ui.flash,
 		statusText = ui.status and ui.status:GetText() or "",
+		selected = ui.selected or 1,
+		selectedRow = selRow,
+		watchLabel = label, watchEnabled = enabled == true,
+		verifyResults = results,
+		verificationActive = replayUI.verify ~= nil,
+		lastVerification = replayUI.lastVerification,
 	}
 end
 function Play._GetSubmenuLayout() return SU.SUBMENU_LAYOUT end

@@ -17,7 +17,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings = T.Settings
-H.eq(T.VERSION, "0.73.0", "addon version")
+H.eq(T.VERSION, "0.74.0", "addon version")
 
 -- ------------------------------------------------------------ default off
 H.eq(Settings.GetShowFps(), false, "showFps defaults off")

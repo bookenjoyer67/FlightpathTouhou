@@ -16,7 +16,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
-H.eq(T.VERSION, "0.73.0", "addon version")
+H.eq(T.VERSION, "0.74.0", "addon version")
 H.check(LB ~= nil, "leaderboard module loaded")
 H.check(Scores ~= nil and Settings ~= nil, "score and settings modules loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
@@ -675,7 +675,7 @@ do
 	local widgets = {
 		bb.tabGuild, bb.tabServer, bb.stagePrev, bb.stageNext,
 		bb.stageLabel, bb.diffPrev, bb.diffNext, bb.diffLabel,
-		bb.pagePrev, bb.pageNext, bb.pageLabel, bb.refresh, bb.share, bb.back,
+		bb.pagePrev, bb.pageNext, bb.pageLabel, bb.watch, bb.refresh, bb.share, bb.back,
 		bb.status, bb.note, bb.rows[1], bb.rows[10],
 	}
 	local rects = {}

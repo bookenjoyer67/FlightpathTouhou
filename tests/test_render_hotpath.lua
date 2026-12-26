@@ -12,7 +12,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.73.0", "addon version")
+H.eq(T.VERSION, "0.74.0", "addon version")
 
 local function validatePoolCaches(label)
 	local pools = Play._GetTexturePools()

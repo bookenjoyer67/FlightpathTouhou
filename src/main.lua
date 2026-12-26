@@ -948,23 +948,39 @@ local function stage1Command(message)
 	elseif cmd == "board" or cmd == "leaderboard" or cmd == "lb" then
 		if not T.Leaderboard then T.Print("Leaderboard module is not loaded.") return end
 		if not T.Play then T.Print("Play window module is not loaded.") return end
-		local sub = (arg:match("^%s*(%S*)") or ""):lower()
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		rest = rest or ""
 		if sub == "status" then
 			T.Print(T.Leaderboard.StatusLine("guild"))
 			T.Print(T.Leaderboard.StatusLine("server"))
+			return
+		end
+		if sub == "watch" or sub == "verify" or sub == "replay" or sub == "fetch" then
+			local rank = 1
+			if rest ~= "" then
+				local n = tonumber(rest:match("^%s*(%S+)"))
+				if not n or n ~= math.floor(n) or n < 1 then
+					T.Print("usage: /fpttouhou board " .. sub .. " [row 1-10]")
+					return
+				end
+				rank = math.floor(n)
+			end
+			local ok, info, msg = T.Play.WatchLeaderboardRow(rank)
+			T.Print(tostring(msg or (ok and "Replay playback started." or ("Replay unavailable: " .. tostring(info)))))
 			return
 		end
 		local which = nil
 		if sub == "guild" then which = "guild"
 		elseif sub == "server" or sub == "channel" then which = "server"
 		elseif sub ~= "" then
-			T.Print("usage: /fpttouhou board [guild|server|status]")
+			T.Print("usage: /fpttouhou board [guild|server|status|watch [row]|fetch [row]]")
 			return
 		end
 		if T.Play.OpenLeaderboard(which) then
 			local st = T.Play._GetLeaderboardState and T.Play._GetLeaderboardState() or {}
 			T.Print("Leaderboard opened: " .. tostring(st.board or "guild") ..
-				" board (no backend; only players using the addon in your guild/custom channel appear; scores are client-reported).")
+				" board (no backend; only players using the addon in your guild/custom channel appear; scores are client-reported; select a row and Watch/Fetch Replay to verify).")
 		else
 			T.Print("Could not open the leaderboard panel.")
 		end
@@ -1230,7 +1246,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
 		T.Print("/fpttouhou fullscreen [on|off|toggle|status] - fullscreen play window filling UIParent with aspect-preserving letterbox bars (also in the Settings panel)")
 		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
-		T.Print("/fpttouhou board [guild|server|status] - open the in-game leaderboard panel (Guild/Server tabs) or print status; no backend, cached peers only")
+		T.Print("/fpttouhou board [guild|server|status|watch [row]|fetch [row]] - open the in-game leaderboard panel (Guild/Server tabs), watch/fetch an entry's replay to verify its score, or print status; no backend, cached peers only")
 		T.Print("/fpttouhou shareboard [on|off|toggle|status] - opt in/out of broadcasting your best scores and answering leaderboard requests (also in Settings)")
 		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + leaderboard sharing + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
