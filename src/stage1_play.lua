@@ -709,6 +709,7 @@ end
 -- bullet and background cell.
 SU.drawSheetValid = {}
 SU.drawSheetPath = {}
+SU.sheetEpoch = 1
 SU.refreshDrawSheetCache = function()
 	local sheets = stageSheets()
 	local valid, paths = {}, {}
@@ -718,6 +719,7 @@ SU.refreshDrawSheetCache = function()
 			paths[k] = v.path
 		end
 	end
+	SU.sheetEpoch = (SU.sheetEpoch or 0) + 1
 	SU.drawSheetValid = valid
 	SU.drawSheetPath = paths
 end
@@ -931,6 +933,8 @@ end
 local function getPool(layerKey, sheetKey)
 	local byLayer = SU.poolLookup[layerKey]
 	local pool = byLayer and byLayer[sheetKey]
+	local epoch = SU.sheetEpoch
+	if pool and pool.epoch == epoch then return pool end
 	local path = SU.drawSheetPath[sheetKey] or sheetPath(sheetKey)
 	if not pool then
 		local key = layerKey .. ":" .. sheetKey
@@ -951,6 +955,7 @@ local function getPool(layerKey, sheetKey)
 		end
 		pool.shown = 0
 	end
+	pool.epoch = epoch
 	return pool
 end
 
@@ -1156,7 +1161,10 @@ SU.spriteLookup = function(f, spriteId)
 			info = false
 		else
 			local u0, v0, u1, v1 = spriteRegion(f, sp)
-			info = { w = sp.w, h = sp.h, u0 = u0, v0 = v0, u1 = u1, v1 = v1 }
+			info = {
+				w = sp.w, h = sp.h, hw = sp.w / 2, hh = sp.h / 2,
+				u0 = u0, v0 = v0, u1 = u1, v1 = v1,
+			}
 		end
 		cache[spriteId] = info
 	end
@@ -1183,8 +1191,12 @@ local function drawSprite(layerKey, sheetKey, spriteId, cx, cy, opts)
 end
 
 -- Allocation-free path for the per-bullet / per-item hot loops: unit scale,
--- centred, optional rotation/alpha, no opts table creation.
+-- centred, optional rotation/alpha, no opts table creation. The pool
+-- resolution (epoch-cached nested lookup) and pool-texture placement guards
+-- are inlined here (0.47.0) to avoid two function calls and 16-argument
+-- forwarding per bullet/item.
 SU.drawSpriteFast = function(layerKey, sheetKey, spriteId, cx, cy, rot, add, alpha)
+	if not SU.drawSheetValid[sheetKey] then return end
 	local f
 	if SU.fileCacheKey == sheetKey then
 		f = SU.fileCacheFile
@@ -1197,8 +1209,69 @@ SU.drawSpriteFast = function(layerKey, sheetKey, spriteId, cx, cy, rot, add, alp
 	local info = cache and cache[spriteId]
 	if info == nil and f then info = SU.spriteLookup(f, spriteId) end
 	if not info or info.w <= 0 or info.h <= 0 then return end
-	drawRect(layerKey, sheetKey, cx - info.w / 2, cy - info.h / 2, info.w, info.h,
-		info.u0, info.v0, info.u1, info.v1, 1, 1, 1, alpha or 1, -(rot or 0), add)
+	alpha = alpha or 1
+	if alpha <= 0 then return end
+	local w, h = info.w, info.h
+	local x, y = cx - info.hw, cy - info.hh
+	local byLayer = SU.poolLookup[layerKey]
+	local pool = byLayer and byLayer[sheetKey]
+	if not pool or pool.epoch ~= SU.sheetEpoch then
+		pool = getPool(layerKey, sheetKey)
+	end
+	local n = drawCounts[pool.id] + 1
+	drawCounts[pool.id] = n
+	local perf = SU.perf
+	perf.drawCalls = perf.drawCalls + 1
+	local tex = pool.items[n]
+	if not tex then tex = poolTake(pool, n) end
+	local px, py = PF_X + x, PF_Y + y
+	if tex._px ~= px or tex._py ~= py then
+		tex._px, tex._py = px, py
+		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", px, -py)
+		perf.pointUpdates = perf.pointUpdates + 1
+	end
+	if tex._w ~= w or tex._h ~= h then
+		tex._w, tex._h = w, h
+		tex:SetSize(w, h)
+		perf.sizeUpdates = perf.sizeUpdates + 1
+	end
+	local u0, v0, u1, v1 = info.u0, info.v0, info.u1, info.v1
+	if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
+		tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
+		tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+		perf.texcoordUpdates = perf.texcoordUpdates + 1
+	end
+	if tex._cr ~= 1 or tex._cg ~= 1 or tex._cb ~= 1 or tex._ca ~= alpha then
+		tex._cr, tex._cg, tex._cb, tex._ca = 1, 1, 1, alpha
+		tex:SetVertexColor(1, 1, 1, alpha)
+		perf.colorUpdates = perf.colorUpdates + 1
+	end
+	local wantBlend = add and "ADD" or "BLEND"
+	if tex._wantBlend ~= wantBlend then
+		tex._wantBlend = wantBlend
+		perf.blendUpdates = perf.blendUpdates + 1
+		if tex.SetBlendMode then
+			local ok = pcall(tex.SetBlendMode, tex, wantBlend)
+			if not ok and add then
+				pcall(tex.SetBlendMode, tex, "BLEND")
+				tex._wantBlend = "BLEND"
+			end
+		end
+	end
+	local angle = -(rot or 0)
+	if tex._rot ~= angle then
+		tex._rot = angle
+		perf.rotationUpdates = perf.rotationUpdates + 1
+		if rotationSupported and tex.SetRotation then
+			local ok = pcall(tex.SetRotation, tex, angle)
+			if not ok then rotationSupported = false end
+		end
+	end
+	if not tex._shown then
+		tex._shown = true
+		tex:Show()
+		perf.showUpdates = perf.showUpdates + 1
+	end
 end
 
 local function tintVM(vm, packed)
@@ -4152,6 +4225,7 @@ local function buildBulletTemplates()
 		local sp = vm.sprite
 		templates[i] = {
 			fileKey = fileKey,
+			file = Anm.GetFile(fileKey),
 			bulletScript = bulletScript,
 			fast = fast, normal = normal, slow = slow, donut = donut,
 			baseSprite = vm.spriteId,
@@ -5099,7 +5173,7 @@ function Play.Render()
 					-- Effective sprite offset: ECL color at spawn plus EX
 					-- instruction overrides (ids 0/4/9/11/15 mutate spriteOffset).
 					local color = floor(tonumber(b.spriteOffset) or tonumber(b.color) or 0)
-					local f = Anm.GetFile(tpl.fileKey)
+					local f = tpl.file or Anm.GetFile(tpl.fileKey)
 					local spriteId
 					if b.sprite == 7 then
 						if (b.age or 0) < 5 and color > 0 and f.sprites[tpl.baseSprite + color] then
@@ -5816,6 +5890,8 @@ function Play._GetRenderCaches()
 		allPoolCount = SU.allPoolCount,
 		drawSheetValid = SU.drawSheetValid,
 		drawSheetPath = SU.drawSheetPath,
+		sheetEpoch = SU.sheetEpoch,
+		spriteLookup = SU.spriteLookup,
 		fileCacheKey = SU.fileCacheKey,
 		compareBgQuads = SU.compareBgQuads,
 	}
