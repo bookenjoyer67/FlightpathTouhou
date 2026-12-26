@@ -4,8 +4,8 @@
 -- takeoff (when autoOpen is on), pauses on combat/loading/death, and on landing
 -- releases the keyboard and either closes the window (autoClose on) or leaves
 -- the paused card visible (autoClose off). Runs are saved on stage start,
--- pause, periodic checkpoints and landing/close as a plain-data stage-start
--- snapshot (Resume Run restarts the stage with the saved seed and resources).
+-- pause, periodic checkpoints and landing/close as a plain-data mid-stage
+-- checkpoint (Save v2 state; legacy v1 restarts at tick 0 with the saved seed and resources).
 local T = FlightpathTouhou
 local Flight = {}
 T.Flight = Flight

@@ -16,7 +16,7 @@ local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Sim, Combat, Ecl = T.StageSim, T.Combat, T.Ecl
 local Save, Settings = T.Save, T.Settings
-H.eq(T.VERSION, "0.38.0", "addon version")
+H.eq(T.VERSION, "0.39.0", "addon version")
 H.check(Save ~= nil and Settings ~= nil, "save and settings modules loaded")
 
 -- ---------------------------------------------------------- pure validation
@@ -99,7 +99,7 @@ H.eq(sim.power, 64, "stage 2 starts at 64 power")
 local rng0 = sim.rngSeed
 local saved = rawget(_G, "FlightpathTouhouDB").play.save
 H.check(saved ~= nil, "stage start captured a save")
-H.eq(saved.version, 1, "save version 1")
+H.eq(saved.version, 2, "save version 2 (mid-stage checkpoint)")
 H.eq(saved.stage, 2, "save stage 2")
 H.eq(saved.difficulty, 1, "save difficulty Normal")
 H.eq(saved.character, 0, "save character Reimu")
@@ -155,15 +155,15 @@ H.eq(Play.GetStage(), 2, "Resume Run switches to saved stage")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.stage, 2, "saved stage selection persisted")
 sim = Play._GetSim()
 combat = Play._GetCombat()
-H.eq(sim.timelineTime, 0, "stage-start resume restarts the stage timeline")
-H.eq(sim.tick, 0, "stage-start resume restarts tick 0")
+H.eq(sim.timelineTime, 0, "resumed tick-0 checkpoint restores timeline 0")
+H.eq(sim.tick, 0, "resumed tick-0 checkpoint restores tick 0")
 H.eq(sim.stageId, 2, "resumed stage 2")
 H.eq(sim.difficulty, 1, "resumed difficulty Normal")
 H.eq(sim.score, 123450, "resumed score snapshot")
 H.eq(sim.guiScore, 123450, "resumed guiScore snapshot")
 H.eq(sim.player.lives, 2, "resumed lives snapshot")
 H.eq(sim.player.bombs, 1, "resumed bombs snapshot")
-H.eq(combat.startBombs, 1, "resumed respawn bombs snapshot")
+H.eq(combat.startBombs, 3, "mid-stage checkpoint preserves respawn bombs")
 H.eq(sim.power, 96, "resumed power snapshot")
 H.eq(sim.playerPower, 96, "resumed playerPower snapshot")
 H.eq(sim.rngSeed, rng0, "resumed run reuses the saved stage-start RNG seed")

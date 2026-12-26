@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Flightpath Touhou
-## Notes: Touhou 6 on a taxi flight. v0.38.0: F4 front.anm bomb/spellcard declaration bars (source front.anm scripts 23/24 sprites 21/22 at the source pos.x/scaleX overrides, right-aligned spellcard name canvas; data pack 0.8.3 shared front.anm/front.tga; solid bars kept as old-pack fallback); v0.37.0 F4 bright-fog blending (exact source linear-fog split: c*(1-fog) base + pooled additive fogColor*fog*alpha overlay, bright Stages 3/6 now brighten toward fog colour, black-fog stages skip overlay; bgFogAdd stats + /fpttouhou perf); v0.36.0 F4 real-client render performance tuning (deterministic per-frame render stats + /fpttouhou perf [reset], pooled bg cell tables, adaptive edge-taper/256-cell-budget STD subdivision, cached allocation-free bullet/item drawing, guarded pool updates, cached HUD/footer formatting, larger pool prewarm); v0.35.0 enemy tails presentation (Remilia/Flandre bat-wing trail particles with source-exact velocity/acceleration motion, orbit reset, ANM_END script 0xa5/160+pose 161 bat-transformation switch); v0.34.0 submenu panels (Settings/Replays/Music/Ending) hide the main menu card and use opaque content-sized panels raised above the card with Back/footer close restoring the menu; stages 1-7 playable (Extra included) with 0.33.0 STD background facing/pitch/yaw projection + 3D rotations/billboards/depth fog tint, 0.32.0 menu card layout/z-order fix + English stage titles, 0.31.0 bomb-name banner (data pack 0.8.2 shared bombNames/571 text cells), 0.30.0 music room/endings/menu styling, 0.29.0 replays, 0.28.0 score files, 0.27.0 practice+Extra unlock, 0.26.0 stage-start save/Resume Run+settings, 0.25.0 all four shot types+Marisa assets, and oracle parity for all stages and shots. Optional: full mid-stage checkpoint; real-client verification of 0.22-0.37 pending.
+## Notes: Touhou 6 on a taxi flight. v0.39.0: full mid-stage checkpoint save/resume (plain-data versioned save v2 serializes ECL contexts/registers, enemies/boss pointers, enemy bullets, items, lasers, player/shot/bomb state, timeline/RNG/score and spellcard progress; periodic/pause/landing/close snapshots, Resume Run restores the exact saved tick/state; legacy v0/v1 stage-start saves still resume from tick 0; replays of resumed checkpoint runs embed the checkpoint state for exact playback); no simulation change. v0.38.0 front.anm bomb/spellcard declaration bars (source scripts 23/24 sprites 21/22 pos/scale overrides, right-aligned spellcard canvas; data pack 0.8.3 shared front.anm/front.tga); v0.37.0 bright-fog blending; v0.36.0 render perf tuning (/fpttouhou perf); v0.35.0 enemy tails; v0.34.0 submenu overlay fix; v0.33.0 STD background facing/pitch/yaw projection + 3D rotations/billboards/depth fog; v0.32.0 menu card layout + English stage titles; stages 1-7 playable with oracle parity for all stages and shots. Real-client verification of 0.22-0.39 pending.
 ## Author: Flightpath Touhou contributors
-## Version: 0.38.0
+## Version: 0.39.0
 ## SavedVariables: FlightpathTouhouDB
 ## IconTexture: Interface\AddOns\FlightpathTouhou\tex\icon
 ## X-License-Identifier: GPL-2.0-or-later
@@ -19,6 +19,7 @@ src\stage1_sim.lua
 src\stage1_combat.lua
 src\settings.lua
 src\save.lua
+src\checkpoint.lua
 src\scores.lua
 src\replay.lua
 src\musicroom.lua

@@ -1,13 +1,21 @@
--- Flightpath Touhou: plain-data stage-start run save with validation and
--- version migration. The save stores the stage/difficulty/character/shot
--- selection, the stage-start RNG seed and the run snapshot (score, lives,
--- bombs, power). Resuming restarts the saved stage from its beginning with
--- that seed and snapshot; enemy/bullet positions are not serialized.
+-- Flightpath Touhou: plain-data versioned run save with validation and
+-- migration. Version 2 stores the stage/difficulty/character/shot selection,
+-- the stage-start RNG seed, the run header (score/lives/bombs/power/tick) and
+-- the full mid-stage checkpoint state from src/checkpoint.lua (ECL contexts/
+-- registers, enemies, bullets, items, lasers, player state, timeline). Legacy
+-- v0/v1 saves without a state restart the stage from tick 0 with the saved
+-- seed and resources.
 local T = FlightpathTouhou
 local Save = {}
 T.Save = Save
 
-Save.VERSION = 1
+Save.VERSION = 2
+
+-- Identity cache for the normalized save currently stored in SavedVariables.
+-- Save.Read is called from UI refresh paths every frame; returning the
+-- already-validated table avoids re-validating/copying the mid-stage state
+-- on each call. Any externally replaced save table is validated normally.
+local lastNormalized = nil
 
 local VALID_REASONS = {
 	start = true, checkpoint = true, pause = true, landing = true,
@@ -54,6 +62,7 @@ local function migrate(raw)
 	if not isInt(version) or version < 0 then return nil, "invalid version" end
 	if version > Save.VERSION then return nil, "unsupported future version" end
 	if version == 0 then
+		-- Legacy v0 draft shape -> v1 stage-start snapshot (no mid-stage state).
 		return {
 			version = 1,
 			stage = raw.stage,
@@ -101,8 +110,9 @@ local function validateFields(r, stageExists)
 	if not isFiniteNumber(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end
 	local reason = r.reason
 	if type(reason) ~= "string" or not VALID_REASONS[reason] then reason = "checkpoint" end
-	return {
-		version = 1,
+	local isV2 = r.version == 2
+	local out = {
+		version = isV2 and 2 or 1,
 		stage = stage,
 		difficulty = difficulty,
 		character = character,
@@ -116,6 +126,16 @@ local function validateFields(r, stageExists)
 		savedAt = savedAt,
 		reason = reason,
 	}
+	if isV2 then
+		if r.state == nil then return nil, "missing mid-stage checkpoint state" end
+		if not (T.Checkpoint and T.Checkpoint.Validate) then
+			return nil, "checkpoint module not loaded"
+		end
+		local state, err = T.Checkpoint.Validate(r.state, out, stageExists)
+		if not state then return nil, err or "invalid checkpoint state" end
+		out.state = state
+	end
+	return out
 end
 
 function Save.Validate(raw, stageExists)
@@ -123,7 +143,9 @@ function Save.Validate(raw, stageExists)
 	if not isPlainData(raw) then return nil, "not plain data" end
 	local migrated, err = migrate(raw)
 	if not migrated then return nil, err end
-	return validateFields(migrated, stageExists)
+	local save, verr = validateFields(migrated, stageExists)
+	if save then lastNormalized = save end
+	return save, verr
 end
 
 function Save.Capture(sim, meta)
@@ -149,13 +171,38 @@ function Save.Capture(sim, meta)
 		savedAt = meta.savedAt or now,
 		reason = meta.reason or "checkpoint",
 	}
-	return Save.Validate(raw, nil)
+	if Save.VERSION == 2 and T.Checkpoint and T.Checkpoint.Capture then
+		local ok, state = pcall(T.Checkpoint.Capture, sim)
+		if ok and type(state) == "table" then
+			raw.state = state
+		else
+			raw.version = 1
+		end
+	end
+	local save = Save.Validate(raw, nil)
+	if not save and raw.state ~= nil then
+		-- Fall back to a stage-start snapshot if the full state failed
+		-- validation for any reason; never write a corrupt save.
+		raw.version = 1
+		raw.state = nil
+		save = Save.Validate(raw, nil)
+	end
+	return save
 end
 
 function Save.Read(db, stageExists)
 	if type(db) ~= "table" or type(db.play) ~= "table" then return nil end
 	local raw = db.play.save
 	if raw == nil then return nil end
+	if lastNormalized ~= nil and raw == lastNormalized then
+		if stageExists and not stageExists(raw.stage) then
+			db.play.save = nil
+			lastNormalized = nil
+			Save.lastError = "stage not in pack"
+			return nil
+		end
+		return raw
+	end
 	local save, err = Save.Validate(raw, stageExists)
 	if not save then
 		db.play.save = nil
@@ -180,6 +227,7 @@ end
 function Save.Clear(db)
 	if type(db) == "table" and type(db.play) == "table" then
 		db.play.save = nil
+		lastNormalized = nil
 	end
 end
 

@@ -16,7 +16,7 @@ local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
 local MusicRoom, Ending = T.MusicRoom, T.Ending
 local db = rawget(_G, "FlightpathTouhouDB")
 
-H.eq(T.VERSION, "0.38.0", "addon version")
+H.eq(T.VERSION, "0.39.0", "addon version")
 H.check(MusicRoom ~= nil, "music room module loaded")
 H.check(Ending ~= nil, "ending module loaded")
 

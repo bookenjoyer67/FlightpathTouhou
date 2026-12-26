@@ -63,7 +63,7 @@ local pools = {}
 local warmFrame, warmTextures = nil, {}
 local preloadStats = { stage = nil, sheets = 0, added = 0 }
 
--- Settings panel widgets, stage-start save helpers and periodic save state
+-- Settings panel widgets, mid-stage save helpers and periodic save state
 -- (kept in tables so the module stays within Lua 5.1's 200-local limit).
 local settingsUI = { buttons = {}, keyRows = {} }
 local saveState = { checkpointTimer = 0, interval = 300, seed = nil }
@@ -276,15 +276,19 @@ local function saveShotName(save)
 end
 
 function SU.saveSummaryLine(save)
-	return string.format("Stage %d  -  %s  -  %s  -  Score %s  Lives %d  Bombs %d  Power %d",
+	local extra = ""
+	if save.state then extra = string.format("  -  Tick %d (mid-stage checkpoint)", floor(save.tick or 0)) end
+	return string.format("Stage %d  -  %s  -  %s  -  Score %s  Lives %d  Bombs %d  Power %d%s",
 		save.stage, saveDifficultyName(save), saveShotName(save), formatScore(save.score),
-		save.lives, save.bombs, save.power)
+		save.lives, save.bombs, save.power, extra)
 end
 
 function SU.saveSummary(save)
-	return string.format("Saved run: %s\nScore %s   Lives %d   Bombs %d   Power %d",
+	local extra = ""
+	if save.state then extra = string.format("   Tick %d", floor(save.tick or 0)) end
+	return string.format("Saved run: %s\nScore %s   Lives %d   Bombs %d   Power %d%s",
 		string.format("Stage %d  -  %s  -  %s", save.stage, saveDifficultyName(save), saveShotName(save)),
-		formatScore(save.score), save.lives, save.bombs, save.power)
+		formatScore(save.score), save.lives, save.bombs, save.power, extra)
 end
 
 function SU.currentKeys()
@@ -2986,20 +2990,29 @@ local function newSimulation(opts)
 		score = restored and floor(restored.score or 0) or 0, power = power,
 	})
 	if restored then
-		local sc = floor(restored.score or 0)
-		sim.score = sc
-		sim.guiScore = sc
-		sim.nextScoreIncrement = 0
-		if (sim.highScore or 0) < sc then sim.highScore = sc end
-		sim.power = power
-		sim.playerPower = power
-		-- Do not re-award extend lives whose score thresholds were already
-		-- passed in the saved run.
-		local earned = (sim.difficulty >= 4) and (#Sim.EXTRA_LIVES_SCORES - 1) or 0
-		while earned < #Sim.EXTRA_LIVES_SCORES and Sim.EXTRA_LIVES_SCORES[earned + 1] <= sc do
-			earned = earned + 1
+		local restoredFromCheckpoint = false
+		if type(restored.state) == "table" and T.Checkpoint and T.Checkpoint.Restore then
+			local ok, applied = pcall(T.Checkpoint.Restore, sim, combat, restored.state)
+			restoredFromCheckpoint = ok and applied == true
 		end
-		sim.livesEarned = earned
+		if not restoredFromCheckpoint then
+			-- Legacy v1 stage-start snapshot (or checkpoint fallback): restart
+			-- the stage from tick 0 with the saved score/lives/bombs/power.
+			local sc = floor(restored.score or 0)
+			sim.score = sc
+			sim.guiScore = sc
+			sim.nextScoreIncrement = 0
+			if (sim.highScore or 0) < sc then sim.highScore = sc end
+			sim.power = power
+			sim.playerPower = power
+			-- Do not re-award extend lives whose score thresholds were already
+			-- passed in the saved run.
+			local earned = (sim.difficulty >= 4) and (#Sim.EXTRA_LIVES_SCORES - 1) or 0
+			while earned < #Sim.EXTRA_LIVES_SCORES and Sim.EXTRA_LIVES_SCORES[earned + 1] <= sc do
+				earned = earned + 1
+			end
+			sim.livesEarned = earned
+		end
 	end
 	sim.input = {}
 	saveState.seed = seed
@@ -3026,6 +3039,9 @@ local function newSimulation(opts)
 					bombs = floor(restored.bombs or 3),
 					power = floor(restored.power or 0),
 				}
+				if type(restored.state) == "table" then
+					restoreMeta.state = T.CopyPlain(restored.state)
+				end
 			end
 			replayUI.mode = "record"
 			replayUI.record = nil
@@ -3680,6 +3696,29 @@ local function ensureVisual()
 	-- bar, sprite 21) and script 24 (enemy spellcard bar, sprite 22).
 	v.bombBgVM = Anm.NewVM("front", 23)
 	v.spellBgVM = Anm.NewVM("front", 24)
+	-- Mid-stage checkpoint resume: rebuild enemy ANM VMs from the restored
+	-- enemy records (ANM_SET_MAIN / slots) and start the visual clock at the
+	-- restored game tick instead of replaying an empty event log from tick 0.
+	if sim._checkpointResumed then
+		sim._checkpointResumed = nil
+		for i = 1, #sim.enemies do
+			local e = sim.enemies[i]
+			if e.anmMain then
+				local st = { slots = {}, poseFlags = 0xff }
+				st.main = Anm.NewVM(enemyAnmFileKey(e.anmMain), e.anmMain)
+				if type(e.anmSlots) == "table" then
+					for key, script in pairs(e.anmSlots) do
+						if type(script) == "number" then
+							st.slots[key] = Anm.NewVM(enemyAnmFileKey(script), script)
+						end
+					end
+				end
+				v.enemyVMs[e] = st
+			end
+		end
+		v.tick = sim.tick or 0
+		v._restored = true
+	end
 	visual = v
 	return v
 end
@@ -4209,6 +4248,10 @@ end
 local function advanceVisuals()
 	local v = ensureVisual()
 	if not v then return nil end
+	if v._restored then
+		v._restored = false
+		stepVisualTick(v, v.tick)
+	end
 	-- Visuals run on game ticks, not timelineTime: the source timeline clock
 	-- freezes during BOSS_WAIT for the whole boss fight (and during dialogue),
 	-- but ANM scripts, player animation, particles, SFX and bullet VMs must

@@ -1,8 +1,9 @@
 -- Flightpath Touhou: deterministic plain-data replays.
 --
 -- A replay stores the stage/difficulty/character/shot selection, the
--- stage-start RNG seed, an optional restored stage-start snapshot (for runs
--- resumed from the saved run), and compressed per-tick input masks plus the
+-- stage-start RNG seed, an optional restore snapshot for runs resumed from a
+-- save (resources, plus the embedded mid-stage checkpoint state for Save v2
+-- runs), and compressed per-tick input masks plus the
 -- simulation ticks at which dialogue was dismissed. The 60 Hz simulation is
 -- deterministic for a fixed seed and input stream, so replaying the same
 -- inputs at the same simulation ticks reproduces the run exactly.
@@ -113,6 +114,9 @@ function Replay.NewRecorder(meta)
 			bombs = floor(tonumber(restore.bombs) or 3),
 			power = floor(tonumber(restore.power) or 0),
 		}
+		if type(restore.state) == "table" and T.CopyPlain then
+			recRestore.state = T.CopyPlain(restore.state)
+		end
 	end
 	return {
 		stage = floor(tonumber(meta.stage) or 1),
@@ -154,7 +158,7 @@ function Replay.RecordAdvance(rec, tick)
 	list[#list + 1] = tick
 end
 
-local function normalizeRestore(raw)
+local function normalizeRestore(raw, meta, stageExists)
 	if raw == nil then return nil end
 	if type(raw) ~= "table" then return nil end
 	local score = raw.score
@@ -165,12 +169,21 @@ local function normalizeRestore(raw)
 	if not isInt(bombs) or bombs < 0 or bombs > 8 then return nil end
 	local power = raw.power
 	if not isInt(power) or power < 0 or power > 128 then return nil end
-	return {
+	local out = {
 		score = floor(score),
 		lives = lives,
 		bombs = bombs,
 		power = power,
 	}
+	if raw.state ~= nil then
+		if type(raw.state) ~= "table" or not (T.Checkpoint and T.Checkpoint.Validate) then
+			return nil
+		end
+		local state = T.Checkpoint.Validate(raw.state, meta, stageExists)
+		if not state then return nil end
+		out.state = state
+	end
+	return out
 end
 
 -- Validate and normalize a replay record. Returns a fresh plain-data table
@@ -231,7 +244,9 @@ function Replay.Validate(raw, stageExists)
 
 	local restore = nil
 	if raw.restore ~= nil then
-		restore = normalizeRestore(raw.restore)
+		restore = normalizeRestore(raw.restore, {
+			stage = stage, difficulty = difficulty, character = character, shot = shot,
+		}, stageExists)
 		if not restore then return nil, "invalid restore snapshot" end
 	end
 
