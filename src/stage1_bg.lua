@@ -841,34 +841,6 @@ end
 
 function Bg.CollectQuads(bg, out)
 	out = out or {}
-	local CAM_ = CAM
-	local floorL = floor
-	local jobPoolL = jobPool
-	local refineJobsL = refineJobs
-	local gX_, gY_, gZ_, gSx_, gSy_, gU_, gV_ = gX, gY, gZ, gSx, gSy, gU, gV
-	local viewW, viewH = Bg.VIEW_W, Bg.VIEW_H
-	local min, max, abs = math.min, math.max, math.abs
-	local sqrt, ceil = math.sqrt, math.ceil
-	local halfW, halfH = viewW * 0.5, viewH * 0.5
-	local NEAR = Bg.NEAR
-	local used = 0
-	local budget = tonumber(Bg.CELL_BUDGET) or 256
-	local tolerance = tonumber(Bg.CELL_TOLERANCE) or 1.25
-	local substepTolerance = tonumber(Bg.SUBSTEP_TOLERANCE) or 0
-	local maxSubGrid = floorL(tonumber(Bg.MAX_SUBGRID) or 6)
-	if maxSubGrid < 1 then maxSubGrid = 1 end
-	local maxSubStrips = floorL(tonumber(Bg.MAX_SUBSTRIPS) or 8)
-	if maxSubStrips < 1 then maxSubStrips = 1 end
-	local maxStrips = Bg.MAX_STRIPS
-	local maxGrid = Bg.MAX_GRID
-	local tol2 = 2 * tolerance
-	local substepOn = substepTolerance > 0
-	local sub2 = 2 * substepTolerance
-	local coarsened, dropped, refined, culled, instCulled = 0, 0, 0, 0, 0
-	local positionCull = Bg.QUAD_CULL ~= false
-	local instanceCull = Bg.INSTANCE_CULL ~= false
-	local fogNear = tonumber(bg.fogNear) or 200
-	local fogFar = tonumber(bg.fogFar) or 500
 	jobCountL = 0
 	refineCountL = 0
 	-- Unchanged-frame cache (0.57.0): Play passes the same persistent output
@@ -878,18 +850,21 @@ function Bg.CollectQuads(bg, out)
 	-- rebuilds normally (including cull toggles, instance moves, statics rebuilds
 	-- and Bg.Step object animation). The facing inputs are compared directly so
 	-- a cache hit skips buildCamera's sqrt/normalization work as well (0.58.0).
+	-- Config globals are compared raw (0.77.0) so a hit skips every tonumber/
+	-- floor/validation local used only for projection/emission.
 	local cacheData = bg._cacheData
 	local cacheHit = out._bgOwner == bg and bg._cacheOut == out and cacheData ~= nil
 	if cacheHit then
 		if bg._cachePosX ~= bg.posX or bg._cachePosY ~= bg.posY or bg._cachePosZ ~= bg.posZ
 			or bg._cacheFacingX ~= bg.facingX or bg._cacheFacingY ~= bg.facingY
 			or bg._cacheFacingZ ~= bg.facingZ
-			or bg._cacheFogNear ~= fogNear or bg._cacheFogFar ~= fogFar
-			or bg._cacheBudget ~= budget or bg._cacheTolerance ~= tolerance
-			or bg._cacheSubstep ~= substepTolerance or bg._cacheMaxSubGrid ~= maxSubGrid
-			or bg._cacheMaxSubStrips ~= maxSubStrips or bg._cacheMaxStrips ~= maxStrips
-			or bg._cacheMaxGrid ~= maxGrid or bg._cacheNEAR ~= NEAR
-			or bg._cachePosCull ~= positionCull or bg._cacheInstCull ~= instanceCull
+			or bg._cacheRawFogNear ~= bg.fogNear or bg._cacheRawFogFar ~= bg.fogFar
+			or bg._cacheRawBudget ~= Bg.CELL_BUDGET or bg._cacheRawTolerance ~= Bg.CELL_TOLERANCE
+			or bg._cacheRawSubstep ~= Bg.SUBSTEP_TOLERANCE or bg._cacheRawMaxSubGrid ~= Bg.MAX_SUBGRID
+			or bg._cacheRawMaxSubStrips ~= Bg.MAX_SUBSTRIPS or bg._cacheMaxStrips ~= Bg.MAX_STRIPS
+			or bg._cacheMaxGrid ~= Bg.MAX_GRID or bg._cacheNEAR ~= Bg.NEAR
+			or bg._cachePosCull ~= (Bg.QUAD_CULL ~= false)
+			or bg._cacheInstCull ~= (Bg.INSTANCE_CULL ~= false)
 			or bg._cacheSceneRev ~= (bg._sceneRev or 0) then
 			cacheHit = false
 		end
@@ -916,10 +891,11 @@ function Bg.CollectQuads(bg, out)
 		if #insts ~= cacheData.instN then
 			cacheHit = false
 		else
-			local posA, idA = cacheData.instPos, cacheData.instId
+			local posA = cacheData.instPos
 			for ii = 1, #insts do
-				local inst = insts[ii]
-				if inst.pos ~= posA[ii] or inst.id ~= idA[ii] then
+				-- STD instance ids are immutable data-pack metadata; only the
+				-- placement pos table can be replaced at runtime (0.77.0).
+				if insts[ii].pos ~= posA[ii] then
 					cacheHit = false
 					break
 				end
@@ -940,6 +916,34 @@ function Bg.CollectQuads(bg, out)
 		st.substepTolerance = cs.substepTolerance
 		return out
 	end
+	local floorL = floor
+	local budget = tonumber(Bg.CELL_BUDGET) or 256
+	local tolerance = tonumber(Bg.CELL_TOLERANCE) or 1.25
+	local substepTolerance = tonumber(Bg.SUBSTEP_TOLERANCE) or 0
+	local maxSubGrid = floorL(tonumber(Bg.MAX_SUBGRID) or 6)
+	if maxSubGrid < 1 then maxSubGrid = 1 end
+	local maxSubStrips = floorL(tonumber(Bg.MAX_SUBSTRIPS) or 8)
+	if maxSubStrips < 1 then maxSubStrips = 1 end
+	local maxStrips = Bg.MAX_STRIPS
+	local maxGrid = Bg.MAX_GRID
+	local NEAR = Bg.NEAR
+	local positionCull = Bg.QUAD_CULL ~= false
+	local instanceCull = Bg.INSTANCE_CULL ~= false
+	local fogNear = tonumber(bg.fogNear) or 200
+	local fogFar = tonumber(bg.fogFar) or 500
+	local CAM_ = CAM
+	local jobPoolL = jobPool
+	local refineJobsL = refineJobs
+	local gX_, gY_, gZ_, gSx_, gSy_, gU_, gV_ = gX, gY, gZ, gSx, gSy, gU, gV
+	local viewW, viewH = Bg.VIEW_W, Bg.VIEW_H
+	local min, max, abs = math.min, math.max, math.abs
+	local sqrt, ceil = math.sqrt, math.ceil
+	local halfW, halfH = viewW * 0.5, viewH * 0.5
+	local used = 0
+	local tol2 = 2 * tolerance
+	local substepOn = substepTolerance > 0
+	local sub2 = 2 * substepTolerance
+	local coarsened, dropped, refined, culled, instCulled = 0, 0, 0, 0, 0
 	local cam = buildCamera(bg)
 	-- Localized camera basis for the hot projection/cell loops: inlining the
 	-- toCam/projWorld math avoids ~1500 Lua function calls and repeated
@@ -2579,7 +2583,7 @@ end
 	stats.substepTolerance = substepTolerance
 	if not cacheData then
 		cacheData = { objActive = {}, objQuads = {}, objStaticsDirty = {}, objGeomDirty = {},
-			instPos = {}, instId = {} }
+			instPos = {} }
 		bg._cacheData = cacheData
 	end
 	local objs = bg.objects
@@ -2596,15 +2600,15 @@ end
 	for ii = 1, #insts do
 		local inst = insts[ii]
 		cacheData.instPos[ii] = inst.pos
-		cacheData.instId[ii] = inst.id
 	end
 	bg._cacheOut = out
 	out._bgOwner = bg
 	bg._cachePosX, bg._cachePosY, bg._cachePosZ = bg.posX, bg.posY, bg.posZ
 	bg._cacheFacingX, bg._cacheFacingY, bg._cacheFacingZ = bg.facingX, bg.facingY, bg.facingZ
-	bg._cacheFogNear, bg._cacheFogFar = fogNear, fogFar
-	bg._cacheBudget, bg._cacheTolerance, bg._cacheSubstep = budget, tolerance, substepTolerance
-	bg._cacheMaxSubGrid, bg._cacheMaxSubStrips = maxSubGrid, maxSubStrips
+	bg._cacheRawFogNear, bg._cacheRawFogFar = bg.fogNear, bg.fogFar
+	bg._cacheRawBudget, bg._cacheRawTolerance = Bg.CELL_BUDGET, Bg.CELL_TOLERANCE
+	bg._cacheRawSubstep = Bg.SUBSTEP_TOLERANCE
+	bg._cacheRawMaxSubGrid, bg._cacheRawMaxSubStrips = Bg.MAX_SUBGRID, Bg.MAX_SUBSTRIPS
 	bg._cacheMaxStrips, bg._cacheMaxGrid = maxStrips, maxGrid
 	bg._cacheNEAR = NEAR
 	bg._cachePosCull, bg._cacheInstCull = positionCull, instanceCull

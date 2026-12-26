@@ -2177,6 +2177,7 @@ local function tintVM(vm, packed)
 	local b = packed % 256
 	if a == 0 and r == 0 and g == 0 and b == 0 then a, r, g, b = 255, 255, 255, 255 end
 	vm.r, vm.g, vm.b, vm.a = r, g, b, a
+	vm._geoRev = (vm._geoRev or 0) + 1
 	vm.fadeInitR, vm.fadeInitG, vm.fadeInitB, vm.fadeInitA = r, g, b, a
 	if (vm.alphaEnd or 0) > 0 then
 		vm.fadeFinalR, vm.fadeFinalG, vm.fadeFinalB = r, g, b
@@ -2185,9 +2186,6 @@ end
 
 local function drawVM(layerKey, vm, wx, wy, opts)
 	if not vm or not vm.visible then return end
-	local sp = vm.sprite
-	local sf = vm.spriteFile
-	if not sp or not sf then return end
 	opts = opts or SU.emptyOpts
 	local isDef = opts == SU.emptyOpts
 	local epoch = SU.sheetEpoch
@@ -2200,9 +2198,7 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 	local d = isDef and vm._defCache or vm._drawCache
 	local sx, sy, px, py, rot, add
 	local hit = false
-	if d and d.sp == sp and d.sf == sf
-		and d.ss == vm.spriteSheet and d.vf == vm.file
-		and d.al == vm.anchorLeft and d.at == vm.anchorTop
+	if d and d.geoRev == vm._geoRev
 		and d.rIn == vm.r and d.gIn == vm.g and d.bIn == vm.b and d.aIn == vm.a
 		and d.rotIn == vm.rotationZ and d.addIn == vm.blendAdd
 		and d.layerKey == layerKey and d.epoch == epoch then
@@ -2296,6 +2292,9 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 		return
 	end
 	-- Cache miss: compute the full draw inputs.
+	local sp = vm.sprite
+	local sf = vm.spriteFile
+	if not sp or not sf then return end
 	local sheetKey = vm.spriteSheet or sf
 	local f = vm.file or Anm.GetFile(sf)
 	if not f or not sheetKey then return end
@@ -2427,6 +2426,7 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 		if isDef then vm._defCache = d else vm._drawCache = d end
 	end
 	d.sp, d.f, d.tw, d.th = sp, f, texW, texH
+	d.geoRev = vm._geoRev
 	d.sf, d.ss, d.vf = sf, vm.spriteSheet, vm.file
 	d.pid = pool.id
 	d.items = pool.items
@@ -2452,16 +2452,11 @@ end
 -- vm._defCache for the next hit.
 local function drawVMDef(layerKey, vm, wx, wy)
 	if not vm or not vm.visible then return end
-	local sp = vm.sprite
-	local sf = vm.spriteFile
-	if not sp or not sf then return end
 	local epoch = SU.sheetEpoch
 	local d = vm._defCache
-	if d and d.sp == sp and d.sf == sf
-		and d.ss == vm.spriteSheet and d.vf == vm.file
-		and d.al == vm.anchorLeft and d.at == vm.anchorTop
-		and d.rIn == vm.r and d.gIn == vm.g and d.bIn == vm.b and d.aIn == vm.a
-		and d.rotIn == vm.rotationZ and d.addIn == vm.blendAdd
+	if d and d.geoRev == vm._geoRev
+		and d.aIn == vm.a
+		and d.rotIn == vm.rotationZ
 		and d.layerKey == layerKey and d.epoch == epoch
 		and d.sx == vm.scaleX and d.sy == vm.scaleY then
 		local pool = d.pool
@@ -2553,31 +2548,25 @@ SU.drawFxList = function(fx)
 			fxCount = fxCount + 1
 			if e.kind == 19 then tails = tails + 1 end
 			if vm.visible then
-				local sp = vm.sprite
-				local sf = vm.spriteFile
-				if sp and sf then
-					local d = vm._defCache
-					if d and d.sp == sp and d.sf == sf
-						and d.ss == vm.spriteSheet and d.vf == vm.file
-						and d.al == vm.anchorLeft and d.at == vm.anchorTop
-						and d.rIn == vm.r and d.gIn == vm.g and d.bIn == vm.b and d.aIn == vm.a
-						and d.rotIn == vm.rotationZ and d.addIn == vm.blendAdd
-						and d.epoch == epoch
-						and d.sx == vm.scaleX and d.sy == vm.scaleY then
-						local pid = d.pid
-						local idx = dc[pid] + 1
-						local tex = d.items[idx]
-						local px = e.pos1x + d.xOff
-						local py = e.pos1y + d.yOff
-						if tex and tex._bToken == d.token
-							and tex._px == px and tex._py == py then
-							dc[pid] = idx
-						else
-							drawVMDef("fx", vm, e.pos1x, e.pos1y)
-						end
+				local d = vm._defCache
+				if d and d.geoRev == vm._geoRev
+					and d.aIn == vm.a
+					and d.rotIn == vm.rotationZ
+					and d.epoch == epoch
+					and d.sx == vm.scaleX and d.sy == vm.scaleY then
+					local pid = d.pid
+					local idx = dc[pid] + 1
+					local tex = d.items[idx]
+					local px = e.pos1x + d.xOff
+					local py = e.pos1y + d.yOff
+					if tex and tex._bToken == d.token
+						and tex._px == px and tex._py == py then
+						dc[pid] = idx
 					else
 						drawVMDef("fx", vm, e.pos1x, e.pos1y)
 					end
+				else
+					drawVMDef("fx", vm, e.pos1x, e.pos1y)
 				end
 			end
 		end
@@ -7118,6 +7107,7 @@ local function applySpawnOffset(vm, tpl, color)
 			vm.spriteId = id
 			vm.sprite = f.sprites[id]
 			vm.spriteSheet = f.sheet or vm.spriteFile
+			vm._geoRev = (vm._geoRev or 0) + 1
 		end
 	end
 end
@@ -8132,17 +8122,24 @@ local function newBulletFrame()
 	return {
 		valid = false, snapN = 0,
 		r1 = {}, sp1 = {}, co1 = {}, x1 = {}, y1 = {}, te1 = {}, la1 = {}, xo1 = {}, yo1 = {}, in1 = {},
-		n1 = 0,
+		n1 = 0, v1 = 0,
 		r2 = {}, sp2 = {}, co2 = {}, x2 = {}, y2 = {}, te2 = {}, la2 = {}, xo2 = {}, yo2 = {}, in2 = {}, ang2 = {},
-		n2 = 0,
+		n2 = 0, v2 = 0,
 		r3 = {}, sp3 = {}, co3 = {}, x3 = {}, y3 = {}, te3 = {}, la3 = {}, xo3 = {}, yo3 = {}, in3 = {},
 		ang3 = {}, age3 = {},
-		n3 = 0,
+		n3 = 0, v3 = 0,
+		-- Off-screen capture buffers (0.77.0): active entries are packed
+		-- visible-first in the category arrays so the continuous loop never
+		-- branches on texture presence for visible bullets.
+		or1 = {}, osp1 = {}, oco1 = {}, ox1 = {}, oy1 = {},
+		or2 = {}, osp2 = {}, oco2 = {}, ox2 = {}, oy2 = {}, oang2 = {},
+		or3 = {}, osp3 = {}, oco3 = {}, ox3 = {}, oy3 = {}, oang3 = {}, oage3 = {},
 		inactive = {}, inactiveN = 0,
 		probeRef = nil, pRef = nil, pSprite = nil, pCol = nil, pAngle = nil, pAge = nil,
 		mainId = nil, fxId = nil, mainPool = nil, fxPool = nil, epoch = nil,
 		pool = nil, mainStart = nil, fxStart = nil, endMain = nil, endFx = nil,
 		enemyBulletsN = 0, poolN = nil,
+		cont = false,
 	}
 end
 
@@ -8178,13 +8175,158 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 		-- snapshot arrays 0.76.0): each category's snapshot fields live in
 		-- plain arrays so the hot validation loop avoids per-bullet snapshot
 		-- table indirection. Non-rotating bullets still skip angle/age reads.
-		if hit then
+		-- Continuous-motion fast path (0.77.0): once a frame has moved bullets,
+		-- visible pooled textures already carry the previous top-left, so the
+		-- next frames compare the desired top-left directly against the
+		-- texture instead of snapshotting x/y for every moved bullet. A frame
+		-- with no movement repopulates the steady snapshot arrays and returns
+		-- to the steady validation loop.
+		if hit and fc.cont then
+			local maxX, maxY = PF_W + 64, PF_H + 64
+			local layer = bulletLayer
+			local r1, sp1, co1, x1, y1 = fc.r1, fc.sp1, fc.co1, fc.x1, fc.y1
+			local te1, xo1, yo1 = fc.te1, fc.xo1, fc.yo1
+			local v1, n1 = fc.v1, fc.n1
+			for i = 1, v1 do
+				local b = r1[i]
+				if not b.active or b.state ~= 1 or b.sprite ~= sp1[i]
+					or b.spriteOffset ~= co1[i] then
+					hit = false; fc.probeRef = b; break
+				end
+				local bx, by = b.x, b.y
+				local tex = te1[i]
+				local px, py = xo1[i] + bx, yo1[i] + by
+				if tex._px ~= px or tex._py ~= py then
+					if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+						hit = false; fc.probeRef = b; break
+					end
+					tex._px, tex._py = px, py
+					tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
+					pu = pu + 1
+				end
+			end
+			if hit then
+				for i = v1 + 1, n1 do
+					local b = r1[i]
+					if not b.active or b.state ~= 1 or b.sprite ~= sp1[i]
+						or b.spriteOffset ~= co1[i] then
+						hit = false; fc.probeRef = b; break
+					end
+					local bx, by = b.x, b.y
+					if bx ~= x1[i] or by ~= y1[i] then
+						moved = true
+						if bx > -64 and bx < maxX and by > -64 and by < maxY then
+							hit = false; fc.probeRef = b; break
+						end
+						x1[i], y1[i] = bx, by
+					end
+				end
+			end
+			if hit then
+				local r2, sp2, co2, x2, y2 = fc.r2, fc.sp2, fc.co2, fc.x2, fc.y2
+				local te2, xo2, yo2, ang2 = fc.te2, fc.xo2, fc.yo2, fc.ang2
+				local v2, n2 = fc.v2, fc.n2
+				for i = 1, v2 do
+					local b = r2[i]
+					if not b.active or b.state ~= 1 or b.sprite ~= sp2[i]
+						or b.spriteOffset ~= co2[i] or b.angle ~= ang2[i] then
+						hit = false; fc.probeRef = b; break
+					end
+					local bx, by = b.x, b.y
+					local tex = te2[i]
+					local px, py = xo2[i] + bx, yo2[i] + by
+					if tex._px ~= px or tex._py ~= py then
+						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+							hit = false; fc.probeRef = b; break
+						end
+						tex._px, tex._py = px, py
+						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
+						pu = pu + 1
+					end
+				end
+				if hit then
+					for i = v2 + 1, n2 do
+						local b = r2[i]
+						if not b.active or b.state ~= 1 or b.sprite ~= sp2[i]
+							or b.spriteOffset ~= co2[i] or b.angle ~= ang2[i] then
+							hit = false; fc.probeRef = b; break
+						end
+						local bx, by = b.x, b.y
+						if bx ~= x2[i] or by ~= y2[i] then
+							moved = true
+							if bx > -64 and bx < maxX and by > -64 and by < maxY then
+								hit = false; fc.probeRef = b; break
+							end
+							x2[i], y2[i] = bx, by
+						end
+					end
+				end
+			end
+			if hit then
+				local r3, sp3, co3, x3, y3 = fc.r3, fc.sp3, fc.co3, fc.x3, fc.y3
+				local te3, xo3, yo3 = fc.te3, fc.xo3, fc.yo3
+				local ang3, age3 = fc.ang3, fc.age3
+				local v3, n3 = fc.v3, fc.n3
+				for i = 1, v3 do
+					local b = r3[i]
+					local sa = ang3[i]
+					if not b.active or b.state ~= 1 or b.sprite ~= sp3[i]
+						or b.spriteOffset ~= co3[i] or b.age ~= age3[i]
+						or (sa and b.angle ~= sa) then
+						hit = false; fc.probeRef = b; break
+					end
+					local bx, by = b.x, b.y
+					local tex = te3[i]
+					local px, py = xo3[i] + bx, yo3[i] + by
+					if tex._px ~= px or tex._py ~= py then
+						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+							hit = false; fc.probeRef = b; break
+						end
+						tex._px, tex._py = px, py
+						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
+						pu = pu + 1
+					end
+				end
+				if hit then
+					for i = v3 + 1, n3 do
+						local b = r3[i]
+						local sa = ang3[i]
+						if not b.active or b.state ~= 1 or b.sprite ~= sp3[i]
+							or b.spriteOffset ~= co3[i] or b.age ~= age3[i]
+							or (sa and b.angle ~= sa) then
+							hit = false; fc.probeRef = b; break
+						end
+						local bx, by = b.x, b.y
+						if bx ~= x3[i] or by ~= y3[i] then
+							moved = true
+							if bx > -64 and bx < maxX and by > -64 and by < maxY then
+								hit = false; fc.probeRef = b; break
+							end
+							x3[i], y3[i] = bx, by
+						end
+					end
+				end
+			end
+			if hit then
+				if pu > 0 then moved = true end
+				if not moved then
+					-- No bullet moved this frame: repopulate the steady x/y
+					-- snapshot from the current positions and leave continuous mode.
+					for i = 1, v1 do local b = r1[i]; x1[i], y1[i] = b.x, b.y end
+					local r2, x2, y2 = fc.r2, fc.x2, fc.y2
+					for i = 1, fc.v2 do local b = r2[i]; x2[i], y2[i] = b.x, b.y end
+					local r3, x3, y3 = fc.r3, fc.x3, fc.y3
+					for i = 1, fc.v3 do local b = r3[i]; x3[i], y3[i] = b.x, b.y end
+					fc.cont = false
+				end
+			end
+		elseif hit then
 			local maxX, maxY = PF_W + 64, PF_H + 64
 			local r1, sp1, co1, x1, y1 = fc.r1, fc.sp1, fc.co1, fc.x1, fc.y1
-			local te1, xo1, yo1, in1 = fc.te1, fc.xo1, fc.yo1, fc.in1
+			local te1, xo1, yo1 = fc.te1, fc.xo1, fc.yo1
 			local layer = bulletLayer
-			local n1 = fc.n1
-			for i = 1, n1 do
+			local v1, n1 = fc.v1, fc.n1
+			for i = 1, v1 do
 				local b = r1[i]
 				if not b.active or b.state ~= 1 or b.sprite ~= sp1[i]
 					or b.spriteOffset ~= co1[i] then
@@ -8192,29 +8334,39 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 				end
 				local bx, by = b.x, b.y
 				if bx ~= x1[i] or by ~= y1[i] then
-					local tex = te1[i]
-					if tex then
-						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
-							hit = false; fc.probeRef = b; break
-						end
-						local px, py = xo1[i] + bx, yo1[i] + by
-						tex._px, tex._py = px, py
-						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
-						pu = pu + 1
-					else
-						moved = true
-						if (bx > -64 and bx < maxX and by > -64 and by < maxY) ~= in1[i] then
-							hit = false; fc.probeRef = b; break
-						end
+					if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+						hit = false; fc.probeRef = b; break
 					end
+					local tex = te1[i]
+					local px, py = xo1[i] + bx, yo1[i] + by
+					tex._px, tex._py = px, py
+					tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
+					pu = pu + 1
 					x1[i], y1[i] = bx, by
 				end
 			end
 			if hit then
+				for i = v1 + 1, n1 do
+					local b = r1[i]
+					if not b.active or b.state ~= 1 or b.sprite ~= sp1[i]
+						or b.spriteOffset ~= co1[i] then
+						hit = false; fc.probeRef = b; break
+					end
+					local bx, by = b.x, b.y
+					if bx ~= x1[i] or by ~= y1[i] then
+						moved = true
+						if bx > -64 and bx < maxX and by > -64 and by < maxY then
+							hit = false; fc.probeRef = b; break
+						end
+						x1[i], y1[i] = bx, by
+					end
+				end
+			end
+			if hit then
 				local r2, sp2, co2, x2, y2 = fc.r2, fc.sp2, fc.co2, fc.x2, fc.y2
-				local te2, xo2, yo2, in2, ang2 = fc.te2, fc.xo2, fc.yo2, fc.in2, fc.ang2
-				local n2 = fc.n2
-				for i = 1, n2 do
+				local te2, xo2, yo2, ang2 = fc.te2, fc.xo2, fc.yo2, fc.ang2
+				local v2, n2 = fc.v2, fc.n2
+				for i = 1, v2 do
 					local b = r2[i]
 					if not b.active or b.state ~= 1 or b.sprite ~= sp2[i]
 						or b.spriteOffset ~= co2[i] or b.angle ~= ang2[i] then
@@ -8222,31 +8374,41 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 					end
 					local bx, by = b.x, b.y
 					if bx ~= x2[i] or by ~= y2[i] then
-						local tex = te2[i]
-						if tex then
-							if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
-								hit = false; fc.probeRef = b; break
-							end
-							local px, py = xo2[i] + bx, yo2[i] + by
-							tex._px, tex._py = px, py
-							tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
-							pu = pu + 1
-						else
-							moved = true
-							if (bx > -64 and bx < maxX and by > -64 and by < maxY) ~= in2[i] then
-								hit = false; fc.probeRef = b; break
-							end
+						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+							hit = false; fc.probeRef = b; break
 						end
+						local tex = te2[i]
+						local px, py = xo2[i] + bx, yo2[i] + by
+						tex._px, tex._py = px, py
+						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
+						pu = pu + 1
 						x2[i], y2[i] = bx, by
+					end
+				end
+				if hit then
+					for i = v2 + 1, n2 do
+						local b = r2[i]
+						if not b.active or b.state ~= 1 or b.sprite ~= sp2[i]
+							or b.spriteOffset ~= co2[i] or b.angle ~= ang2[i] then
+							hit = false; fc.probeRef = b; break
+						end
+						local bx, by = b.x, b.y
+						if bx ~= x2[i] or by ~= y2[i] then
+							moved = true
+							if bx > -64 and bx < maxX and by > -64 and by < maxY then
+								hit = false; fc.probeRef = b; break
+							end
+							x2[i], y2[i] = bx, by
+						end
 					end
 				end
 			end
 			if hit then
 				local r3, sp3, co3, x3, y3 = fc.r3, fc.sp3, fc.co3, fc.x3, fc.y3
-				local te3, xo3, yo3, in3 = fc.te3, fc.xo3, fc.yo3, fc.in3
+				local te3, xo3, yo3 = fc.te3, fc.xo3, fc.yo3
 				local ang3, age3 = fc.ang3, fc.age3
-				local n3 = fc.n3
-				for i = 1, n3 do
+				local v3, n3 = fc.v3, fc.n3
+				for i = 1, v3 do
 					local b = r3[i]
 					local sa = ang3[i]
 					if not b.active or b.state ~= 1 or b.sprite ~= sp3[i]
@@ -8256,25 +8418,38 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 					end
 					local bx, by = b.x, b.y
 					if bx ~= x3[i] or by ~= y3[i] then
-						local tex = te3[i]
-						if tex then
-							if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
-								hit = false; fc.probeRef = b; break
-							end
-							local px, py = xo3[i] + bx, yo3[i] + by
-							tex._px, tex._py = px, py
-							tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
-							pu = pu + 1
-						else
-							moved = true
-							if (bx > -64 and bx < maxX and by > -64 and by < maxY) ~= in3[i] then
-								hit = false; fc.probeRef = b; break
-							end
+						if not (bx > -64 and bx < maxX and by > -64 and by < maxY) then
+							hit = false; fc.probeRef = b; break
 						end
+						local tex = te3[i]
+						local px, py = xo3[i] + bx, yo3[i] + by
+						tex._px, tex._py = px, py
+						tex:SetPoint("TOPLEFT", layer, "TOPLEFT", px, -py)
+						pu = pu + 1
 						x3[i], y3[i] = bx, by
 					end
 				end
+				if hit then
+					for i = v3 + 1, n3 do
+						local b = r3[i]
+						local sa = ang3[i]
+						if not b.active or b.state ~= 1 or b.sprite ~= sp3[i]
+							or b.spriteOffset ~= co3[i] or b.age ~= age3[i]
+							or (sa and b.angle ~= sa) then
+							hit = false; fc.probeRef = b; break
+						end
+						local bx, by = b.x, b.y
+						if bx ~= x3[i] or by ~= y3[i] then
+							moved = true
+							if bx > -64 and bx < maxX and by > -64 and by < maxY then
+								hit = false; fc.probeRef = b; break
+							end
+							x3[i], y3[i] = bx, by
+						end
+					end
+				end
 			end
+			if hit and (moved or pu > 0) then fc.cont = true end
 		end
 		if hit then
 			if pu > 0 then
@@ -8332,7 +8507,10 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 	local r1, sp1, co1, x1, y1, te1, la1, xo1, yo1, in1 = fc.r1, fc.sp1, fc.co1, fc.x1, fc.y1, fc.te1, fc.la1, fc.xo1, fc.yo1, fc.in1
 	local r2, sp2, co2, x2, y2, te2, la2, xo2, yo2, in2, ang2 = fc.r2, fc.sp2, fc.co2, fc.x2, fc.y2, fc.te2, fc.la2, fc.xo2, fc.yo2, fc.in2, fc.ang2
 	local r3, sp3, co3, x3, y3, te3, la3, xo3, yo3, in3, ang3, age3 = fc.r3, fc.sp3, fc.co3, fc.x3, fc.y3, fc.te3, fc.la3, fc.xo3, fc.yo3, fc.in3, fc.ang3, fc.age3
-	local nSnap, nInactive, n1, n2, n3 = 0, 0, 0, 0, 0
+	local oR1, oSp1, oCo1, oX1, oY1 = fc.or1, fc.osp1, fc.oco1, fc.ox1, fc.oy1
+	local oR2, oSp2, oCo2, oX2, oY2, oAng2 = fc.or2, fc.osp2, fc.oco2, fc.ox2, fc.oy2, fc.oang2
+	local oR3, oSp3, oCo3, oX3, oY3, oAng3, oAge3 = fc.or3, fc.osp3, fc.oco3, fc.ox3, fc.oy3, fc.oang3, fc.oage3
+	local nSnap, nInactive, v1, v2, v3, o1, o2, o3 = 0, 0, 0, 0, 0, 0, 0, 0
 	local mainC, fxC = startMain, startFx
 	local mainItems = mainPool and mainPool.items
 	local fxItems = fxPool and fxPool.items
@@ -8370,26 +8548,44 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 			nSnap = nSnap + 1
 			local age = (spr == 7) and (bk.age or 0) or nil
 			if age ~= nil then
-				n3 = n3 + 1
-				r3[n3], sp3[n3], co3[n3] = bk, spr, col
-				x3[n3], y3[n3], in3[n3] = bx, by, inb
-				if tex then te3[n3], la3[n3], xo3[n3], yo3[n3] = tex, layer, xOff, yOff
-				else te3[n3], la3[n3], xo3[n3], yo3[n3] = false, nil, nil, nil end
-				if rot then ang3[n3] = bk.angle or 0 else ang3[n3] = false end
-				age3[n3] = age
+				if tex then
+					v3 = v3 + 1
+					r3[v3], sp3[v3], co3[v3] = bk, spr, col
+					x3[v3], y3[v3], in3[v3] = bx, by, inb
+					te3[v3], la3[v3], xo3[v3], yo3[v3] = tex, layer, xOff, yOff
+					if rot then ang3[v3] = bk.angle or 0 else ang3[v3] = false end
+					age3[v3] = age
+				else
+					o3 = o3 + 1
+					oR3[o3], oSp3[o3], oCo3[o3] = bk, spr, col
+					oX3[o3], oY3[o3] = bx, by
+					if rot then oAng3[o3] = bk.angle or 0 else oAng3[o3] = false end
+					oAge3[o3] = age
+				end
 			elseif rot then
-				n2 = n2 + 1
-				r2[n2], sp2[n2], co2[n2] = bk, spr, col
-				x2[n2], y2[n2], in2[n2] = bx, by, inb
-				if tex then te2[n2], la2[n2], xo2[n2], yo2[n2] = tex, layer, xOff, yOff
-				else te2[n2], la2[n2], xo2[n2], yo2[n2] = false, nil, nil, nil end
-				ang2[n2] = bk.angle or 0
+				if tex then
+					v2 = v2 + 1
+					r2[v2], sp2[v2], co2[v2] = bk, spr, col
+					x2[v2], y2[v2], in2[v2] = bx, by, inb
+					te2[v2], la2[v2], xo2[v2], yo2[v2] = tex, layer, xOff, yOff
+					ang2[v2] = bk.angle or 0
+				else
+					o2 = o2 + 1
+					oR2[o2], oSp2[o2], oCo2[o2] = bk, spr, col
+					oX2[o2], oY2[o2] = bx, by
+					oAng2[o2] = bk.angle or 0
+				end
 			else
-				n1 = n1 + 1
-				r1[n1], sp1[n1], co1[n1] = bk, spr, col
-				x1[n1], y1[n1], in1[n1] = bx, by, inb
-				if tex then te1[n1], la1[n1], xo1[n1], yo1[n1] = tex, layer, xOff, yOff
-				else te1[n1], la1[n1], xo1[n1], yo1[n1] = false, nil, nil, nil end
+				if tex then
+					v1 = v1 + 1
+					r1[v1], sp1[v1], co1[v1] = bk, spr, col
+					x1[v1], y1[v1], in1[v1] = bx, by, inb
+					te1[v1], la1[v1], xo1[v1], yo1[v1] = tex, layer, xOff, yOff
+				else
+					o1 = o1 + 1
+					oR1[o1], oSp1[o1], oCo1[o1] = bk, spr, col
+					oX1[o1], oY1[o1] = bx, by
+				end
 			end
 		else
 			nInactive = nInactive + 1
@@ -8400,8 +8596,30 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 		fc.valid = false
 		return
 	end
+	for j = 1, o1 do
+		local idx = v1 + j
+		r1[idx], sp1[idx], co1[idx] = oR1[j], oSp1[j], oCo1[j]
+		x1[idx], y1[idx], in1[idx] = oX1[j], oY1[j], false
+		te1[idx], la1[idx], xo1[idx], yo1[idx] = false, nil, nil, nil
+	end
+	for j = 1, o2 do
+		local idx = v2 + j
+		r2[idx], sp2[idx], co2[idx] = oR2[j], oSp2[j], oCo2[j]
+		x2[idx], y2[idx], in2[idx] = oX2[j], oY2[j], false
+		te2[idx], la2[idx], xo2[idx], yo2[idx] = false, nil, nil, nil
+		ang2[idx] = oAng2[j]
+	end
+	for j = 1, o3 do
+		local idx = v3 + j
+		r3[idx], sp3[idx], co3[idx] = oR3[j], oSp3[j], oCo3[j]
+		x3[idx], y3[idx], in3[idx] = oX3[j], oY3[j], false
+		te3[idx], la3[idx], xo3[idx], yo3[idx] = false, nil, nil, nil
+		ang3[idx], age3[idx] = oAng3[j], oAge3[j]
+	end
 	fc.snapN, fc.inactiveN = nSnap, nInactive
-	fc.n1, fc.n2, fc.n3 = n1, n2, n3
+	fc.n1, fc.n2, fc.n3 = v1 + o1, v2 + o2, v3 + o3
+	fc.v1, fc.v2, fc.v3 = v1, v2, v3
+	fc.cont = false
 	fc.valid = true
 	fc.mainId, fc.fxId = mainId, fxId
 	fc.mainPool, fc.fxPool = mainPool, fxPool
@@ -8430,23 +8648,27 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	local cache = SU.laserDrawCache
 	if cache and cache.owner == v and cache.epoch == sheetEpoch and cache.poolId == poolId
 		and cache.startCount == startCount and cache.n == n and cache.valid and cache.sheetValid == SU.drawSheetValid["bullets"] then
-		local snap, active = cache.snap, cache.active
+		local snap = cache.snap
+		local activeIdx, inactiveIdx = cache.activeIdx, cache.inactiveIdx
 		local hit = true
-		for i = 1, n do
+		for j = 1, cache.activeN do
+			local i = activeIdx[j]
 			local l = lasers[i]
-			if l and l.inUse then
-				if active[i] ~= true then hit = false; break end
-				local s = snap[i]
-				if not s or s.sprite ~= l.sprite or s.color ~= l.color
-					or s.px ~= l.pos.x or s.py ~= l.pos.y or s.angle ~= l.angle
-					or s.startOffset ~= l.startOffset or s.endOffset ~= l.endOffset
-					or s.speed ~= l.speed or s.width ~= l.width
-					or s.startTime ~= l.startTime or s.endTime ~= l.endTime
-					or s.timer ~= l.timer or s.state ~= l.state or s.flags ~= l.flags then
-					hit = false; break
-				end
-			elseif active[i] == true then
+			if not (l and l.inUse) then hit = false; break end
+			local s = snap[i]
+			if s.sprite ~= l.sprite or s.color ~= l.color
+				or s.px ~= l.pos.x or s.py ~= l.pos.y or s.angle ~= l.angle
+				or s.startOffset ~= l.startOffset or s.endOffset ~= l.endOffset
+				or s.speed ~= l.speed or s.width ~= l.width
+				or s.startTime ~= l.startTime or s.endTime ~= l.endTime
+				or s.timer ~= l.timer or s.state ~= l.state or s.flags ~= l.flags then
 				hit = false; break
+			end
+		end
+		if hit then
+			for j = 1, cache.inactiveN do
+				local l = lasers[inactiveIdx[j]]
+				if l and l.inUse then hit = false; break end
 			end
 		end
 		if hit then
@@ -8552,14 +8774,17 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	local draws = 0
 	if poolIdAfter then draws = (dc[poolIdAfter] or 0) - startCount end
 	if not cache or cache.owner ~= v then
-		cache = { snap = {}, active = {} }
+		cache = { snap = {}, activeIdx = {}, inactiveIdx = {} }
 		SU.laserDrawCache = cache
 	end
-	local snap, active = cache.snap, cache.active
+	local snap = cache.snap
+	local activeIdx, inactiveIdx = cache.activeIdx, cache.inactiveIdx
+	local activeN, inactiveN = 0, 0
 	for i = 1, n do
 		local l = lasers[i]
 		if l and l.inUse then
-			active[i] = true
+			activeN = activeN + 1
+			activeIdx[activeN] = i
 			local s = snap[i]
 			if not s then s = {}; snap[i] = s end
 			s.sprite, s.color = l.sprite, l.color
@@ -8570,9 +8795,11 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 			s.startTime, s.endTime = l.startTime, l.endTime
 			s.timer, s.state, s.flags = l.timer, l.state, l.flags
 		else
-			active[i] = false
+			inactiveN = inactiveN + 1
+			inactiveIdx[inactiveN] = i
 		end
 	end
+	cache.activeN, cache.inactiveN = activeN, inactiveN
 	cache.owner = v
 	cache.epoch = sheetEpoch
 	cache.poolId = poolIdAfter

@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings = T.Settings
-H.eq(T.VERSION, "0.76.0", "addon version")
+H.eq(T.VERSION, "0.77.0", "addon version")
 H.eq(Settings.GetBool("openOnLogin"), true, "openOnLogin defaults on")
 H.eq(Settings.GetOpenOnLogin(), true, "GetOpenOnLogin defaults on")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.openOnLogin, true, "openOnLogin persisted plain true")

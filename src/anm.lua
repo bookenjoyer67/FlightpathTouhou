@@ -110,10 +110,15 @@ local function visualRandom(count)
 	return floor(randState / 65536) % count
 end
 
+local function bumpGeo(vm)
+	vm._geoRev = (vm._geoRev or 0) + 1
+end
+
 local function resetSprite(vm)
 	vm.spriteId = nil
 	vm.sprite = nil
 	vm.spriteFile = nil
+	bumpGeo(vm)
 end
 
 function Anm.SetStaticSprite(vm, fileKey, spriteId)
@@ -125,6 +130,7 @@ function Anm.SetStaticSprite(vm, fileKey, spriteId)
 	vm.sprite = f and f.sprites[spriteId] or nil
 	vm.spriteFile = fileKey
 	vm.spriteSheet = f and (f.sheet or fileKey) or nil
+	bumpGeo(vm)
 	vm.visible = vm.sprite ~= nil
 	return vm.sprite ~= nil
 end
@@ -188,6 +194,7 @@ local function setSprite(vm, spriteId)
 	vm.sprite = sp
 	vm.spriteFile = vm.fileKey
 	vm.spriteSheet = f.sheet or vm.fileKey
+	bumpGeo(vm)
 	vm.matrix = 1
 	return true
 end
@@ -197,6 +204,7 @@ local function setRGB(vm, color)
 	vm.r = floor(color / 65536) % 256
 	vm.g = floor(color / 256) % 256
 	vm.b = color % 256
+	bumpGeo(vm)
 end
 
 local function updateAngles(vm)
@@ -238,6 +246,7 @@ local function updateInterp(vm)
 		vm.g = lerp(vm.fadeInitG, vm.fadeFinalG)
 		vm.b = lerp(vm.fadeInitB, vm.fadeFinalB)
 		vm.a = lerp(vm.fadeInitA, vm.fadeFinalA)
+		bumpGeo(vm)
 		if vm.r < 0 then vm.r = 0 elseif vm.r > 255 then vm.r = 255 end
 		if vm.g < 0 then vm.g = 0 elseif vm.g > 255 then vm.g = 255 end
 		if vm.b < 0 then vm.b = 0 elseif vm.b > 255 then vm.b = 255 end
@@ -390,8 +399,10 @@ function Anm.Step(vm)
 			vm.alphaTimer = 0
 		elseif op == OP.SET_BLEND_ADD then
 			vm.blendAdd = true
+			bumpGeo(vm)
 		elseif op == OP.SET_BLEND_DEFAULT then
 			vm.blendAdd = false
+			bumpGeo(vm)
 		elseif op == OP.SET_POSITION then
 			if vm.usePosOffset then
 				vm.posOffsetX, vm.posOffsetY, vm.posOffsetZ = a[1] or 0, a[2] or 0, a[3] or 0
@@ -427,6 +438,7 @@ function Anm.Step(vm)
 			vm.visible = (tonumber(a[1]) or 0) ~= 0
 		elseif op == OP.ANCHOR_TOP_LEFT then
 			vm.anchorLeft, vm.anchorTop = true, true
+			bumpGeo(vm)
 		elseif op == OP.SET_AUTO_ROTATE then
 			vm.autoRotate = tonumber(a[1]) or 0
 		elseif op == OP.UV_SCROLL_X then
@@ -459,6 +471,7 @@ function Anm.SetScript(vm, fileKey, scriptId)
 	Anm.ResetVM(vm)
 	vm.fileKey = fileKey
 	vm.file = f
+	bumpGeo(vm)
 	vm.scriptId = scriptId
 	vm.instrs = f and f.scripts[scriptId] or nil
 	vm.pc = 1
