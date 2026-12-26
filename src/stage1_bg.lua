@@ -916,12 +916,10 @@ function Bg.CollectQuads(bg, out)
 		if #insts ~= cacheData.instN then
 			cacheHit = false
 		else
-			local ixA, iyA, izA, idA = cacheData.instX, cacheData.instY, cacheData.instZ, cacheData.instId
+			local posA, idA = cacheData.instPos, cacheData.instId
 			for ii = 1, #insts do
 				local inst = insts[ii]
-				local ip = inst.pos
-				if ip[1] ~= ixA[ii] or ip[2] ~= iyA[ii] or ip[3] ~= izA[ii]
-					or inst.id ~= idA[ii] then
+				if inst.pos ~= posA[ii] or inst.id ~= idA[ii] then
 					cacheHit = false
 					break
 				end
@@ -2581,7 +2579,7 @@ end
 	stats.substepTolerance = substepTolerance
 	if not cacheData then
 		cacheData = { objActive = {}, objQuads = {}, objStaticsDirty = {}, objGeomDirty = {},
-			instX = {}, instY = {}, instZ = {}, instId = {} }
+			instPos = {}, instId = {} }
 		bg._cacheData = cacheData
 	end
 	local objs = bg.objects
@@ -2597,8 +2595,7 @@ end
 	cacheData.instN = #insts
 	for ii = 1, #insts do
 		local inst = insts[ii]
-		local ip = inst.pos
-		cacheData.instX[ii], cacheData.instY[ii], cacheData.instZ[ii] = ip[1], ip[2], ip[3]
+		cacheData.instPos[ii] = inst.pos
 		cacheData.instId[ii] = inst.id
 	end
 	bg._cacheOut = out
