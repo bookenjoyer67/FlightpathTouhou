@@ -245,8 +245,15 @@ Bg.CELL_BUDGET = 256
 Bg.SUBSTEP_TOLERANCE = 1.25
 Bg.MAX_SUBGRID = 6
 Bg.MAX_SUBSTRIPS = 8
+-- Conservative whole-instance and per-quad frustum culling (0.45.0).
+-- Culling only rejects geometry that would emit no on-screen cell, so the
+-- emitted cell list is identical to the uncull path; the flags exist for
+-- exact-parity regression tests and diagnostics.
+Bg.INSTANCE_CULL = true
+Bg.QUAD_CULL = true
 Bg.lastStats = {
 	cells = 0, coarsened = 0, dropped = 0, refined = 0,
+	culled = 0, instancesCulled = 0,
 	budget = 256, tolerance = 3.0, substepTolerance = 1.25,
 }
 
@@ -400,6 +407,63 @@ local function nextJob()
 	return j
 end
 
+-- Conservative per-object local AABB for whole-instance culling: repeated
+-- STD instances share the same object ANM quad states, so their bounds are
+-- computed once per CollectQuads call and each instance's world AABB is
+-- tested against the camera frustum once before its quad list. Billboard
+-- objects fall back to per-quad culling (mode 2); objects with no visible
+-- sized quads are mode 0 (skip every instance).
+local collectStamp = 0
+local function computeObjectBounds(obj, cam)
+	local min, max, abs = math.min, math.max, math.abs
+	local loX, hiX, loY, hiY, loZ, hiZ = 1e30, -1e30, 1e30, -1e30, 1e30, -1e30
+	local any = false
+	for _, vm in ipairs(obj.quads) do
+		local q = vm.quad
+		local sp = vm.sprite
+		if vm.visible and sp then
+			local sx, sy = vm.scaleX, vm.scaleY
+			if q.size[1] ~= 0 then sx = q.size[1] / sp.w end
+			if q.size[2] ~= 0 then sy = q.size[2] / sp.h end
+			local wSigned, hSigned = sp.w * sx, sp.h * sy
+			local aw, ah = abs(wSigned), abs(hSigned)
+			if aw > 0.001 and ah > 0.001 then
+				if floor(tonumber(vm.autoRotate) or 0) == 2 then
+					obj._boundsMode = 2
+					return
+				end
+				local hw, hh = aw / 2, ah / 2
+				local lcx = q.pos[1]
+				if vm.anchorLeft then lcx = lcx + min(0, wSigned) + hw end
+				local lcy = -q.pos[2]
+				if vm.anchorTop then lcy = lcy - (min(0, hSigned) + hh) end
+				local lcz = q.pos[3]
+				local r = math.sqrt(hw * hw + hh * hh)
+				local x0, x1 = lcx - r, lcx + r
+				local y0, y1 = lcy - r, lcy + r
+				local z0, z1 = lcz - r, lcz + r
+				if x0 < loX then loX = x0 end
+				if x1 > hiX then hiX = x1 end
+				if y0 < loY then loY = y0 end
+				if y1 > hiY then hiY = y1 end
+				if z0 < loZ then loZ = z0 end
+				if z1 > hiZ then hiZ = z1 end
+				any = true
+			end
+		end
+	end
+	if not any then
+		obj._boundsMode = 0
+		return
+	end
+	local hx, hy, hz = (hiX - loX) / 2, (hiY - loY) / 2, (hiZ - loZ) / 2
+	obj._bcx, obj._bcy, obj._bcz = (loX + hiX) / 2, (loY + hiY) / 2, (loZ + hiZ) / 2
+	obj._bex = abs(cam.ax) * hx + abs(cam.ay) * hy + abs(cam.az) * hz
+	obj._bey = abs(cam.yx) * hx + abs(cam.yy) * hy + abs(cam.yz) * hz
+	obj._bez = abs(cam.fwdx) * hx + abs(cam.fwdy) * hy + abs(cam.fwdz) * hz
+	obj._boundsMode = 1
+end
+
 function Bg.CollectQuads(bg, out)
 	out = out or {}
 	local viewW, viewH = Bg.VIEW_W, Bg.VIEW_H
@@ -414,7 +478,9 @@ function Bg.CollectQuads(bg, out)
 	if maxSubGrid < 1 then maxSubGrid = 1 end
 	local maxSubStrips = floor(tonumber(Bg.MAX_SUBSTRIPS) or 8)
 	if maxSubStrips < 1 then maxSubStrips = 1 end
-	local coarsened, dropped, refined = 0, 0, 0
+	local coarsened, dropped, refined, culled, instCulled = 0, 0, 0, 0, 0
+	local positionCull = Bg.QUAD_CULL ~= false
+	local instanceCull = Bg.INSTANCE_CULL ~= false
 	local function emit(x0, y0, x1, y1, u0, v0, u1, v1,
 			r, g, b, a, blendAdd, z, zLevel, fog, vz, billboard)
 		if budget > 0 and used >= budget then
@@ -442,11 +508,68 @@ function Bg.CollectQuads(bg, out)
 
 	local usedBase = 0
 	jobCount = 0
+	collectStamp = collectStamp + 1
+	local stamp = collectStamp
 	for _, inst in ipairs(bg.std.instances or {}) do
 		local obj = bg.objects[inst.id + 1]
 		if obj then
-			local zLevel = obj.def.zLevel or 0
 			local ip = inst.pos
+			local skipInstance = false
+			if instanceCull then
+			if obj._boundsStamp ~= stamp then
+				obj._boundsStamp = stamp
+				computeObjectBounds(obj, cam)
+			end
+			skipInstance = obj._boundsMode == 0
+			if obj._boundsMode == 1 then
+				local wcx = obj._bcx + ip[1] - bg.posX
+				local wcy = obj._bcy - ip[2] + bg.posY
+				local wcz = obj._bcz + ip[3] - bg.posZ
+				local dx = wcx - halfW
+				local dy = wcy + halfH
+				local dz = wcz - cam.ez
+				local vcx = dx * cam.ax + dy * cam.ay + dz * cam.az
+				local vcy = dx * cam.yx + dy * cam.yy + dz * cam.yz
+				local vcz = dx * cam.fwdx + dy * cam.fwdy + dz * cam.fwdz
+				local ex, ey, ez = obj._bex, obj._bey, obj._bez
+				if vcz + ez <= NEAR then
+					skipInstance = true
+				elseif vcz - ez > NEAR then
+					local zmin, zmax = vcz - ez, vcz + ez
+					local xa, xb = vcx - ex, vcx + ex
+					local xminRatio, xmaxRatio
+					if xa >= 0 then
+						xminRatio, xmaxRatio = xa / zmax, xb / zmin
+					elseif xb <= 0 then
+						xminRatio, xmaxRatio = xa / zmin, xb / zmax
+					else
+						xminRatio, xmaxRatio = xa / zmin, xb / zmin
+					end
+					if halfW + CAM * xminRatio >= viewW
+						or halfW + CAM * xmaxRatio <= 0 then
+						skipInstance = true
+					else
+						local ya, yb = vcy - ey, vcy + ey
+						local yminRatio, ymaxRatio
+						if ya >= 0 then
+							yminRatio, ymaxRatio = ya / zmax, yb / zmin
+						elseif yb <= 0 then
+							yminRatio, ymaxRatio = ya / zmin, yb / zmax
+						else
+							yminRatio, ymaxRatio = ya / zmin, yb / zmin
+						end
+						if halfH - CAM * ymaxRatio >= viewH
+							or halfH - CAM * yminRatio <= 0 then
+							skipInstance = true
+						end
+					end
+				end
+			end
+			end
+		if skipInstance then
+			instCulled = instCulled + 1
+		else
+			local zLevel = obj.def.zLevel or 0
 			for _, vm in ipairs(obj.quads) do
 				local q = vm.quad
 				local sp = vm.sprite
@@ -461,6 +584,69 @@ function Bg.CollectQuads(bg, out)
 						local qx = q.pos[1] + ip[1] - bg.posX
 						local qy = q.pos[2] + ip[2] - bg.posY
 						local qz = q.pos[3] + ip[3] - bg.posZ
+						local autoRotate = floor(tonumber(vm.autoRotate) or 0)
+						local leftW, topW, cx, cyw, hw, hh
+						local cull = false
+						if autoRotate ~= 2 then
+							if vm.anchorLeft then leftW = qx + min(0, wSigned) else leftW = qx - aw / 2 end
+							if vm.anchorTop then topW = qy + min(0, hSigned) else topW = qy - ah / 2 end
+							cx = leftW + aw / 2
+							cyw = -(topW + ah / 2)
+							hw, hh = aw / 2, ah / 2
+							if positionCull then
+							-- Conservative bounding-sphere frustum cull: the
+							-- world-space bounding sphere of the quad is tested
+							-- against the near plane and viewport before the four
+							-- corner projections/adaptive subdivision. Only
+							-- spheres wholly behind the near plane or wholly in
+							-- front and completely outside the viewport are
+							-- rejected; near-plane-straddling quads keep the
+							-- clipping path and every emitted cell is unchanged.
+							local radius = math.sqrt(hw * hw + hh * hh)
+							local dx = cx - halfW
+							local dy = cyw + halfH
+							local dz = qz - cam.ez
+							local vcx = dx * cam.ax + dy * cam.ay + dz * cam.az
+							local vcy = dx * cam.yx + dy * cam.yy + dz * cam.yz
+							local vcz = dx * cam.fwdx + dy * cam.fwdy + dz * cam.fwdz
+							if vcz + radius <= NEAR then
+								cull = true
+							elseif vcz - radius > NEAR then
+								local zmin, zmax = vcz - radius, vcz + radius
+								local xa, xb = vcx - radius, vcx + radius
+								local xminRatio, xmaxRatio
+								if xa >= 0 then
+									xminRatio, xmaxRatio = xa / zmax, xb / zmin
+								elseif xb <= 0 then
+									xminRatio, xmaxRatio = xa / zmin, xb / zmax
+								else
+									xminRatio, xmaxRatio = xa / zmin, xb / zmin
+								end
+								local sxmin = halfW + CAM * xminRatio
+								local sxmax = halfW + CAM * xmaxRatio
+								if sxmax <= 0 or sxmin >= viewW then
+									cull = true
+								else
+									local ya, yb = vcy - radius, vcy + radius
+									local yminRatio, ymaxRatio
+									if ya >= 0 then
+										yminRatio, ymaxRatio = ya / zmax, yb / zmin
+									elseif yb <= 0 then
+										yminRatio, ymaxRatio = ya / zmin, yb / zmax
+									else
+										yminRatio, ymaxRatio = ya / zmin, yb / zmin
+									end
+									local symin = halfH - CAM * ymaxRatio
+									local symax = halfH - CAM * yminRatio
+									if symax <= 0 or symin >= viewH then
+										cull = true
+									end
+								end
+							end
+							end
+						end
+						if cull then culled = culled + 1 end
+						if not cull then
 						local texW = (vm.file and vm.file.width) or 256
 						local texH = (vm.file and vm.file.height) or 256
 						local rx = sp.x % texW
@@ -476,16 +662,13 @@ function Bg.CollectQuads(bg, out)
 						local blendAdd = vm.blendAdd
 						local flipX = sx < 0
 						local flipY = sy < 0
-						local autoRotate = floor(tonumber(vm.autoRotate) or 0)
 
 						if autoRotate == 2 then
 							-- Stage.cpp RenderObjects billboard branch:
 							-- project vm.pos and vm.pos + (worldWidth,0,0),
 							-- scale uniformly from the projected width, then
 							-- Draw2DSmooth as a screen-space rect.
-							local wx = q.pos[1] + ip[1] - bg.posX
-							local wy = -(q.pos[2] + ip[2] - bg.posY)
-							local wz = q.pos[3] + ip[3] - bg.posZ
+							local wx, wy, wz = qx, -qy, qz
 							local psx, psy, pvz = projWorld(cam, wx, wy, wz)
 							if psx then
 								local worldW = (q.size[1] ~= 0) and q.size[1] or (sp.w * abs(sx))
@@ -523,9 +706,6 @@ function Bg.CollectQuads(bg, out)
 								end
 							end
 						else
-							local leftW, topW
-							if vm.anchorLeft then leftW = qx + min(0, wSigned) else leftW = qx - aw / 2 end
-							if vm.anchorTop then topW = qy + min(0, hSigned) else topW = qy - ah / 2 end
 							local rxAng, kx = reduceAngle(tonumber(vm.rotationX) or 0)
 							local ryAng, ky = reduceAngle(tonumber(vm.rotationY) or 0)
 							local rzAng, kz = reduceAngle(tonumber(vm.rotationZ) or 0)
@@ -537,9 +717,6 @@ function Bg.CollectQuads(bg, out)
 							local vT = flipY and rv1 or rv0
 							local vB = flipY and rv0 or rv1
 
-							local cx = leftW + aw / 2
-							local cyw = -(topW + ah / 2)
-							local hw, hh = aw / 2, ah / 2
 							local p00x, p00y, p00z, p10x, p10y, p10z
 							local p01x, p01y, p01z, p11x, p11y, p11z
 							-- UVs at the four geometric corners (TL,TR,BL,BR).
@@ -817,9 +994,11 @@ function Bg.CollectQuads(bg, out)
 								j.quadDw, j.quadDh = quadDw, quadDh
 							end
 						end
+						end
 					end
 				end
 			end
+		end
 		end
 	end
 
@@ -980,6 +1159,8 @@ function Bg.CollectQuads(bg, out)
 		coarsened = coarsened,
 		dropped = dropped,
 		refined = refined,
+		culled = culled,
+		instancesCulled = instCulled,
 		budget = budget,
 		tolerance = tolerance,
 		substepTolerance = substepTolerance,

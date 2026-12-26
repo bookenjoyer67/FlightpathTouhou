@@ -77,6 +77,7 @@ SU.perf = {
 	textUpdates = 0, poolCreated = 0, drawCalls = 0, frames = 0,
 	bgCellsTotal = 0, bgDrawnTotal = 0, bgCoarsenedTotal = 0, bgDroppedTotal = 0,
 	bgRefinedTotal = 0, bgFogAddTotal = 0,
+	bgCulledTotal = 0, bgInstCulledTotal = 0,
 	hudFormats = 0, footerFormats = 0, footerSkips = 0,
 }
 -- Solid-colour additive fog overlay pool (0.37.0): one tiny white
@@ -4788,7 +4789,7 @@ function Play.Render()
 	local stats = {
 		items = 0, enemies = 0, player = false, playerBullets = 0, lasers = 0,
 		enemyBullets = 0, effects = 0, tailParticles = 0, bgVisible = 0, bgDrawn = 0, bgFogged = 0,
-		bgFogAdd = 0,
+		bgFogAdd = 0, bgCulled = 0, bgInstCulled = 0,
 		spellBackground = false, sfxPlayed = v.sfxPlayed or 0,
 		collisions = 0, spellName = false, spellPortrait = false, spellBar = false,
 		bombName = false, bombPortrait = false, bombBar = false,
@@ -4810,6 +4811,8 @@ function Play.Render()
 	stats.bgCoarsened = bgInfo and bgInfo.coarsened or 0
 	stats.bgDropped = bgInfo and bgInfo.dropped or 0
 	stats.bgRefined = bgInfo and bgInfo.refined or 0
+	stats.bgCulled = bgInfo and bgInfo.culled or 0
+	stats.bgInstCulled = bgInfo and bgInfo.instancesCulled or 0
 	stats.bgBudget = Bg.CELL_BUDGET
 	stats.bgTolerance = Bg.CELL_TOLERANCE
 	stats.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
@@ -5382,6 +5385,8 @@ function Play.Render()
 	P.bgCoarsenedTotal = P.bgCoarsenedTotal + stats.bgCoarsened
 	P.bgDroppedTotal = P.bgDroppedTotal + stats.bgDropped
 	P.bgRefinedTotal = (P.bgRefinedTotal or 0) + (stats.bgRefined or 0)
+	P.bgCulledTotal = (P.bgCulledTotal or 0) + (stats.bgCulled or 0)
+	P.bgInstCulledTotal = (P.bgInstCulledTotal or 0) + (stats.bgInstCulled or 0)
 	lastRenderStats = stats
 end
 
@@ -5712,12 +5717,14 @@ function Play.GetPerfSummary()
 	local f = p.frames > 0 and p.frames or 1
 	return string.format(
 		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
+		"bgCulled=%.1f/f bgInstCulled=%.1f/f " ..
 		"bgCoarsened=%d bgDropped=%d bgRefined=%d " ..
 		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
 		"blend=%.1f/f rotate=%.1f/f show=%.1f/f hide=%.1f/f text=%.2f/f poolCreated=%d " ..
 		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d",
 		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f,
-		(p.bgFogAddTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
+		(p.bgFogAddTotal or 0) / f, (p.bgCulledTotal or 0) / f,
+		(p.bgInstCulledTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
 		(p.bgRefinedTotal or 0),
 		p.drawCalls / f, p.pointUpdates / f, p.sizeUpdates / f, p.texcoordUpdates / f,
 		p.colorUpdates / f, p.blendUpdates / f, p.rotationUpdates / f, p.showUpdates / f,
