@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Generate and/or compare Stage 7 reference traces against the headless th06
-# oracle (N0zoM1z0/th06-headless). Mirrors tools/oracle_stage1.sh.
+# Generate and/or compare Stage 7 (Extra) reference traces against the headless
+# th06 oracle (N0zoM1z0/th06-headless). Mirrors tools/oracle_stage1.sh.
 #
-#   tools/oracle_stage2.sh                 # run oracle + Lua traces, compare
-#   tools/oracle_stage2.sh --compare-only  # reuse existing oracle traces
+#   tools/oracle_stage7.sh                 # run oracle + Lua traces, compare
+#   tools/oracle_stage7.sh --compare-only  # reuse existing oracle traces
 #
+# The oracle CLI takes --difficulty 1 (0..3 only); GameManager forces EXTRA
+# internally for practice stage 7, matching Sim.New's stageId >= 7 rule.
 # Traces are written under local/generated/oracle/ (never packaged).
 set -euo pipefail
 
@@ -67,11 +69,11 @@ for name in idle move fire death; do
 	echo "== compare stage 7 $name =="
 	python3 "$root/tools/oracle_compare.py" "$out/oracle7_$name.jsonl" "$out/lua7_$name.jsonl" || status=1
 done
-# The oracle enters GameManager reinit at tick 1560 after the last-life death
-# and freezes the stage; Lua keeps stepping, so compare through tick 1559.
-echo "== compare stage 7 death_continue (through tick 1559) =="
+# The oracle enters GameManager reinit at tick 1208 after the last-life death
+# and freezes the stage; Lua keeps stepping, so compare through tick 1207.
+echo "== compare stage 7 death_continue (through tick 1207) =="
 python3 "$root/tools/oracle_compare.py" "$out/oracle7_death_continue.jsonl" "$out/lua7_death_continue.jsonl" \
-	--max-tick 1559 || status=1
+	--max-tick 1207 || status=1
 if [ "$status" -ne 0 ]; then
 	echo "stage 7 oracle comparison FAILED" >&2
 	exit 1

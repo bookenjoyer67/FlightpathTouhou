@@ -22,13 +22,14 @@ end
 H.eq(type(data), "table", "pack table")
 H.eq(data.schema, 2, "pack schema")
 H.eq(data.packVersion, "0.8.0", "pack version")
-H.check(type(data.stages) == "table" and countKeys(data.stages) == 6, "six stages imported (1,2,3,4,5,6)")
+H.check(type(data.stages) == "table" and countKeys(data.stages) == 7, "seven stages imported (1..7)")
 H.check(data.stage1 == data.stages[1], "stage1 alias")
 H.check(data.stage2 == data.stages[2], "stage2 alias")
 H.check(data.stage3 == data.stages[3], "stage3 alias")
 H.check(data.stage4 == data.stages[4], "stage4 alias")
 H.check(data.stage5 == data.stages[5], "stage5 alias")
 H.check(data.stage6 == data.stages[6], "stage6 alias")
+H.check(data.stage7 == data.stages[7], "stage7 alias")
 H.eq(data.font, "msgothic.ttc", "text font recorded")
 H.eq(data.source.release, "Japanese 1.02h", "source release")
 H.eq(data.source.exeSha256, "9f76483c46256804792399296619c1274363c31cd8f1775fafb55106fb852245", "source exe hash")
@@ -138,23 +139,32 @@ H.eq(textOps, 26, "dialogue script 0 has 26 TEXTDIALOGUE ops")
 H.eq(cellOps, 26, "every dialogue text op has an atlas cell")
 H.eq(dlg.scripts[0][1 + 3].o, 3, "first op at time 60 is dialogue text")
 H.check(dlg.scripts[0][4].text:find("久々", 1, true) ~= nil, "script instruction text keeps UTF-8")
-H.check(type(dlg.textCells) == "table" and countKeys(dlg.textCells) == 390, "390 shared text atlas cells (stages 1-6)")
+H.check(type(dlg.textCells) == "table" and countKeys(dlg.textCells) == 567, "567 shared text atlas cells (stages 1-7)")
 H.check(dlg.font ~= nil and #dlg.font > 0, "text font recorded")
--- Text-atlas pagination: cells 1..259 live on text.tga, 260..297 on text2.tga.
+-- Text-atlas pagination: cells 1..259 on text.tga, 260..534 on text2.tga,
+-- 535..567 on text3.tga (the 3rd page).
 H.eq(dlg.textCells[259].page, 1, "page 1 last cell")
 H.eq(dlg.textCells[260].page, 2, "page 2 first cell")
-H.eq(dlg.textCells[390].page, 2, "page 2 last cell")
-local page1Count, page2Count = 0, 0
+H.eq(dlg.textCells[534].page, 2, "page 2 last cell")
+H.eq(dlg.textCells[535].page, 3, "page 3 first cell")
+H.eq(dlg.textCells[567].page, 3, "page 3 last cell")
+local page1Count, page2Count, page3Count = 0, 0, 0
 for _, cell in pairs(dlg.textCells) do
-	if (cell.page or 1) == 1 then page1Count = page1Count + 1 else page2Count = page2Count + 1 end
+	local p = cell.page or 1
+	if p == 1 then page1Count = page1Count + 1
+	elseif p == 2 then page2Count = page2Count + 1
+	else page3Count = page3Count + 1 end
 end
 H.eq(page1Count, 259, "259 cells on text page 1")
-H.eq(page2Count, 131, "131 cells on text page 2")
-H.check(s.sheets.text ~= nil and s.sheets.text2 ~= nil, "stage 1 sees both text atlas pages")
+H.eq(page2Count, 275, "275 cells on text page 2")
+H.eq(page3Count, 33, "33 cells on text page 3")
+H.check(s.sheets.text ~= nil and s.sheets.text2 ~= nil and s.sheets.text3 ~= nil, "stage 1 sees all three text atlas pages")
 H.eq(s.sheets.text.width, 1024, "text page 1 width")
 H.eq(s.sheets.text.height, 1024, "text page 1 height")
 H.eq(s.sheets.text2.width, 1024, "text page 2 width")
-H.eq(s.sheets.text2.height, 512, "text page 2 height")
+H.eq(s.sheets.text2.height, 1024, "text page 2 height")
+H.eq(s.sheets.text3.width, 1024, "text page 3 width")
+H.eq(s.sheets.text3.height, 512, "text page 3 height")
 -- Stage 2 data (same tables merged from shared + stage-specific assets).
 local s2 = data.stages[2]
 H.check(s2 ~= nil, "stage 2 table")
@@ -180,7 +190,7 @@ H.check(s2.sheets.face_stage_a ~= nil and s2.sheets.face_stage_b == nil, "Stage 
 H.check(s2.anmFiles.enemies ~= nil and s2.anmFiles.enemies2 ~= nil, "Stage 2 enemy ANMs present")
 H.check(s2.anmFiles.effects ~= nil and s2.anmFiles.effects.source == "eff02.anm", "Stage 2 uses eff02")
 H.eq(countKeys(s2.anmFiles), 12, "Stage 2 merged ANM count")
-H.eq(countKeys(s2.sheets), 13, "Stage 2 merged sheet count (8 shared incl. 2 text pages + 5 own)")
+H.eq(countKeys(s2.sheets), 14, "Stage 2 merged sheet count (9 shared incl. 3 text pages + 5 own)")
 -- Stage 3 data (ECL/STD/msg3/stage-specific assets/BGM).
 local s3 = data.stages[3]
 H.check(s3 ~= nil, "stage 3 table")
@@ -202,7 +212,7 @@ H.eq(s3.audio.boss.source, "bgm/th06_07.wav", "Stage 3 boss BGM source")
 H.check(s3.sheets.face_stage_a ~= nil and s3.sheets.face_stage_b ~= nil, "Stage 3 face06a/b sheets")
 H.check(s3.anmFiles.effects ~= nil and s3.anmFiles.effects.source == "eff03.anm", "Stage 3 uses eff03")
 H.eq(countKeys(s3.anmFiles), 12, "Stage 3 merged ANM count (no enemies2)")
-H.eq(countKeys(s3.sheets), 13, "Stage 3 merged sheet count")
+H.eq(countKeys(s3.sheets), 14, "Stage 3 merged sheet count")
 -- Stage 4 data.
 local s4 = data.stages[4]
 H.check(s4 ~= nil, "stage 4 table")
@@ -227,7 +237,7 @@ H.eq(s4.anmFiles.effects.width, 512, "eff04 padded width")
 H.eq(s4.anmFiles.effects.height, 512, "eff04 padded height")
 H.check(s4.sheets.fx_cloud.width == 512 and s4.sheets.fx_cloud.height == 512, "eff04 sheet padded to 512x512")
 H.eq(countKeys(s4.anmFiles), 12, "Stage 4 merged ANM count")
-H.eq(countKeys(s4.sheets), 13, "Stage 4 merged sheet count")
+H.eq(countKeys(s4.sheets), 14, "Stage 4 merged sheet count")
 -- Stage 5 data (ECL/STD/msg5/stage-specific assets/BGM; uses text page 2).
 local s5 = data.stages[5]
 H.check(s5 ~= nil, "stage 5 table")
@@ -270,7 +280,7 @@ H.check(s5.anmFiles.effects ~= nil and s5.anmFiles.effects.source == "eff05.anm"
 H.eq(s5.anmFiles.effects.width, 256, "eff05 width")
 H.eq(s5.anmFiles.effects.height, 256, "eff05 height")
 H.eq(countKeys(s5.anmFiles), 13, "Stage 5 merged ANM count")
-H.eq(countKeys(s5.sheets), 14, "Stage 5 merged sheet count (8 shared + 6 own)")
+H.eq(countKeys(s5.sheets), 15, "Stage 5 merged sheet count (9 shared + 6 own)")
 H.eq(s5.timelineOpCounts["0"], 133, "Stage 5 normal timeline waves")
 H.eq(s5.timelineOpCounts["2"], 96, "Stage 5 mirrored timeline waves")
 H.eq(s5.timelineOpCounts["8"], 3, "Stage 5 dialogue cues")
@@ -329,7 +339,7 @@ H.check(s6.anmFiles.effects ~= nil and s6.anmFiles.effects.source == "eff05.anm"
 H.eq(s6.anmFiles.effects.width, 256, "Stage 6 eff05 width")
 H.eq(s6.anmFiles.effects.height, 256, "Stage 6 eff05 height")
 H.eq(countKeys(s6.anmFiles), 14, "Stage 6 merged ANM count")
-H.eq(countKeys(s6.sheets), 15, "Stage 6 merged sheet count (8 shared + 7 own)")
+H.eq(countKeys(s6.sheets), 16, "Stage 6 merged sheet count (9 shared + 7 own)")
 H.eq(s6.timelineOpCounts["0"], 67, "Stage 6 normal timeline waves")
 H.eq(s6.timelineOpCounts["2"], 59, "Stage 6 mirrored timeline waves")
 H.eq(s6.timelineOpCounts["8"], 3, "Stage 6 dialogue cues")
@@ -340,7 +350,82 @@ local stage6Tex = 0
 for _, sheet in pairs(s6.sheets) do
 	stage6Tex = stage6Tex + 1
 end
-H.eq(stage6Tex, 15, "Stage 6 sheet table complete")
+H.eq(stage6Tex, 16, "Stage 6 sheet table complete")
+
+-- Stage 7 / Extra data (ECL/STD/msg7/stage-specific assets/BGM; 3rd text page,
+-- face12c/eff07 msg 0/10 reload assets, EX ids 13/14/15/16).
+local s7 = data.stages[7]
+H.check(s7 ~= nil, "stage 7 table")
+H.eq(s7.ecl.subCount, 70, "Stage 7 ECL subroutines")
+H.eq(s7.ecl.instructionCount, 2238, "Stage 7 ECL instruction count")
+H.eq(s7.ecl.timelineCount, 351, "Stage 7 timeline entries")
+H.eq(s7.ecl.distinctOpcodes, 91, "Stage 7 distinct opcodes")
+H.eq(s7.dialogue.entries, 6, "Stage 7 dialogue entries")
+H.eq(s7.dialogue.lineCount, 167, "Stage 7 dialogue lines")
+H.eq(s7.dialogue.entryCount, 13, "Stage 7 raw msg scripts")
+H.eq(countKeys(s7.dialogue.scripts), 13, "Stage 7 all msg scripts decoded")
+H.check(s7.dialogue.lines[1]:find("今日はいつにもまして", 1, true) ~= nil, "Stage 7 first dialogue line decoded")
+H.eq(countKeys(s7.spellcardNames), 13, "Stage 7 spellcard names")
+H.eq(s7.spellcardNames[1].name, "月符「サイレントセレナ」", "Stage 7 spellcard 1 name")
+H.eq(s7.spellcardNames[13].name, "ＱＥＤ「４９５年の波紋」", "Stage 7 spellcard 13 name")
+H.eq(s7.spellcardNames[1].id, 51, "Stage 7 first spellcard id")
+H.eq(s7.spellcardNames[13].id, 63, "Stage 7 last spellcard id")
+H.eq(s7.spellcardNames[1].sprite, 0, "Stage 7 spellcard 1 sprite")
+H.eq(s7.spellcardNames[13].sprite, 3, "Stage 7 spellcard 13 sprite")
+for i, entry in ipairs(s7.spellcardNames) do
+	H.eq(s7.dialogue.textCells[entry.cell].page, 3, "Stage 7 spellcard " .. i .. " cell on text page 3")
+end
+local stage7PageOps = {}
+for _, instrs in pairs(s7.dialogue.scripts) do
+	for _, ins in ipairs(instrs) do
+		if ins.cell then
+			local pg = s7.dialogue.textCells[ins.cell].page or 1
+			stage7PageOps[pg] = (stage7PageOps[pg] or 0) + 1
+		end
+	end
+end
+H.eq(stage7PageOps[1] or 0, 1, "Stage 7 dialogue ops on page 1")
+H.eq(stage7PageOps[2] or 0, 542, "Stage 7 dialogue ops on page 2")
+H.eq(stage7PageOps[3] or 0, 20, "Stage 7 dialogue ops on page 3")
+H.eq(s7.std.objects, 4, "Stage 7 STD object count")
+H.eq(s7.std.quadCount, 49, "Stage 7 STD quad count")
+H.eq(#s7.std.instances, 145, "Stage 7 STD instances")
+H.eq(#s7.std.script, 97, "Stage 7 STD script entries")
+H.eq(s7.std.stageName, "東方紅魔狂　～ Sister of Scarlet", "Stage 7 stage name")
+H.eq(s7.std.songNames[1], "魔法少女達の百年祭", "Stage 7 theme")
+H.eq(s7.std.songNames[2], "U.N.オーエンは彼女なのか？", "Stage 7 boss theme")
+H.eq(s7.std.songPaths[1], "bgm/th06_14.mid", "Stage 7 theme path")
+H.eq(s7.std.songPaths[2], "bgm/th06_15.mid", "Stage 7 boss theme path")
+H.eq(s7.audio.stage.source, "bgm/th06_14.wav", "Stage 7 stage BGM source")
+H.eq(s7.audio.boss.source, "bgm/th06_15.wav", "Stage 7 boss BGM source")
+H.contains(s7.audio.stage.path, "stage7.ogg", "Stage 7 stage BGM path")
+H.contains(s7.audio.boss.path, "boss7.ogg", "Stage 7 boss BGM path")
+H.check(s7.sheets.face_stage_a ~= nil and s7.sheets.face_stage_b ~= nil
+	and s7.sheets.face_stage_c ~= nil and s7.sheets.face_stage_alt_a ~= nil,
+	"Stage 7 face08a/face12a/face12b plus face12c reload sheets")
+H.check(s7.sheets.fx_cloud_alt ~= nil, "Stage 7 eff07 reload sheet present")
+H.check(s7.anmFiles.face_stage_a.source == "face08a.anm", "Stage 7 face_stage_a uses face08a")
+H.check(s7.anmFiles.face_stage_b.source == "face12a.anm", "Stage 7 face_stage_b uses face12a")
+H.check(s7.anmFiles.face_stage_c.source == "face12b.anm", "Stage 7 face_stage_c uses face12b")
+H.check(s7.anmFiles.face_stage_alt_a.source == "face12c.anm", "Stage 7 face_stage_alt_a uses face12c")
+H.check(s7.anmFiles.face_stage_alt_a.sheet == "face_stage_alt_a", "Stage 7 alt face sheet mapping")
+H.check(s7.anmFiles.enemies ~= nil and s7.anmFiles.enemies2 ~= nil and s7.anmFiles.bg_objects ~= nil,
+	"Stage 7 enemy/bg ANMs present")
+H.check(s7.anmFiles.effects ~= nil and s7.anmFiles.effects.source == "eff04.anm", "Stage 7 uses eff04")
+H.eq(s7.anmFiles.effects.width, 512, "Stage 7 eff04 padded width")
+H.eq(s7.anmFiles.effects.height, 512, "Stage 7 eff04 padded height")
+H.check(s7.anmFiles.effects_alt ~= nil and s7.anmFiles.effects_alt.source == "eff07.anm", "Stage 7 eff07 reload ANM present")
+H.eq(s7.anmFiles.effects_alt.width, 256, "Stage 7 eff07 width")
+H.eq(s7.anmFiles.effects_alt.height, 256, "Stage 7 eff07 height")
+H.eq(countKeys(s7.anmFiles), 16, "Stage 7 merged ANM count (7 shared + 9 own)")
+H.eq(countKeys(s7.sheets), 18, "Stage 7 merged sheet count (9 shared + 9 own)")
+H.eq(s7.timelineOpCounts["0"], 186, "Stage 7 normal timeline waves")
+H.eq(s7.timelineOpCounts["2"], 123, "Stage 7 mirrored timeline waves")
+H.eq(s7.timelineOpCounts["4"], 31, "Stage 7 random timeline waves")
+H.eq(s7.timelineOpCounts["8"], 3, "Stage 7 dialogue cues")
+H.eq(s7.timelineOpCounts["9"], 4, "Stage 7 dialogue waits")
+H.eq(s7.timelineOpCounts["10"], 2, "Stage 7 boss interrupts")
+H.eq(s7.timelineOpCounts["12"], 2, "Stage 7 boss waits")
 
 -- ANM metadata and decoded runtime scripts.
 H.check(s.anm.player.sprites >= 5, "player ANM has sprites")
@@ -418,7 +503,10 @@ for id, sheet in pairs(data.sheets) do
 		H.eq(h, 1024, "text atlas page 1 height")
 	elseif id == "text2" then
 		H.eq(w, 1024, "text atlas page 2 width")
-		H.eq(h, 512, "text atlas page 2 height")
+		H.eq(h, 1024, "text atlas page 2 height")
+	elseif id == "text3" then
+		H.eq(w, 1024, "text atlas page 3 width")
+		H.eq(h, 512, "text atlas page 3 height")
 	else
 		H.eq(w, 256, id .. " width")
 		H.eq(h, 256, id .. " height")
@@ -426,7 +514,7 @@ for id, sheet in pairs(data.sheets) do
 	H.eq(bpp, 32, id .. " 32-bit TGA")
 	H.check(type(sheet.caption) == "string" and #sheet.caption > 0, id .. " caption")
 end
-H.eq(count, 14, "fourteen RGBA sheets in Stage 1 (7 shared sprites + 2 text pages + 5 own/face)")
+H.eq(count, 15, "fifteen RGBA sheets in Stage 1 (6 shared sprites + 3 text pages + 6 own/face)")
 
 -- Music: stage and boss themes converted to Ogg Vorbis from the loose WAVs.
 H.check(type(data.audio) == "table", "audio table present")
@@ -490,7 +578,7 @@ H.contains(manifest, '"subCount": 24', "manifest sub count")
 H.contains(manifest, '"instructionCount": 644', "manifest instruction count")
 H.contains(manifest, '"timelineCount": 231', "manifest timeline count")
 H.contains(manifest, '"packVersion": "0.8.0"', "manifest pack version")
-H.contains(manifest, '"textCells": 390', "manifest text cell count")
+H.contains(manifest, '"textCells": 567', "manifest text cell count")
 H.contains(manifest, '"spellcardNames": 3', "manifest stage1 spellcard name count")
 H.contains(manifest, '"spellcardNames": 4', "manifest stage2 spellcard name count")
 H.contains(manifest, '"subCount": 33', "manifest stage2 sub count")
@@ -502,7 +590,13 @@ H.contains(manifest, '"subCount": 46', "manifest stage6 sub count")
 H.contains(manifest, '"instructionCount": 1158', "manifest stage6 instruction count")
 H.contains(manifest, '"timelineCount": 139', "manifest stage6 timeline count")
 H.contains(manifest, '"dialogueLines": 81', "manifest stage6 dialogue lines")
+H.contains(manifest, '"subCount": 70', "manifest stage7 sub count")
+H.contains(manifest, '"instructionCount": 2238', "manifest stage7 instruction count")
+H.contains(manifest, '"timelineCount": 351', "manifest stage7 timeline count")
+H.contains(manifest, '"dialogueLines": 167', "manifest stage7 dialogue lines")
+H.contains(manifest, '"spellcardNames": 13', "manifest stage7 spellcard name count")
 H.contains(manifest, '"text2.tga"', "manifest lists the second text atlas page")
+H.contains(manifest, '"text3.tga"', "manifest lists the third text atlas page")
 H.contains(manifest, 'snd/sfx/graze.ogg', "manifest lists SFX files")
 H.contains(manifest, "9f76483c46256804792399296619c1274363c31cd8f1775fafb55106fb852245", "manifest exe hash")
 

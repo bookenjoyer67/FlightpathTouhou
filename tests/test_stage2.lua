@@ -111,7 +111,7 @@ env.step(1 / 60)
 
 -- Slash commands select stages and list available ones.
 env.command("/fpttouhou stage")
-H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5, 6 (current: 2)") ~= nil, "stage list command")
+H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5, 6, 7 (current: 2)") ~= nil, "stage list command")
 env.command("/fpttouhou stage 99")
 H.check(H.findMessage(env, "Stage 99 is not in the local data pack. Available: 1, 2, 3, 4, 5, 6") ~= nil, "missing stage rejected")
 H.eq(Play.GetStage(), 2, "rejected stage keeps current stage")

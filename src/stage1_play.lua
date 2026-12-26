@@ -117,6 +117,12 @@ local function stageInfo()
 	return sid, short, full
 end
 
+local function difficultyName(sid)
+	if sid == nil then sid = stageInfo() end
+	if (tonumber(sid) or 1) >= 7 then return "Extra" end
+	return "Normal"
+end
+
 local function stageSheets()
 	if stageData and stageData.sheets then return stageData.sheets end
 	return data and data.sheets
@@ -440,11 +446,13 @@ end
 -- Gui loads stage-face sheets at ANM sprite offsets A=+0, B=+2, C=+3.
 -- Stage 6's face09b has two sprites (A0/A1), face10a one (B0) and face10b
 -- one (C0); requests beyond loaded sprites fail like SetActiveSprite and
--- leave the portrait VM's current sprite unchanged.
-local function stageFaceSprite(spriteArg)
+-- leave the portrait VM's current sprite unchanged. Stage 7 reloads the A
+-- offset with face12c (one sprite) for msg 0 / 10 (GuiImpl::MsgRead), so
+-- faceAKey switches to face_stage_alt_a for the rest of the stage.
+local function stageFaceSprite(spriteArg, faceAKey)
 	spriteArg = floor(tonumber(spriteArg) or 0)
 	if spriteArg < 0 then return nil end
-	if spriteArg < 2 then return "face_stage_a", spriteArg end
+	if spriteArg < 2 then return faceAKey or "face_stage_a", spriteArg end
 	if spriteArg == 2 then return "face_stage_b", 0 end
 	local fb = Anm.GetFile("face_stage_b")
 	if spriteArg == 3 and fb and fb.sprites[1] then return "face_stage_b", 1 end
@@ -492,7 +500,7 @@ local function startSpellcardVisuals(v)
 	v.spellNameCellId = sc and sc.cell or nil
 	v.spellNameVM = Anm.NewVM("text", 7)
 	v.spellEnded = false
-	local fileKey, localId = stageFaceSprite(sprite)
+	local fileKey, localId = stageFaceSprite(sprite, v.faceAKey)
 	v.spellPortraitVM = Anm.NewVM("face_chara_a", 3)
 	fileKey, localId = resolveFaceSprite(fileKey, localId)
 	if fileKey then Anm.SetStaticSprite(v.spellPortraitVM, fileKey, localId) end
@@ -512,7 +520,7 @@ local function setDialoguePortraitSprite(d, idx, spriteArg)
 		elseif spriteArg < 4 then fileKey, localId = "face_chara_b", spriteArg - 2
 		else fileKey, localId = "face_chara_c", spriteArg - 4 end
 	else
-		fileKey, localId = stageFaceSprite(spriteArg)
+		fileKey, localId = stageFaceSprite(spriteArg, d.faceAKey)
 	end
 	fileKey, localId = resolveFaceSprite(fileKey, localId)
 	local vm = d.portraits[idx + 1]
@@ -524,9 +532,17 @@ local function setDialoguePortraitSprite(d, idx, spriteArg)
 end
 
 local function startDialogueState(v, scriptId)
+	-- GuiImpl::MsgRead on Stage 7 reloads face12c into FACE_STAGE_A and eff07
+	-- into ANM_OFFSET_EFFECTS for msg 0 / 10; both persist for the stage.
+	if sim and (sim.stageId or 0) >= 7 and (scriptId == 0 or scriptId == 10) then
+		v.faceAKey = "face_stage_alt_a"
+		v.effectsKey = "effects_alt"
+		v.fxCloudSheet = "fx_cloud_alt"
+	end
 	local d = {
 		active = true, script = scriptId, sim = sim, timer = 0, pause = 0,
 		ignoreWait = 0, skippable = true, cursor = 1,
+		faceAKey = v.faceAKey or "face_stage_a",
 		lines = {}, portraits = {}, instrs = nil, fallback = true,
 	}
 	local dlg = stageData and stageData.dialogue
@@ -700,9 +716,9 @@ end
 -- Repeats the full sheet texture over a playfield-clipped rectangle (used by
 -- the spellcard background which tiles the 256x256 eff01 cloud texture over
 -- the 384x448 playfield and scrolls it vertically).
-local function drawTiled(layerKey, sheetKey, rectX, rectY, rectW, rectH, scrollX, scrollY,
+local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH, scrollX, scrollY,
 		r, g, b, a, add)
-	local f = Anm.GetFile(sheetKey)
+	local f = Anm.GetFile(fileKey)
 	if not f then return end
 	local texW, texH = f.width or SPRITE_SHEET, f.height or SPRITE_SHEET
 	local sx = modPositive(scrollX, texW)
@@ -840,7 +856,7 @@ local function buildUI()
 
 	-- HUD text on the right-hand panel.
 	hud.title = label(uiLayer, "GameFontNormalLarge", "TOPLEFT", HUD_X, -24, "STAGE " .. sid, COLORS.gold)
-	hud.sub = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -50, "Normal  -  ReimuA", COLORS.dim)
+	hud.sub = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -50, difficultyName(sid) .. "  -  ReimuA", COLORS.dim)
 	hud.scoreCaption = label(uiLayer, "GameFontNormalSmall", "TOPLEFT", HUD_X, -86, "SCORE", COLORS.dim)
 	hud.score = label(uiLayer, "GameFontHighlightLarge", "TOPLEFT", HUD_X, -102, "0", COLORS.text)
 	hud.lives = label(uiLayer, "GameFontNormal", "TOPLEFT", HUD_X, -142, "Lives 3   Bombs 3", COLORS.text)
@@ -962,6 +978,7 @@ local function refreshStageLabels()
 	local sid, shortName = stageInfo()
 	if headerTitle then setText(headerTitle, "STAGE " .. sid .. "  -  " .. string.upper(shortName)) end
 	if hud.title then setText(hud.title, "STAGE " .. sid) end
+	if hud.sub then setText(hud.sub, difficultyName(sid) .. "  -  ReimuA") end
 	refreshStageChoice()
 end
 
@@ -1077,7 +1094,7 @@ function Play.Pause(reason)
 	accumulator = 0
 	local sid = stageInfo()
 	showCard("PAUSED",
-		"Stage " .. sid .. "  -  Normal  -  ReimuA\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
+		"Stage " .. sid .. "  -  " .. difficultyName(sid) .. "  -  ReimuA\n\n" .. summaryText() .. "\n\n" .. (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused."),
 		"Resume", true, true)
 	refreshFooter()
 end
@@ -1089,7 +1106,7 @@ local function onGameOver()
 	hideDialogue()
 	local sid = stageInfo()
 	showCard("GAME OVER",
-		string.format("Stage %d  -  Normal  -  ReimuA\n\n%s\n\nThe boss wins this time. Try again?", sid, summaryText()),
+		string.format("Stage %d  -  %s  -  ReimuA\n\n%s\n\nThe boss wins this time. Try again?", sid, difficultyName(sid), summaryText()),
 		"Try Again", false, true)
 	refreshFooter()
 end
@@ -1101,8 +1118,8 @@ local function onStageClear()
 	hideDialogue()
 	local sid, shortName = stageInfo()
 	showCard("STAGE " .. sid .. " CLEAR",
-		string.format("%s cleared on Normal!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
-			shortName, summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0),
+		string.format("%s cleared on %s!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
+			shortName, difficultyName(sid), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0),
 		"Play Again", false, true)
 	refreshFooter()
 end
@@ -1175,7 +1192,7 @@ function Play.Open()
 		hideDialogue()
 		local sid, shortName = stageInfo()
 		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
-			"Normal difficulty  -  ReimuA\n\nPlaying Stage " .. sid .. " on the verified headless core.\n\nArrows/WASD move  -  Z shoot  -  X bomb  -  Shift focus  -  Esc pause\n\nPick another imported stage with the < Prev / Next > buttons below (or /fpttouhou stage N).",
+			difficultyName(sid) .. " difficulty  -  ReimuA\n\nPlaying Stage " .. sid .. " on the verified headless core.\n\nArrows/WASD move  -  Z shoot  -  X bomb  -  Shift focus  -  Esc pause\n\nPick another imported stage with the < Prev / Next > buttons below (or /fpttouhou stage N).",
 			"Start Stage " .. sid, false, true)
 		frame:Show()
 		refreshFooter()
@@ -1400,6 +1417,9 @@ local function ensureVisual()
 		spellNameCell = nil,
 		spellPortraitVM = nil,
 		spellEnded = false,
+		faceAKey = "face_stage_a",
+		effectsKey = "effects",
+		fxCloudSheet = "fx_cloud",
 		collisionCursor = 1,
 		collisions = {},
 		dialogue = nil,
@@ -1509,7 +1529,7 @@ local function spawnParticleVisuals(v, t)
 		if count < 1 then count = 1 end
 		local script = PARTICLE_SCRIPTS[kind]
 		if script then
-			local fileKey = (kind == 16) and "effects" or "bullet_fx"
+			local fileKey = (kind == 16) and (v.effectsKey or "effects") or "bullet_fx"
 			local packed = ev.color
 			if not packed or packed == 0 then packed = 0xffffffff end
 			for _ = 1, count do
@@ -1739,7 +1759,7 @@ local function stepVisualTick(v, t)
 	if (sim.spellcardCount or 0) ~= v.spellCount then
 		v.spellCount = sim.spellcardCount or 0
 		if v.spellCount > 0 then
-			v.spellVM = Anm.NewVM("effects", 0)
+			v.spellVM = Anm.NewVM(v.effectsKey or "effects", 0)
 			startSpellcardVisuals(v)
 		end
 	end
@@ -1874,11 +1894,12 @@ function Play.Render()
 	-- Spellcard declaration background (eff01 cloud tiled over the playfield).
 	if sim.spellcardActive and v.spellVM and v.spellVM.visible then
 		local vm = v.spellVM
-		local f = Anm.GetFile("effects")
+		local fileKey = v.effectsKey or "effects"
+		local f = Anm.GetFile(fileKey)
 		local texW, texH = f and (f.width or SPRITE_SHEET) or SPRITE_SHEET, f and (f.height or SPRITE_SHEET) or SPRITE_SHEET
 		local alpha = vm.a / 255
 		if alpha > 0.001 then
-			drawTiled("bg", "fx_cloud", 0, 0, PF_W, PF_H,
+			drawTiled("bg", v.fxCloudSheet or "fx_cloud", fileKey, 0, 0, PF_W, PF_H,
 				vm.uvx * texW, vm.uvy * texH,
 				vm.r / 255, vm.g / 255, vm.b / 255, alpha, vm.blendAdd)
 			stats.spellBackground = true
@@ -2229,6 +2250,7 @@ function Play._GetTextBackdrops() return { dialogueBox = dialogueBox, spellNameB
 function Play._IsCapturing() return capturing end
 function Play._GetHeld() return held end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end
+function Play._GetOverlayDesc() return overlayDesc and overlayDesc:GetText() or "" end
 function Play._GetStatusText() return statusText and statusText:GetText() or "" end
 function Play._GetHud() return hud end
 function Play._GetDialogueShown() return dialogueBox ~= nil and dialogueBox:IsShown() end

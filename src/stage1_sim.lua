@@ -15,6 +15,7 @@ local atan2 = math.atan2 or math.atan
 local cos, sin = math.cos, math.sin
 local f32, s32 = Ecl.f32, Ecl.s32
 local toF32 = Ecl.ToF32
+local ZUN_2PI = 6.2831854820251465
 
 Sim.PLAYFIELD_W, Sim.PLAYFIELD_H = 384, 448
 Sim.PLAYER_AREA_W, Sim.PLAYER_AREA_H = 368, 416
@@ -95,6 +96,9 @@ function Sim.New(eclData, opts)
 	self.msgIgnoreWait = 0
 	-- Stage id is used by the source Easy Stage 5 dialogue quirk.
 	self.stageId = opts.stageId
+	-- GameManager::RegisterChain forces difficulty = EXTRA when
+	-- currentStage (stageId - 1) >= 6, i.e. for the Extra stage (7).
+	if (self.stageId or 0) >= 7 and self.difficulty < 4 then self.difficulty = 4 end
 	self.player = { x = opts.playerX or 192.0, y = opts.playerY or 416.0, z = 0.0 }
 	self.playerShot = opts.playerShot or 0
 	self.character = opts.character or 0
@@ -737,22 +741,27 @@ function Sim:exIns(enemy, id, instr)
 			end
 		end
 	elseif id == 13 and ctx then
+		-- ExInsStageXFunc13: six-call angle sweep of numPatterns bullets at
+		-- (192,224) around the context float2/float3/float1 values.
 		local numPatterns = param
 		local bp = copyBulletShooter(enemy.bulletProps)
 		local basePatternAngle = ctx.float2
-		if ctx.int3 % 6 == 0 and numPatterns > 0 then
+		if ctx.int3 % 6 == 0 then
+			local step = 0
+			if numPatterns ~= 0 then step = toF32(ZUN_2PI / toF32(numPatterns)) end
 			for _ = 0, numPatterns - 1 do
 				local px, py = sincosMul(basePatternAngle, ctx.float3)
-				bp.position.x = px + 192.0
-				bp.position.y = py + 224.0
-				bp.position.z = 0
-				bp.angle1 = basePatternAngle + ctx.float1
+				bp.position.x = toF32(px + 192.0)
+				bp.position.y = toF32(py + 224.0)
+				bp.angle1 = toF32(basePatternAngle + ctx.float1)
 				self:spawnBullets(enemy, bp)
-				basePatternAngle = basePatternAngle + (math.pi * 2) / numPatterns
+				basePatternAngle = toF32(basePatternAngle + step)
 			end
 		end
 		ctx.int3 = ctx.int3 + 1
 	elseif id == 14 and ctx then
+		-- ExInsStageXFunc14: spawn along each active enemy laser every 48px;
+		-- var3 counts the active lasers.
 		ctx.int3 = 0
 		for i = 0, 7 do
 			local l = enemy.lasers[i]
@@ -763,16 +772,19 @@ function Sim:exIns(enemy, id, instr)
 				local lx, ly = lpos.x or 0, lpos.y or 0
 				while (l.endOffset or 0) > positionMultiplier do
 					local bp = enemy.bulletProps
-					bp.position.x = c * positionMultiplier + lx
-					bp.position.y = s * positionMultiplier + ly
+					bp.position.x = toF32(c * positionMultiplier + lx)
+					bp.position.y = toF32(s * positionMultiplier + ly)
 					bp.position.z = 0
 					self:spawnBullets(enemy, bp)
-					positionMultiplier = positionMultiplier + 48.0
+					positionMultiplier = toF32(positionMultiplier + 48.0)
 				end
 				ctx.int3 = ctx.int3 + 1
 			end
 		end
 	elseif id == 15 and ctx then
+		-- ExInsStageXFunc15: small stationary bullets within 64px of a large
+		-- bullet get a 0.01 acceleration away from the enemy; var3 counts the
+		-- large bullets visited, then ExInsStage6XFunc10 runs.
 		local pool = self:activeBulletPool()
 		local totalIterations = 0
 		if pool then
@@ -780,20 +792,22 @@ function Sim:exIns(enemy, id, instr)
 				local big = pool[i]
 				if bulletActive(big) and bulletHeight(big) >= 30.0 then
 					totalIterations = totalIterations + 1
-					local enemyAngle = atan2(big.y - enemy.position.y, big.x - enemy.position.x)
+					local ex, ey = enemy.position.x, enemy.position.y
+					local enemyAngle = toF32(atan2(toF32(big.y - ey), toF32(big.x - ex)))
 					for j = 1, 640 do
 						local inner = pool[j]
 						if bulletActive(inner) and bulletHeight(inner) < 30.0 and inner.speed == 0.0 then
-							local dx, dy = inner.x - big.x, inner.y - big.y
-							local distance = math.sqrt(dx * dx + dy * dy)
-							if distance < 64.0 then
+							local dx = toF32(inner.x - big.x)
+							local dy = toF32(inner.y - big.y)
+							local distSq = toF32(toF32(dx * dx) + toF32(dy * dy))
+							if toF32(math.sqrt(distSq)) < 64.0 then
 								inner.exFlags = addFlag(inner.exFlags, 0x10)
-								inner.speed = 0.01
+								inner.speed = toF32(0.01)
 								inner.timer = 0
 								inner.ex5Int0 = 120
-								local bulletsAngle = atan2(inner.y - enemy.position.y, inner.x - enemy.position.x)
-								inner.angle = (bulletsAngle - enemyAngle) * 2.2 + enemyAngle
-								inner.ex4AccelX, inner.ex4AccelY = sincosMul(inner.angle, 0.01)
+								local bulletsAngle = toF32(atan2(toF32(inner.y - ey), toF32(inner.x - ex)))
+								inner.angle = toF32(toF32(toF32(bulletsAngle - enemyAngle) * 2.2) + enemyAngle)
+								inner.ex4AccelX, inner.ex4AccelY = sincosMul(inner.angle, toF32(0.01))
 								inner.spriteOffset = (inner.spriteOffset or 0) + 1
 							end
 						end
@@ -804,16 +818,27 @@ function Sim:exIns(enemy, id, instr)
 		self:exInsStage6XFunc10(enemy)
 		ctx.int3 = totalIterations
 	elseif id == 16 and ctx then
-		local remainingLife = enemy.life or 0
+		-- ExInsStageXFunc16: var5 (counter1) is a popup countdown while
+		-- param 0, then param 1 picks a random bullet block centre in float2
+		-- and float3; both use the boss timer's 7200-frame timeout clamp.
+		local remainingLife = truncToInt(enemy.life or 0)
 		if (enemy.phaseTimer or 0) >= 7200 then remainingLife = 0 end
+		local function rngRange(range)
+			local u = self:randomU32()
+			local z = toF32(toF32(toF32(u)) / 4294967296.0)
+			return toF32(z * range)
+		end
 		if param == 0 then
-			ctx.float3 = toF32(2.0 - (remainingLife * 1.0) / 6000.0)
+			local ratio = toF32(toF32(toF32(remainingLife) * 1.0) / 6000.0)
+			ctx.float3 = toF32(2.0 - ratio)
 			ctx.counter1 = truncToInt((remainingLife * 240) / 6000) + 40
 		else
-			local rangeModifier = 320.0 - (remainingLife * 160.0) / 6000.0
-			ctx.float2 = toF32(self:randomFloat(rangeModifier) + (192.0 - rangeModifier / 2.0))
-			rangeModifier = 128.0 - (remainingLife * 64.0) / 6000.0
-			ctx.float3 = toF32(self:randomFloat(rangeModifier) + (96.0 - rangeModifier / 2.0))
+			local rangeModifier = toF32(320.0 - toF32(toF32(toF32(remainingLife) * 160.0) / 6000.0))
+			local half = toF32(rangeModifier / 2.0)
+			ctx.float2 = toF32(rngRange(rangeModifier) + toF32(192.0 - half))
+			rangeModifier = toF32(128.0 - toF32(toF32(toF32(remainingLife) * 64.0) / 6000.0))
+			half = toF32(rangeModifier / 2.0)
+			ctx.float3 = toF32(rngRange(rangeModifier) + toF32(96.0 - half))
 		end
 	end
 end
