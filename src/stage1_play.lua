@@ -76,8 +76,14 @@ SU.perf = {
 	blendUpdates = 0, rotationUpdates = 0, showUpdates = 0, hideUpdates = 0,
 	textUpdates = 0, poolCreated = 0, drawCalls = 0, frames = 0,
 	bgCellsTotal = 0, bgDrawnTotal = 0, bgCoarsenedTotal = 0, bgDroppedTotal = 0,
+	bgFogAddTotal = 0,
 	hudFormats = 0, footerFormats = 0, footerSkips = 0,
 }
+-- Solid-colour additive fog overlay pool (0.37.0): one tiny white
+-- SetColorTexture quad per fogged bg cell adds fogColor*fog on top of the
+-- base cell's c*(1-fog) tint. Kept in SU so no top-level locals are added.
+SU.FOG_POOL_KEY = "bg:fogSolid"
+SU.FOG_POOL_PREWARM = 256
 SU.hudCache = {}
 SU.footerCache = {}
 SU.spriteCache = {}
@@ -784,12 +790,27 @@ local function poolTake(pool, index)
 	local t = pool.items[index]
 	if not t then
 		t = pool.layer:CreateTexture(nil, "ARTWORK")
-		t:SetTexture(pool.path)
-		t:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
+		if pool.solid then
+			t:SetColorTexture(1, 1, 1, 1)
+			t:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
+			t._u0, t._v0, t._u1, t._v1 = 0, 0, 1, 1
+			t._blend = "ADD"
+			t._wantBlend = "ADD"
+			if t.SetBlendMode then
+				local ok = pcall(t.SetBlendMode, t, "ADD")
+				if not ok then
+					pcall(t.SetBlendMode, t, "BLEND")
+					t._wantBlend = "BLEND"
+				end
+			end
+		else
+			t:SetTexture(pool.path)
+			t:SetTexCoord(0, 0, 1, 0, 0, 1, 1, 1)
+			t._blend = "BLEND"
+			t._wantBlend = "BLEND"
+		end
 		t:SetSize(16, 16)
 		t:SetVertexColor(1, 1, 1, 1)
-		t._blend = "BLEND"
-		t._wantBlend = "BLEND"
 		t._rot = 0
 		t:Hide()
 		t._shown = false
@@ -921,6 +942,14 @@ local function prewarmPools()
 			end
 		end
 	end
+	local fogPool = SU.getFogPool()
+	for i = 1, SU.FOG_POOL_PREWARM do
+		if not fogPool.items[i] then
+			local t = poolTake(fogPool, i)
+			t:Hide()
+			t._shown = false
+		end
+	end
 end
 
 local drawCounts = {}
@@ -954,6 +983,38 @@ local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, 
 		tex:Show()
 		SU.perf.showUpdates = SU.perf.showUpdates + 1
 	end
+end
+
+-- Solid-colour additive fog overlay (0.37.0): exact D3D linear-fog term
+-- `fogColor * fog * alpha` drawn on top of the c*(1-fog) base cell. Uses a
+-- dedicated pool of SetColorTexture quads so the regular sheet pools and their
+-- stage path rebinding stay untouched. Returns true when a quad was drawn.
+SU.getFogPool = function()
+	local key = SU.FOG_POOL_KEY
+	local pool = pools[key]
+	if not pool then
+		pool = {
+			layer = layers.bg or bgLayer, path = nil, solid = true,
+			key = key, items = {}, shown = 0,
+		}
+		pools[key] = pool
+	end
+	return pool
+end
+
+SU.drawFogRect = function(x, y, w, h, r, g, b)
+	if w <= 0 or h <= 0 then return false end
+	if r <= 0 and g <= 0 and b <= 0 then return false end
+	local ix0, iy0 = max(x, 0), max(y, 0)
+	local ix1, iy1 = min(x + w, PF_W), min(y + h, PF_H)
+	if ix1 <= ix0 or iy1 <= iy0 then return false end
+	local pool = SU.getFogPool()
+	local n = (drawCounts[pool.key] or 0) + 1
+	drawCounts[pool.key] = n
+	SU.perf.drawCalls = SU.perf.drawCalls + 1
+	placeOnPool(pool, n, PF_X + ix0, PF_Y + iy0, ix1 - ix0, iy1 - iy0,
+		0, 0, 1, 1, r, g, b, 1, 0, true)
+	return true
 end
 
 -- All draw coordinates are playfield-relative (0..384, 0..448); the playfield
@@ -4224,6 +4285,7 @@ function Play.Render()
 	local stats = {
 		items = 0, enemies = 0, player = false, playerBullets = 0, lasers = 0,
 		enemyBullets = 0, effects = 0, tailParticles = 0, bgVisible = 0, bgDrawn = 0, bgFogged = 0,
+		bgFogAdd = 0,
 		spellBackground = false, sfxPlayed = v.sfxPlayed or 0,
 		collisions = 0, spellName = false, spellPortrait = false,
 		bombName = false, bombPortrait = false,
@@ -4256,23 +4318,25 @@ function Play.Render()
 	for i = 1, #quads do
 		local q = quads[i]
 		if q.x < PF_W and q.x + q.w > 0 and q.y < PF_H and q.y + q.h > 0 then
-			local qr, qg, qb = q.r, q.g, q.b
+			-- Exact linear depth fog (0.37.0): base texture * (1 - fog), then
+			-- an additive fog-colour quad adds fogColor * fog * alpha (the
+			-- source D3D linear-fog blend). Black/dark fog has a zero additive
+			-- term, so it remains a pure vertex-colour darkening with no extra
+			-- draw; bright fog (Stage 3 sky, Stage 6 pink) now brightens
+			-- toward the fog colour instead of staying darkened by the texture.
 			local fog = tonumber(q.fog) or 0
+			local qr, qg, qb, ar, ag, ab = Bg.FogBlend(
+				q.r, q.g, q.b, q.a, fog, fogR, fogG, fogB)
 			if fog > 0.001 then
-				-- Per-quad depth fog from the STD near/far planes. WoW's affine
-				-- vertex colour multiplies the texture, so the fog blend is
-				-- approximated by tinting toward the fog colour (exact for
-				-- dark/black fog, approximate for bright fog).
-				local keep = 1 - fog
-				qr = qr * (keep + fog * fogR)
-				qg = qg * (keep + fog * fogG)
-				qb = qb * (keep + fog * fogB)
 				stats.bgFogged = stats.bgFogged + 1
 			end
 			drawClippedRect("bg", q.sheet, q.x, q.y, q.w, q.h,
 				q.u0, q.v0, q.u1, q.v1, qr, qg, qb, q.a, 0, q.blendAdd,
 				0, 0, PF_W, PF_H)
 			stats.bgDrawn = stats.bgDrawn + 1
+			if (ar + ag + ab) > 1e-5 and SU.drawFogRect(q.x, q.y, q.w, q.h, ar, ag, ab) then
+				stats.bgFogAdd = stats.bgFogAdd + 1
+			end
 		end
 	end
 
@@ -4779,6 +4843,7 @@ function Play.Render()
 	P.frames = P.frames + 1
 	P.bgCellsTotal = P.bgCellsTotal + stats.bgCells
 	P.bgDrawnTotal = P.bgDrawnTotal + stats.bgDrawn
+	P.bgFogAddTotal = P.bgFogAddTotal + stats.bgFogAdd
 	P.bgCoarsenedTotal = P.bgCoarsenedTotal + stats.bgCoarsened
 	P.bgDroppedTotal = P.bgDroppedTotal + stats.bgDropped
 	lastRenderStats = stats
@@ -5077,11 +5142,13 @@ function Play.GetPerfSummary()
 	local p = SU.perf
 	local f = p.frames > 0 and p.frames or 1
 	return string.format(
-		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgCoarsened=%d bgDropped=%d " ..
+		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
+		"bgCoarsened=%d bgDropped=%d " ..
 		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
 		"blend=%.1f/f rotate=%.1f/f show=%.1f/f hide=%.1f/f text=%.2f/f poolCreated=%d " ..
 		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d",
-		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
+		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f,
+		(p.bgFogAddTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
 		p.drawCalls / f, p.pointUpdates / f, p.sizeUpdates / f, p.texcoordUpdates / f,
 		p.colorUpdates / f, p.blendUpdates / f, p.rotationUpdates / f, p.showUpdates / f,
 		p.hideUpdates / f, p.textUpdates / f, p.poolCreated, p.hudFormats / f,

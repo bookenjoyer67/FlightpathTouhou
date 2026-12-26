@@ -9,8 +9,9 @@
 -- bounding rectangle: flat camera + axis-aligned quads remain one exact
 -- rectangle; pitched/yawed or 3D-rotated quads are subdivided into a small
 -- grid of affine cells. Per-quad depth fog is returned as a factor from the
--- source fog near/far planes (the renderer applies a multiplicative vertex
--- tint approximation; WoW cannot add fog colour in the affine pipeline).
+-- source fog near/far planes; Bg.FogBlend gives the exact D3D linear-fog
+-- split used by the renderer (base texture * (1-fog), plus an additive fog
+-- colour overlay for fog * fogColor, 0.37.0).
 local T = FlightpathTouhou
 local Anm = T.Anm
 
@@ -236,6 +237,28 @@ Bg.MAX_GRID = 3
 Bg.CELL_TOLERANCE = 3.0
 Bg.CELL_BUDGET = 256
 Bg.lastStats = { cells = 0, coarsened = 0, dropped = 0, budget = 256, tolerance = 3.0 }
+
+-- Exact linear depth-fog split for the affine WoW pipeline (0.37.0).
+-- Source D3D table fog computes `tex * vertex * (1 - fog) + fogColor * fog`
+-- before alpha/additive blending. WoW can multiply a texture by its vertex
+-- colour, so the base pass carries `c * (1 - fog)` and a separate additive
+-- solid-colour quad adds `fogColor * fog * alpha`. Black fog has zero additive
+-- term (the old multiplicative tint was already exact there); bright fog now
+-- brightens toward fogColor instead of staying darkened by the texture.
+-- Returns baseR, baseG, baseB, addR, addG, addB (fog clamped to 0..1).
+function Bg.FogBlend(r, g, b, a, fog, fogR, fogG, fogB)
+	fog = tonumber(fog) or 0
+	if fog < 0 then fog = 0 elseif fog > 1 then fog = 1 end
+	if fog <= 0.001 then
+		return r, g, b, 0, 0, 0
+	end
+	local keep = 1 - fog
+	local alpha = (a == nil) and 1 or a
+	if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
+	local scale = fog * alpha
+	return r * keep, g * keep, b * keep,
+		(fogR or 0) * scale, (fogG or 0) * scale, (fogB or 0) * scale
+end
 
 local function reduceAngle(a)
 	local k = floor(a / PI + 0.5)
