@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Flightpath Touhou
-## Notes: Touhou 6 on a taxi flight. v0.21.0: data pack 0.8.0 with Stages 1-7 (Extra) playable (/fpttouhou stage 1..7, /fptplay); Stage 7 Extra data (70 subs, 13 spellcards, 3-page text atlas text.tga/text2.tga/text3.tga, 567 cells), EX instructions 13/14/15/16, forced Extra difficulty/rank, face12c+eff07 msg 0/10 reload handling, Stage 7 oracle parity + 38k-tick Extra smoke + mock play window; Stage 1-6 oracle gates, Stage 5/6 EX, paginated text, in-window stage selector, per-stage BGM/ANM/STD/SFX, readable dialogue/spellcard rendering, shot collisions, ReimuA/bomb/death, taxi flights and boss BGM.
+## Notes: Touhou 6 on a taxi flight. v0.22.0: default play window auto-scales to fill 96% of UIParent height/width while keeping the 640x480 logical layout, updating on UI/screen-size changes; data pack 0.8.0 with Stages 1-7 (Extra) playable (/fpttouhou stage 1..7, /fptplay); Stage 7 Extra data (70 subs, 13 spellcards, 3-page text atlas text.tga/text2.tga/text3.tga, 567 cells), EX instructions 13/14/15/16, forced Extra difficulty/rank, face12c+eff07 msg 0/10 reload handling, Stage 7 oracle parity + 38k-tick Extra smoke + mock play window; Stage 1-6 oracle gates, Stage 5/6 EX, paginated text, in-window stage selector, per-stage BGM/ANM/STD/SFX, readable dialogue/spellcard rendering, shot collisions, ReimuA/bomb/death, taxi flights and boss BGM.
 ## Author: Flightpath Touhou contributors
-## Version: 0.21.0
+## Version: 0.22.0
 ## SavedVariables: FlightpathTouhouDB
 ## IconTexture: Interface\AddOns\FlightpathTouhou\tex\icon
 ## X-License: GPL-2.0-or-later

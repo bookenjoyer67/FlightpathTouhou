@@ -15,6 +15,8 @@ T.Play = Play
 
 local VIEW_W, VIEW_H = 640, 480
 local FRAME_W, FRAME_H = 656, 576
+local LAYOUT_MARGIN = 0.96
+local layoutScale = 1
 local PF_X, PF_Y, PF_W, PF_H = 32, 16, 384, 448
 local HUD_X = 432
 local STEP = 1 / 60
@@ -761,6 +763,38 @@ local function formatScore(n)
 end
 
 ------------------------------------------------------------------------ UI construction
+-- The play window keeps its original 640x480 logical layout (and 656x576
+-- frame) and scales the whole frame to fill most of UIParent at the default
+-- UI scale. WoW scales child frames, textures, hitboxes and fonts together.
+local function computeLayoutScale()
+	local pw, ph
+	if UIParent and UIParent.GetWidth and UIParent.GetHeight then
+		local okW, w = pcall(UIParent.GetWidth, UIParent)
+		local okH, h = pcall(UIParent.GetHeight, UIParent)
+		if okW and type(w) == "number" and w > 0 then pw = w end
+		if okH and type(h) == "number" and h > 0 then ph = h end
+	end
+	if (not pw or not ph) and type(GetScreenWidth) == "function" and type(GetScreenHeight) == "function" then
+		local okW, w = pcall(GetScreenWidth)
+		local okH, h = pcall(GetScreenHeight)
+		if (not pw) and okW and type(w) == "number" and w > 0 then pw = w end
+		if (not ph) and okH and type(h) == "number" and h > 0 then ph = h end
+	end
+	if not pw or not ph or pw <= 0 or ph <= 0 then return 1 end
+	local s = min(pw * LAYOUT_MARGIN / FRAME_W, ph * LAYOUT_MARGIN / FRAME_H)
+	if s < 0.25 then s = 0.25 end
+	if s > 8 then s = 8 end
+	return floor(s * 1000 + 0.5) / 1000
+end
+
+function Play.RefreshLayoutScale()
+	if not frame then return layoutScale end
+	local s = computeLayoutScale()
+	layoutScale = s
+	if frame.SetScale then frame:SetScale(s) end
+	return s
+end
+
 local function buildUI()
 	if frame then return true end
 	data = ensureData()
@@ -773,6 +807,7 @@ local function buildUI()
 	frame:SetClampedToScreen(true)
 	frame:SetSize(FRAME_W, FRAME_H)
 	frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+	Play.RefreshLayoutScale()
 	frame:EnableMouse(true)
 
 	local bg = frame:CreateTexture(nil, "BACKGROUND")
@@ -965,6 +1000,15 @@ local function buildUI()
 	frame:SetScript("OnUpdate", function(_, elapsed) Play.OnUpdate(elapsed) end)
 	frame:SetScript("OnKeyDown", function(_, key) Play.OnKeyDown(key) end)
 	frame:SetScript("OnKeyUp", function(_, key) Play.OnKeyUp(key) end)
+	frame:SetScript("OnEvent", function(_, event)
+		if event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
+			Play.RefreshLayoutScale()
+		end
+	end)
+	if frame.RegisterEvent then
+		pcall(frame.RegisterEvent, frame, "UI_SCALE_CHANGED")
+		pcall(frame.RegisterEvent, frame, "DISPLAY_SIZE_CHANGED")
+	end
 	frame:SetScript("OnHide", function()
 		Play.StopCapture()
 		stopMusicNow()
@@ -1184,6 +1228,7 @@ function Play.Open()
 		T.Print("Data pack is not loaded. Build/install FlightpathTouhou_Data first.")
 		return false
 	end
+	Play.RefreshLayoutScale()
 	refreshStageData()
 	refreshStageLabels()
 	if phase == "hidden" then
@@ -2235,6 +2280,8 @@ function Play.IsShown()
 end
 
 function Play._GetFrame() return frame end
+function Play._GetView() return view end
+function Play._GetLayoutScale() return layoutScale end
 function Play._GetPhase() return phase end
 function Play._GetSim() return sim end
 function Play._GetCombat() return combat end

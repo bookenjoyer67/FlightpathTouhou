@@ -12,7 +12,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, UI, S1, Play = env.M, env.T, env.UI, env.T.Stage1, env.T.Play
 
-H.eq(T.VERSION, "0.21.0", "addon version")
+H.eq(T.VERSION, "0.22.0", "addon version")
 H.check(Play ~= nil, "Play module loaded")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "level select auto-shows at login")
 H.check(not S1.IsShown(), "import check hidden at login")
@@ -235,9 +235,36 @@ H.check(H.findMessage(env, "/fpttouhou play") ~= nil, "help mentions play")
 Play.Close()
 H.check(not Play.IsShown(), "closed")
 
--- Background/header labels exist and the frame layout is stable.
+-- Background/header labels exist and the logical frame layout is stable.
 H.eq(frame:GetWidth(), 656, "frame width")
 H.eq(frame:GetHeight(), 576, "frame height")
+local view = Play._GetView()
+H.near(view:GetWidth(), 640, 0.01, "logical view width unchanged")
+H.near(view:GetHeight(), 480, 0.01, "logical view height unchanged")
+
+-- Default play window scale fills 96% of UIParent height (mock 1600x900 -> 1.5,
+-- physical 984x864) while keeping the logical 656x576 frame coordinates.
+H.near(Play._GetLayoutScale(), 1.5, 0.001, "default layout scale fits UIParent height")
+H.near(frame.scale, 1.5, 0.001, "frame scale applied")
+H.check(frame:GetWidth() * frame.scale >= 0.6 * 1600, "scaled window spans much of the screen width")
+H.check(frame:GetHeight() * frame.scale >= 0.9 * 900, "scaled window fills most of the screen height")
+H.check(frame:GetHeight() * frame.scale <= 900, "scaled window fits inside UIParent height")
+H.check(frame:GetWidth() * frame.scale <= 1600, "scaled window fits inside UIParent width")
+
+-- Screen/UI-scale changes refresh the scale; buttons still work after rescale.
+UIParent:SetSize(1920, 1080)
+M.SendEvent("DISPLAY_SIZE_CHANGED")
+H.near(Play._GetLayoutScale(), 1.8, 0.001, "layout scale follows UIParent resize")
+H.near(frame.scale, 1.8, 0.001, "frame scale updates on resize")
+H.eq(frame:GetWidth(), 656, "logical frame width unchanged after rescale")
+H.eq(frame:GetHeight(), 576, "logical frame height unchanged after rescale")
+H.near(view:GetWidth(), 640, 0.01, "logical view width unchanged after rescale")
+Play.Open()
+H.eq(Play._GetPhase(), "menu", "play window reopens after rescale")
+Play._GetButtons().resume:Click()
+H.eq(Play._GetPhase(), "playing", "Start button works at the scaled layout")
+Play._GetButtons().closeFooter:Click()
+H.eq(Play._GetPhase(), "hidden", "Close works at the scaled layout")
 
 M.messages = {}
 H.finish("stage1_play")

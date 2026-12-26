@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.0 - 2026-12-26
+
+Larger default play window (user priority): auto-scale the play frame to fill 96% of UIParent while keeping the original logical layout.
+
+- **Default play-window scale:** the play window now computes `scale = min(0.96 * UIParentWidth / 656, 0.96 * UIParentHeight / 576)` (clamped 0.25..8, rounded to 0.001) and applies it to the whole frame with `SetScale`. The logical layout stays exactly 640×480 view / 656×576 frame with all existing coordinates, playfield rect, hitboxes, pooled texture positions, fonts and button boxes unchanged; WoW scales children, input hitboxes and clicks together. On a 1600×900 UIParent this is ×1.5 (physical 984×864); on 1920×1080 it is ×1.8 (physical ~1181×1037), filling most of the available screen height out of the box. `Play.RefreshLayoutScale()`/`Play._GetLayoutScale()` and `Play._GetView()` added; the scale refreshes on `UI_SCALE_CHANGED`/`DISPLAY_SIZE_CHANGED` and on `Play.Open()`. No data-pack change (stays 0.8.0).
+- **Tests:** `tests/test_stage1_play.lua` now asserts the default ×1.5 scale against the mock 1600×900 UIParent, physical window fits within UIParent and fills ≥90% height / ≥60% width, logical frame/view sizes stay 656×576 / 640×480, `DISPLAY_SIZE_CHANGED` after a 1920×1080 resize yields ×1.8, and Start/Close still work at the scaled layout. All 32 test files pass.
+- **Known gaps/limits:** Stage 1/2 EX ids 0/1/2 (`ExInsCirnoRainbowBallJank`, `ExInsShootAtRandomArea`, `ExInsShootStarPattern`) remain unimplemented; ReimuB/MarisaA/MarisaB and difficulty selection, Phase F3 saving/settings, and F4 presentation polish (per-quad fog/pitch/enemy tails) remain pending. Real-client verification of the new default window size (and 0.21.0 features) is pending user testing.
+
 ## 0.21.0 - 2026-12-26
 
 Stage 7 / Extra slice: 3-page text atlas, EX ids 13/14/15/16, forced Extra difficulty, oracle parity and full play-window support.
