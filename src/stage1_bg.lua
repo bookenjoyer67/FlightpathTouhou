@@ -229,6 +229,13 @@ end
 Bg.NEAR = 100
 Bg.MAX_STRIPS = 4
 Bg.MAX_GRID = 3
+-- Adaptive affine detail / per-frame cell budget (0.36.0): grid cells are
+-- coarsened while their screen-space edge taper stays within this many pixels
+-- (never adding cells compared with the old fixed 64px/128px grid), and the
+-- total emitted cells per CollectQuads call are deterministically capped.
+Bg.CELL_TOLERANCE = 3.0
+Bg.CELL_BUDGET = 256
+Bg.lastStats = { cells = 0, coarsened = 0, dropped = 0, budget = 256, tolerance = 3.0 }
 
 local function reduceAngle(a)
 	local k = floor(a / PI + 0.5)
@@ -302,20 +309,37 @@ local function rot3(x, y, z, crx, srx, cry, sry, crz, srz)
 	return x, y, z
 end
 
-local function pushBgQuad(out, x0, y0, x1, y1, u0, v0, u1, v1,
+-- Writes one projected cell into out[index], reusing the existing table object
+-- when CollectQuads is called repeatedly with the same output buffer (the play
+-- window passes its persistent bgQuads table every frame), so steady-state
+-- rendering allocates no per-cell tables.
+local function writeBgQuad(out, index, x0, y0, x1, y1, u0, v0, u1, v1,
 		r, g, b, a, blendAdd, z, zLevel, fog, vz, billboard)
-	out[#out + 1] = {
-		sheet = "bg_objects",
-		x = x0, y = y0, w = x1 - x0, h = y1 - y0,
-		u0 = u0, v0 = v0, u1 = u1, v1 = v1,
-		r = r, g = g, b = b, a = a,
-		blendAdd = blendAdd,
-		z = z,
-		zLevel = zLevel,
-		fog = fog,
-		vz = vz,
-		billboard = billboard or nil,
-	}
+	local q = out[index]
+	if not q then
+		q = {}
+		out[index] = q
+	end
+	q.sheet = "bg_objects"
+	q.x = x0
+	q.y = y0
+	q.w = x1 - x0
+	q.h = y1 - y0
+	q.u0 = u0
+	q.v0 = v0
+	q.u1 = u1
+	q.v1 = v1
+	q.r = r
+	q.g = g
+	q.b = b
+	q.a = a
+	q.blendAdd = blendAdd
+	q.z = z
+	q.zLevel = zLevel
+	q.fog = fog
+	q.vz = vz
+	q.billboard = billboard or nil
+	return q
 end
 
 -- Projects all visible background quads to playfield-space rectangles.
@@ -325,11 +349,24 @@ end
 -- or 3D-rotated quads are subdivided into affine screen-space cells.
 function Bg.CollectQuads(bg, out)
 	out = out or {}
-	for i = #out, 1, -1 do out[i] = nil end
 	local viewW, viewH = Bg.VIEW_W, Bg.VIEW_H
 	local min, max, abs = math.min, math.max, math.abs
 	local halfW, halfH = viewW * 0.5, viewH * 0.5
 	local NEAR = Bg.NEAR
+	local used = 0
+	local budget = tonumber(Bg.CELL_BUDGET) or 256
+	local tolerance = tonumber(Bg.CELL_TOLERANCE) or 1.25
+	local coarsened, dropped = 0, 0
+	local function emit(x0, y0, x1, y1, u0, v0, u1, v1,
+			r, g, b, a, blendAdd, z, zLevel, fog, vz, billboard)
+		if budget > 0 and used >= budget then
+			dropped = dropped + 1
+			return
+		end
+		used = used + 1
+		writeBgQuad(out, used, x0, y0, x1, y1, u0, v0, u1, v1,
+			r, g, b, a, blendAdd, z, zLevel, fog, vz, billboard)
+	end
 	local cam = buildCamera(bg)
 	local fogNear = tonumber(bg.fogNear) or 200
 	local fogFar = tonumber(bg.fogFar) or 500
@@ -410,7 +447,7 @@ function Bg.CollectQuads(bg, out)
 								if widthPx > 0.01 and heightPx > 0.01
 									and left < viewW and left + widthPx > 0
 									and top < viewH and top + heightPx > 0 then
-									pushBgQuad(out, left, top, left + widthPx, top + heightPx,
+									emit(left, top, left + widthPx, top + heightPx,
 										uL, vT, uR, vB, r, g, b, a, blendAdd,
 										qz, zLevel, fogAt(pvz), pvz, true)
 								end
@@ -543,10 +580,12 @@ function Bg.CollectQuads(bg, out)
 							if needsGrid then
 								local minx, maxx, miny, maxy = 1e30, -1e30, 1e30, -1e30
 								local frontCount = 0
+								local s00x, s00y, s10x, s10y, s01x, s01y, s11x, s11y
 								local psx, psy
 								psx, psy = projWorld(cam, p00x, p00y, p00z)
 								if psx then
 									frontCount = frontCount + 1
+									s00x, s00y = psx, psy
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
@@ -555,6 +594,7 @@ function Bg.CollectQuads(bg, out)
 								psx, psy = projWorld(cam, p10x, p10y, p10z)
 								if psx then
 									frontCount = frontCount + 1
+									s10x, s10y = psx, psy
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
@@ -563,6 +603,7 @@ function Bg.CollectQuads(bg, out)
 								psx, psy = projWorld(cam, p01x, p01y, p01z)
 								if psx then
 									frontCount = frontCount + 1
+									s01x, s01y = psx, psy
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
@@ -571,6 +612,7 @@ function Bg.CollectQuads(bg, out)
 								psx, psy = projWorld(cam, p11x, p11y, p11z)
 								if psx then
 									frontCount = frontCount + 1
+									s11x, s11y = psx, psy
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
@@ -582,16 +624,58 @@ function Bg.CollectQuads(bg, out)
 									nx = (outOfPlane or cam.yaw) and 2 or 1
 									ny = 3
 								else
+									-- Adaptive affine detail: subdivide only as far as
+									-- the screen-space edge taper needs to stay within
+									-- CELL_TOLERANCE pixels (previously every pitched
+									-- quad was split to the 64px/4-strip cap even when
+									-- its projection was nearly affine).
 									local wpx, hpx = maxx - minx, maxy - miny
-									if outOfPlane or cam.yaw then
-										nx = floor(math.ceil(wpx / 128))
-										if nx < 1 then nx = 1 elseif nx > Bg.MAX_GRID then nx = Bg.MAX_GRID end
-									else
-										nx = 1
-									end
 									local maxNy = outOfPlane and Bg.MAX_GRID or Bg.MAX_STRIPS
-									ny = floor(math.ceil(hpx / 64))
-									if ny < 1 then ny = 1 elseif ny > maxNy then ny = maxNy end
+									local oldNx, oldNy
+									if outOfPlane or cam.yaw then
+										oldNx = floor(math.ceil(wpx / 128))
+										if oldNx < 1 then oldNx = 1 elseif oldNx > Bg.MAX_GRID then oldNx = Bg.MAX_GRID end
+									else
+										oldNx = 1
+									end
+									oldNy = floor(math.ceil(hpx / 64))
+									if oldNy < 1 then oldNy = 1 elseif oldNy > maxNy then oldNy = maxNy end
+									local wTop = math.sqrt((s10x - s00x) ^ 2 + (s10y - s00y) ^ 2)
+									local wBot = math.sqrt((s11x - s01x) ^ 2 + (s11y - s01y) ^ 2)
+									local hL = math.sqrt((s01x - s00x) ^ 2 + (s01y - s00y) ^ 2)
+									local hR = math.sqrt((s11x - s10x) ^ 2 + (s11y - s10y) ^ 2)
+									local dw, dh = abs(wTop - wBot), abs(hL - hR)
+									local errNx = 1
+									if outOfPlane or cam.yaw then
+										errNx = floor(math.ceil(dh / (2 * tolerance)))
+										if errNx < 1 then errNx = 1 elseif errNx > Bg.MAX_GRID then errNx = Bg.MAX_GRID end
+									end
+									local errNy = floor(math.ceil(dw / (2 * tolerance)))
+									if errNy < 1 then errNy = 1 elseif errNy > maxNy then errNy = maxNy end
+									-- Adaptive detail only coarsens the old fixed-pixel
+									-- grid; never adds cells compared with the previous
+									-- approximation. Out-of-plane 3D-rotated quads keep
+									-- their old grid (keystone/shear distortion is not
+									-- captured by edge lengths alone).
+									nx = min(oldNx, errNx)
+									ny = min(oldNy, errNy)
+									if outOfPlane then
+										if oldNx >= 2 and nx < 2 then nx = 2 end
+										if oldNy >= 2 and ny < 2 then ny = 2 end
+									end
+								end
+								local remaining = budget - used
+								if budget > 0 and nx * ny > remaining then
+									if remaining < 1 then
+										skipQuad = true
+										dropped = dropped + 1
+									else
+										coarsened = coarsened + 1
+										if nx > remaining then nx = remaining end
+										if ny > floor(remaining / nx) then ny = floor(remaining / nx) end
+										if ny < 1 then ny = 1 end
+										if nx * ny > remaining then nx = 1 end
+									end
 								end
 							end
 							if not skipQuad then
@@ -645,7 +729,7 @@ function Bg.CollectQuads(bg, out)
 											if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 												and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
 												local vzAvg = (c1z + c2z + c3z + c4z) * 0.25
-												pushBgQuad(out, x0, y0, x1, y1, cu0, cv0, cu1, cv1,
+												emit(x0, y0, x1, y1, cu0, cv0, cu1, cv1,
 													r, g, b, a, blendAdd, qz, zLevel,
 													fogAt(vzAvg), vzAvg, false)
 											end
@@ -688,7 +772,7 @@ function Bg.CollectQuads(bg, out)
 												if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 													and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
 													local vzAvg = zsum / #clipped
-													pushBgQuad(out, x0, y0, x1, y1, cu0, cv0, cu1, cv1,
+													emit(x0, y0, x1, y1, cu0, cv0, cu1, cv1,
 														r, g, b, a, blendAdd, qz, zLevel,
 														fogAt(vzAvg), vzAvg, false)
 												end
@@ -703,6 +787,14 @@ function Bg.CollectQuads(bg, out)
 			end
 		end
 	end
+	for i = #out, used + 1, -1 do out[i] = nil end
+	Bg.lastStats = {
+		cells = used,
+		coarsened = coarsened,
+		dropped = dropped,
+		budget = budget,
+		tolerance = tolerance,
+	}
 	return out
 end
 

@@ -1,4 +1,4 @@
--- 0.35.0 F4 enemy tails: Remilia/Flandre bat-wing trail presentation
+-- 0.36.0 F4 enemy tails: Remilia/Flandre bat-wing trail presentation
 -- (EnemyEclInstr.cpp ExInsBatWingEffect / ExInsBatTransformation). Covers
 -- source-exact kind-19 PARTICLE_DIM_SPARK velocities/acceleration, Effect_Move
 -- motion in the renderer, orbit-effect reset when invisible, the

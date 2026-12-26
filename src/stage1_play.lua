@@ -68,6 +68,22 @@ local preloadStats = { stage = nil, sheets = 0, added = 0 }
 local settingsUI = { buttons = {}, keyRows = {} }
 local saveState = { checkpointTimer = 0, interval = 300, seed = nil }
 local SU = {}
+-- Deterministic render performance counters (0.36.0): cumulative API update
+-- counts plus per-frame snapshots exposed through lastRenderStats. Kept in SU
+-- so the module stays within Lua 5.1's 200-local limit.
+SU.perf = {
+	pointUpdates = 0, sizeUpdates = 0, texcoordUpdates = 0, colorUpdates = 0,
+	blendUpdates = 0, rotationUpdates = 0, showUpdates = 0, hideUpdates = 0,
+	textUpdates = 0, poolCreated = 0, drawCalls = 0, frames = 0,
+	bgCellsTotal = 0, bgDrawnTotal = 0, bgCoarsenedTotal = 0, bgDroppedTotal = 0,
+	hudFormats = 0, footerFormats = 0, footerSkips = 0,
+}
+SU.hudCache = {}
+SU.footerCache = {}
+SU.spriteCache = {}
+SU.emptyOpts = {}
+SU.enemyOpts = {}
+SU.laserOpts = {}
 -- Music room and ending panel widgets/state (tables keep the module within
 -- Lua 5.1's 200-local limit).
 SU.musicUI = { panel = nil, buttons = {}, tracks = {}, index = 1, playing = false, currentPath = nil }
@@ -347,6 +363,7 @@ local function setText(fs, text)
 	if fs._text ~= text then
 		fs._text = text
 		fs:SetText(text)
+		SU.perf.textUpdates = SU.perf.textUpdates + 1
 	end
 end
 
@@ -777,6 +794,7 @@ local function poolTake(pool, index)
 		t:Hide()
 		t._shown = false
 		pool.items[index] = t
+		SU.perf.poolCreated = SU.perf.poolCreated + 1
 	end
 	return t
 end
@@ -784,13 +802,21 @@ end
 local function poolFinish(pool, used)
 	for i = used + 1, pool.shown do
 		local t = pool.items[i]
-		if t and t._shown then t:Hide(); t._shown = false end
+		if t and t._shown then
+			t:Hide()
+			t._shown = false
+			SU.perf.hideUpdates = SU.perf.hideUpdates + 1
+		end
 	end
 	pool.shown = used
 end
 
 local function hideTex(tex)
-	if tex and tex._shown then tex._shown = false; tex:Hide() end
+	if tex and tex._shown then
+		tex._shown = false
+		tex:Hide()
+		SU.perf.hideUpdates = SU.perf.hideUpdates + 1
+	end
 end
 
 local rotationSupported = true
@@ -798,6 +824,7 @@ local function setTextureBlend(tex, add)
 	local want = add and "ADD" or "BLEND"
 	if tex._wantBlend == want then return end
 	tex._wantBlend = want
+	SU.perf.blendUpdates = SU.perf.blendUpdates + 1
 	if tex.SetBlendMode then
 		local ok = pcall(tex.SetBlendMode, tex, want)
 		if not ok and add then
@@ -811,6 +838,7 @@ local function setTextureRotation(tex, angle)
 	angle = -angle
 	if tex._rot == angle then return end
 	tex._rot = angle
+	SU.perf.rotationUpdates = SU.perf.rotationUpdates + 1
 	if rotationSupported and tex.SetRotation then
 		local ok = pcall(tex.SetRotation, tex, angle)
 		if not ok then rotationSupported = false end
@@ -846,7 +874,7 @@ end
 -- is shown so the first waves/boss don't grow pools (CreateTexture +
 -- SetTexture) mid-gameplay. New textures still reuse the warmed sheet file.
 local POOL_PREWARM = {
-	["bg:bg_objects"] = 288,
+	["bg:bg_objects"] = 256,
 	["bg:fx_cloud"] = 8,
 	["bg:effects"] = 8,
 	["entity:enemies"] = 48,
@@ -855,9 +883,9 @@ local POOL_PREWARM = {
 	["entity:player_marisa"] = 48,
 	["fx:player"] = 16,
 	["fx:player_marisa"] = 16,
-	["bullet:bullets"] = 128,
-	["bullet:bullet_fx"] = 16,
-	["fx:bullet_fx"] = 40,
+	["bullet:bullets"] = 256,
+	["bullet:bullet_fx"] = 32,
+	["fx:bullet_fx"] = 64,
 	["fx:effects"] = 8,
 	["fx:fx_cloud"] = 8,
 	["ui:text"] = 6,
@@ -902,22 +930,30 @@ local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, 
 	if tex._px ~= x or tex._py ~= y then
 		tex._px, tex._py = x, y
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", x, -y)
+		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 	end
 	if tex._w ~= w or tex._h ~= h then
 		tex._w, tex._h = w, h
 		tex:SetSize(w, h)
+		SU.perf.sizeUpdates = SU.perf.sizeUpdates + 1
 	end
 	if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
 		tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
 		tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+		SU.perf.texcoordUpdates = SU.perf.texcoordUpdates + 1
 	end
 	if tex._cr ~= r or tex._cg ~= g or tex._cb ~= b or tex._ca ~= a then
 		tex._cr, tex._cg, tex._cb, tex._ca = r, g, b, a
 		tex:SetVertexColor(r, g, b, a)
+		SU.perf.colorUpdates = SU.perf.colorUpdates + 1
 	end
 	setTextureBlend(tex, add)
 	setTextureRotation(tex, rot or 0)
-	if not tex._shown then tex._shown = true; tex:Show() end
+	if not tex._shown then
+		tex._shown = true
+		tex:Show()
+		SU.perf.showUpdates = SU.perf.showUpdates + 1
+	end
 end
 
 -- All draw coordinates are playfield-relative (0..384, 0..448); the playfield
@@ -929,6 +965,7 @@ local function drawRect(layerKey, sheetKey, x, y, w, h, u0, v0, u1, v1, r, g, b,
 	local pool = getPool(layerKey, sheetKey)
 	local n = (drawCounts[pool.key] or 0) + 1
 	drawCounts[pool.key] = n
+	SU.perf.drawCalls = SU.perf.drawCalls + 1
 	placeOnPool(pool, n, PF_X + x, PF_Y + y, w, h, u0, v0, u1, v1,
 		r or 1, g or 1, b or 1, a or 1, rot, add)
 end
@@ -960,23 +997,56 @@ local function spriteRegion(file, sp)
 	return u0, v0, u1, v1
 end
 
+-- Cached sprite region lookup keyed by the ANM file table identity so a fresh
+-- Anm.Init (new stage pack/tests) never reuses stale dimensions. Avoids the
+-- per-bullet GetFile + sprite + modulo math on every rendered frame.
+SU.spriteLookup = function(f, spriteId)
+	local cache = SU.spriteCache[f]
+	if not cache then
+		cache = {}
+		SU.spriteCache[f] = cache
+	end
+	local info = cache[spriteId]
+	if info == nil then
+		local sp = f.sprites[spriteId]
+		if not sp then
+			info = false
+		else
+			local u0, v0, u1, v1 = spriteRegion(f, sp)
+			info = { w = sp.w, h = sp.h, u0 = u0, v0 = v0, u1 = u1, v1 = v1 }
+		end
+		cache[spriteId] = info
+	end
+	return info or nil
+end
+
 local function drawSprite(layerKey, sheetKey, spriteId, cx, cy, opts)
-	opts = opts or {}
+	opts = opts or SU.emptyOpts
 	local f = Anm.GetFile(sheetKey)
-	local sp = f and f.sprites[spriteId]
-	if not sp then return end
+	local info = f and SU.spriteLookup(f, spriteId)
+	if not info then return end
 	local sx = opts.scaleX or opts.scale or 1
 	local sy = opts.scaleY or opts.scale or 1
-	local aw, ah = abs(sp.w * sx), abs(sp.h * sy)
+	local aw, ah = abs(info.w * sx), abs(info.h * sy)
 	if aw <= 0.001 or ah <= 0.001 then return end
 	local left, top
-	if opts.anchorLeft then left = cx + min(0, sp.w * sx) else left = cx - aw / 2 end
-	if opts.anchorTop then top = cy + min(0, sp.h * sy) else top = cy - ah / 2 end
-	local u0, v0, u1, v1 = spriteRegion(f, sp)
+	if opts.anchorLeft then left = cx + min(0, info.w * sx) else left = cx - aw / 2 end
+	if opts.anchorTop then top = cy + min(0, info.h * sy) else top = cy - ah / 2 end
+	local u0, v0, u1, v1 = info.u0, info.v0, info.u1, info.v1
 	if sx < 0 then u0, u1 = u1, u0 end
 	if sy < 0 then v0, v1 = v1, v0 end
 	drawRect(layerKey, sheetKey, left, top, aw, ah, u0, v0, u1, v1,
 		opts.r or 1, opts.g or 1, opts.b or 1, opts.a or 1, -(opts.rot or 0), opts.add)
+end
+
+-- Allocation-free path for the per-bullet / per-item hot loops: unit scale,
+-- centred, optional rotation/alpha, no opts table creation.
+SU.drawSpriteFast = function(layerKey, sheetKey, spriteId, cx, cy, rot, add, alpha)
+	local f = Anm.GetFile(sheetKey)
+	local info = f and SU.spriteLookup(f, spriteId)
+	if not info or info.w <= 0 or info.h <= 0 then return end
+	drawRect(layerKey, sheetKey, cx - info.w / 2, cy - info.h / 2, info.w, info.h,
+		info.u0, info.v0, info.u1, info.v1, 1, 1, 1, alpha or 1, -(rot or 0), add)
 end
 
 local function tintVM(vm, packed)
@@ -994,7 +1064,7 @@ local function tintVM(vm, packed)
 end
 
 local function drawVM(layerKey, vm, wx, wy, opts)
-	opts = opts or {}
+	opts = opts or SU.emptyOpts
 	if not vm or not vm.visible or not vm.sprite or not vm.spriteFile then return end
 	local sheetKey = vm.spriteSheet or vm.spriteFile
 	local f = vm.file or Anm.GetFile(vm.spriteFile)
@@ -2548,35 +2618,79 @@ local function refreshFooter()
 	end
 	if SU.musicUI.footerBtn then SU.musicUI.footerBtn:SetEnabled(phase ~= "hidden") end
 	if SU.endingUI.footerBtn then SU.endingUI.footerBtn:SetEnabled(phase ~= "hidden") end
-	local text
+	-- Footer status cache (0.36.0): refreshFooter runs every rendered frame;
+	-- rebuild the concatenated/format string only when its inputs change.
+	local fc = SU.footerCache
+	local msgActive = sim and sim.msgActive and true or false
+	local replayMode = replayUI.mode
+	local needText = fc.phase ~= phase or fc.replayMode ~= replayMode or fc.msgActive ~= msgActive
+	local repTicks
 	if phase == "playing" then
-		if replayUI.mode == "play" then
-			text = "Replay playback  -  " .. tostring(replayUI.record and (replayUI.record.ticks or 0) or 0) ..
-				" ticks  -  Esc pause"
-		elseif sim and sim.msgActive then
-			text = "Dialogue  -  press Z or Enter to continue"
-		else
-			local _, shoot, bomb, focus, pause = SU.keyHelpParts()
-			text = "Playing  -  " .. shoot .. " shoot   " .. bomb .. " bomb   " .. focus .. " focus   Esc pause"
+		if replayMode == "play" then
+			repTicks = replayUI.record and (replayUI.record.ticks or 0) or 0
+			if fc.repTicks ~= repTicks then needText = true; fc.repTicks = repTicks end
+		elseif not msgActive then
+			local keys = SU.currentKeys()
+			if fc.keyShoot ~= keys.shoot or fc.keyBomb ~= keys.bomb or fc.keyFocus ~= keys.focus then
+				needText = true
+				fc.keyShoot, fc.keyBomb, fc.keyFocus = keys.shoot, keys.bomb, keys.focus
+			end
 		end
-	elseif phase == "paused" then
-		text = (replayUI.mode == "play" and "Replay paused" or "Paused") .. "  -  keyboard released"
-	elseif phase == "gameover" then
-		text = "Game over  -  " .. summaryText()
-	elseif phase == "clear" then
-		text = "Stage clear!  -  " .. summaryText()
 	elseif phase == "menu" then
 		local sid = stageInfo()
-		if SU.practiceMenuActive() then
-			text = "Stage " .. sid .. " practice menu  -  click Start Practice Stage " .. sid
-		else
-			text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
+		local practice = SU.practiceMenuActive() and true or false
+		local hasSave = SU.currentSave() ~= nil
+		if fc.sid ~= sid or fc.practice ~= practice or fc.hasSave ~= hasSave then
+			needText = true
+			fc.sid, fc.practice, fc.hasSave = sid, practice, hasSave
 		end
-		if SU.currentSave() then text = text .. " or Resume Run" end
-	elseif phase == "hidden" then
-		text = "Closed"
+	elseif phase == "gameover" or phase == "clear" then
+		local sc = sim and (sim.score or 0) or 0
+		local lives = sim and sim.player and (sim.player.lives or 0) or 0
+		local bombs = sim and sim.player and (sim.player.bombs or 0) or 0
+		local graze = sim and (sim.graze or 0) or 0
+		if fc.score ~= sc or fc.lives ~= lives or fc.bombs ~= bombs or fc.graze ~= graze then
+			needText = true
+			fc.score, fc.lives, fc.bombs, fc.graze = sc, lives, bombs, graze
+		end
 	end
-	setText(statusText, text or "")
+	if needText or fc.phase == nil then
+		local text
+		if phase == "playing" then
+			if replayMode == "play" then
+				text = "Replay playback  -  " .. tostring(repTicks or 0) ..
+					" ticks  -  Esc pause"
+			elseif msgActive then
+				text = "Dialogue  -  press Z or Enter to continue"
+			else
+				local _, shoot, bomb, focus = SU.keyHelpParts()
+				text = "Playing  -  " .. shoot .. " shoot   " .. bomb .. " bomb   " .. focus .. " focus   Esc pause"
+			end
+		elseif phase == "paused" then
+			text = (replayMode == "play" and "Replay paused" or "Paused") .. "  -  keyboard released"
+		elseif phase == "gameover" then
+			text = "Game over  -  " .. summaryText()
+		elseif phase == "clear" then
+			text = "Stage clear!  -  " .. summaryText()
+		elseif phase == "menu" then
+			local sid = fc.sid or stageInfo()
+			if SU.practiceMenuActive() then
+				text = "Stage " .. sid .. " practice menu  -  click Start Practice Stage " .. sid
+			else
+				text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
+			end
+			if SU.currentSave() then text = text .. " or Resume Run" end
+		elseif phase == "hidden" then
+			text = "Closed"
+		end
+		fc.phase = phase
+		fc.replayMode = replayMode
+		fc.msgActive = msgActive
+		setText(statusText, text or "")
+		SU.perf.footerFormats = SU.perf.footerFormats + 1
+	else
+		SU.perf.footerSkips = SU.perf.footerSkips + 1
+	end
 	updateMusic()
 end
 
@@ -4039,6 +4153,26 @@ local function advanceVisuals()
 	return v
 end
 
+-- Enemy slot draw helper (0.36.0): reuses one opts table instead of
+-- allocating a fresh table/closure per enemy slot each frame.
+SU.drawEnemySlot = function(vm, isMain, x, y, e, flash)
+	if not vm then return end
+	local o = SU.enemyOpts
+	o.offsetX = vm.posOffsetX
+	o.offsetY = vm.posOffsetY
+	o.flash = flash
+	o.add = flash
+	o.rot = nil
+	-- Source OnDraw: primaryVm rotates with flags.unk13 (ANM_FLAG_ROTATION);
+	-- slots rotate with their own ANM SET_AUTO_ROTATE flag.
+	if isMain then
+		if e.flags.rotateAnm then o.rot = e.angle end
+	elseif (vm.autoRotate or 0) ~= 0 then
+		o.rot = e.angle
+	end
+	drawVM("entity", vm, x, y, o)
+end
+
 local function laserBaseSprite(v, spriteIdx)
 	spriteIdx = floor(tonumber(spriteIdx) or 0)
 	local got = v.laserSprites[spriteIdx]
@@ -4082,6 +4216,11 @@ function Play.Render()
 	local pl = sim.player
 	local tick = sim.timelineTime
 	drawCounts = {}
+	local P = SU.perf
+	local p0Point, p0Size, p0TC, p0VC = P.pointUpdates, P.sizeUpdates, P.texcoordUpdates, P.colorUpdates
+	local p0Blend, p0Rot, p0Show, p0Hide = P.blendUpdates, P.rotationUpdates, P.showUpdates, P.hideUpdates
+	local p0Text, p0Pool, p0Draw, p0Hud = P.textUpdates, P.poolCreated, P.drawCalls, P.hudFormats
+	local hudUpdates = 0
 	local stats = {
 		items = 0, enemies = 0, player = false, playerBullets = 0, lasers = 0,
 		enemyBullets = 0, effects = 0, tailParticles = 0, bgVisible = 0, bgDrawn = 0, bgFogged = 0,
@@ -4101,6 +4240,12 @@ function Play.Render()
 	-- Stage 1 STD background (perspective-projected, axis-aligned quads).
 	local quads = Bg.CollectQuads(v.bg, v.bgQuads)
 	stats.bgVisible = #quads
+	stats.bgCells = #quads
+	local bgInfo = Bg.lastStats
+	stats.bgCoarsened = bgInfo and bgInfo.coarsened or 0
+	stats.bgDropped = bgInfo and bgInfo.dropped or 0
+	stats.bgBudget = Bg.CELL_BUDGET
+	stats.bgTolerance = Bg.CELL_TOLERANCE
 	table.sort(quads, function(a, b)
 		if a.z == b.z then return (a.zLevel or 0) < (b.zLevel or 0) end
 		return a.z < b.z
@@ -4161,7 +4306,7 @@ function Play.Render()
 				alpha = ia / 255
 			end
 			if it.x > -32 and it.x < PF_W + 32 and y > -32 and y < PF_H + 32 then
-				drawSprite("bullet", "bullets", spriteId, it.x, y, { a = alpha })
+				SU.drawSpriteFast("bullet", "bullets", spriteId, it.x, y, 0, false, alpha)
 				stats.items = stats.items + 1
 			end
 		end
@@ -4176,23 +4321,9 @@ function Play.Render()
 				local x, y = e.position.x, e.position.y
 				if x > -96 and x < PF_W + 96 and y > -96 and y < PF_H + 96 then
 					local flash = (e.hitFlash or 0) > 0
-					local function drawSlot(vm, isMain)
-						if vm then
-							local o = { offsetX = vm.posOffsetX, offsetY = vm.posOffsetY, flash = flash, add = flash }
-							-- Source OnDraw: primaryVm rotates with flags.unk13
-							-- (ANM_FLAG_ROTATION); slots rotate with their own
-							-- ANM SET_AUTO_ROTATE flag.
-							if isMain then
-								if e.flags.rotateAnm then o.rot = e.angle end
-							elseif (vm.autoRotate or 0) ~= 0 then
-								o.rot = e.angle
-							end
-							drawVM("entity", vm, x, y, o)
-						end
-					end
-					for s = 0, 3 do drawSlot(st.slots[s], false) end
-					if st.main then drawSlot(st.main, true) end
-					for s = 4, 7 do drawSlot(st.slots[s], false) end
+					for s = 0, 3 do SU.drawEnemySlot(st.slots[s], false, x, y, e, flash) end
+					if st.main then SU.drawEnemySlot(st.main, true, x, y, e, flash) end
+					for s = 4, 7 do SU.drawEnemySlot(st.slots[s], false, x, y, e, flash) end
 					stats.enemies = stats.enemies + 1
 				end
 			end
@@ -4274,13 +4405,16 @@ function Play.Render()
 						(l.state == 2 and (l.startTime or 0) > 0)) then
 					alpha = clamp((l.timer or 0) / l.startTime, 0, 1)
 				end
+				local lo = SU.laserOpts
 				if visWidth > 0 then
+					lo.scaleX = visWidth / sp.w
+					lo.scaleY = length / sp.h
+					lo.scale = nil
+					lo.rot = PI / 2 - (l.angle or 0)
+					lo.add = true
+					lo.a = alpha
 					drawSprite("bullet", "bullets", spriteId,
-						l.pos.x + ca * midOff, l.pos.y + sa * midOff, {
-							scaleX = visWidth / sp.w, scaleY = length / sp.h,
-							rot = PI / 2 - (l.angle or 0),
-							add = true, a = alpha,
-						})
+						l.pos.x + ca * midOff, l.pos.y + sa * midOff, lo)
 					stats.lasers = stats.lasers + 1
 				end
 				if (l.startOffset or 0) < 16 or (l.speed or 0) == 0 then
@@ -4289,11 +4423,15 @@ function Play.Render()
 					local sc = ((l.width or 0) / 10) * ((16 - (l.startOffset or 0)) / 16)
 					if sc < 0 then sc = (l.width or 0) / 10 end
 					if sc > 0 then
+						lo.scaleX = nil
+						lo.scaleY = nil
+						lo.scale = sc
+						lo.rot = nil
+						lo.add = true
+						lo.a = 1
 						drawSprite("bullet", "bullets", orbSprite,
 							l.pos.x + ca * (l.startOffset or 0),
-							l.pos.y + sa * (l.startOffset or 0), {
-								scale = sc, add = true, a = 1,
-							})
+							l.pos.y + sa * (l.startOffset or 0), lo)
 					end
 				end
 			end
@@ -4326,7 +4464,7 @@ function Play.Render()
 					end
 					local rot = 0
 					if tpl.autoRotate ~= 0 then rot = PI / 2 - (b.angle or 0) end
-					drawSprite("bullet", tpl.fileKey, spriteId, b.x, b.y, { rot = rot })
+					SU.drawSpriteFast("bullet", tpl.fileKey, spriteId, b.x, b.y, rot, false, 1)
 				else
 					local entry = v.bulletVMs[b]
 					if entry and entry.vm and not entry.vm.finished then
@@ -4526,41 +4664,124 @@ function Play.Render()
 	drawDialogueState(v)
 
 	finishDraws()
-	lastRenderStats = stats
 
 	-- Hitbox dot.
 	hitboxDot:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", PF_X + pl.x - 2, -(PF_Y + pl.y - 2))
-	hitboxDot:Show()
+	if not hitboxDot:IsShown() then hitboxDot:Show() end
 
-	-- Boss health bar and labels.
+	-- Boss health bar and labels (guarded so unchanged frames do no
+	-- SetWidth/SetText/format work).
+	local hc = SU.hudCache
 	local boss
 	for _, b in pairs(sim.bosses) do
 		if not b._dead then boss = b; break end
 	end
 	if boss and (boss.maxLife or 0) > 0 then
 		local frac = clamp((boss.life or 0) / boss.maxLife, 0, 1)
-		bossTrack:Show()
-		bossFill:Show()
-		bossFill:SetWidth(math.max(1, (PF_W - 72) * frac))
-		setText(hud.boss, string.format("BOSS  %d%%", math.floor(frac * 100 + 0.5)))
+		if not bossTrack:IsShown() then bossTrack:Show() end
+		if not bossFill:IsShown() then bossFill:Show() end
+		local width = math.max(1, (PF_W - 72) * frac)
+		if hc.bossWidth ~= width then
+			hc.bossWidth = width
+			bossFill:SetWidth(width)
+		end
+		local pct = math.floor(frac * 100 + 0.5)
+		if hc.bossPct ~= pct or not hc.bossShown then
+			hc.bossPct, hc.bossShown = pct, true
+			setText(hud.boss, string.format("BOSS  %d%%", pct))
+			hudUpdates = hudUpdates + 1
+			P.hudFormats = P.hudFormats + 1
+		end
 	else
-		bossTrack:Hide(); bossFill:Hide()
-		setText(hud.boss, "")
+		if bossTrack:IsShown() then bossTrack:Hide() end
+		if bossFill:IsShown() then bossFill:Hide() end
+		hc.bossWidth, hc.bossPct = nil, nil
+		if hc.bossShown then
+			hc.bossShown = false
+			setText(hud.boss, "")
+			hudUpdates = hudUpdates + 1
+		end
 	end
-	local spell = ""
-	if sim.spellcardActive then
-		spell = string.format("SPELL CARD  %ds", sim.spellcardSecondsRemaining or 0)
-	elseif sim.msgActive then spell = "DIALOGUE"
-	elseif sim.timelineIndex > #sim.timeline and #sim.enemies > 0 then spell = "FINAL BOSS"
+	local spellActive = sim.spellcardActive and true or false
+	local spellSeconds = sim.spellcardSecondsRemaining or 0
+	local msgActive = sim.msgActive and true or false
+	local finalBoss = sim.timelineIndex > #sim.timeline and #sim.enemies > 0
+	if hc.spellActive ~= spellActive or hc.spellSeconds ~= spellSeconds
+		or hc.spellMsg ~= msgActive or hc.spellFinal ~= finalBoss then
+		hc.spellActive, hc.spellSeconds = spellActive, spellSeconds
+		hc.spellMsg, hc.spellFinal = msgActive, finalBoss
+		local spell = ""
+		if spellActive then
+			spell = string.format("SPELL CARD  %ds", spellSeconds)
+		elseif msgActive then
+			spell = "DIALOGUE"
+		elseif finalBoss then
+			spell = "FINAL BOSS"
+		end
+		setText(hud.spell, spell)
+		hudUpdates = hudUpdates + 1
+		if spellActive then P.hudFormats = P.hudFormats + 1 end
 	end
-	setText(hud.spell, spell)
 
-	-- HUD values (only update changed strings).
-	setText(hud.score, formatScore(sim.score))
-	setText(hud.high, "High " .. formatScore(sim.highScore or 0))
-	setText(hud.lives, string.format("Lives %d   Bombs %d", pl.lives, pl.bombs))
-	setText(hud.power, string.format("Power %d / 128", sim.power or 0))
-	setText(hud.graze, string.format("Graze %d   Items %d", sim.graze or 0, sim.itemsCollected or 0))
+	-- HUD values: format strings only when the underlying values change
+	-- (previously every rendered frame re-ran formatScore/string.format even
+	-- though setText discarded the result).
+	local score = sim.score or 0
+	if hc.score ~= score then
+		hc.score = score
+		setText(hud.score, formatScore(score))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local high = sim.highScore or 0
+	if hc.high ~= high then
+		hc.high = high
+		setText(hud.high, "High " .. formatScore(high))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local lives, bombs = pl.lives or 0, pl.bombs or 0
+	if hc.lives ~= lives or hc.bombs ~= bombs then
+		hc.lives, hc.bombs = lives, bombs
+		setText(hud.lives, string.format("Lives %d   Bombs %d", lives, bombs))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local power = sim.power or 0
+	if hc.power ~= power then
+		hc.power = power
+		setText(hud.power, string.format("Power %d / 128", power))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local graze, items = sim.graze or 0, sim.itemsCollected or 0
+	if hc.graze ~= graze or hc.items ~= items then
+		hc.graze, hc.items = graze, items
+		setText(hud.graze, string.format("Graze %d   Items %d", graze, items))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+
+	-- Per-frame deterministic API/draw counters (deltas since Render start).
+	stats.hudUpdates = hudUpdates
+	stats.hudFormats = P.hudFormats - p0Hud
+	stats.textUpdates = P.textUpdates - p0Text
+	stats.poolCreated = P.poolCreated - p0Pool
+	stats.drawCalls = P.drawCalls - p0Draw
+	stats.apiPoint = P.pointUpdates - p0Point
+	stats.apiSize = P.sizeUpdates - p0Size
+	stats.apiTexCoord = P.texcoordUpdates - p0TC
+	stats.apiColor = P.colorUpdates - p0VC
+	stats.apiBlend = P.blendUpdates - p0Blend
+	stats.apiRotate = P.rotationUpdates - p0Rot
+	stats.apiShow = P.showUpdates - p0Show
+	stats.apiHide = P.hideUpdates - p0Hide
+	P.frames = P.frames + 1
+	P.bgCellsTotal = P.bgCellsTotal + stats.bgCells
+	P.bgDrawnTotal = P.bgDrawnTotal + stats.bgDrawn
+	P.bgCoarsenedTotal = P.bgCoarsenedTotal + stats.bgCoarsened
+	P.bgDroppedTotal = P.bgDroppedTotal + stats.bgDropped
+	lastRenderStats = stats
 end
 
 ------------------------------------------------------------------------ settings panel API
@@ -4846,6 +5067,26 @@ function Play._GetVisual() return visual end
 function Play._GetStageId() return activeStageId end
 function Play._GetStage() return stageData end
 function Play._GetRenderStats() return lastRenderStats end
+function Play._GetPerfMetrics() return SU.perf end
+function Play.ResetPerf()
+	for k, v in pairs(SU.perf) do
+		if type(v) == "number" then SU.perf[k] = 0 end
+	end
+end
+function Play.GetPerfSummary()
+	local p = SU.perf
+	local f = p.frames > 0 and p.frames or 1
+	return string.format(
+		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgCoarsened=%d bgDropped=%d " ..
+		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
+		"blend=%.1f/f rotate=%.1f/f show=%.1f/f hide=%.1f/f text=%.2f/f poolCreated=%d " ..
+		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d",
+		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
+		p.drawCalls / f, p.pointUpdates / f, p.sizeUpdates / f, p.texcoordUpdates / f,
+		p.colorUpdates / f, p.blendUpdates / f, p.rotationUpdates / f, p.showUpdates / f,
+		p.hideUpdates / f, p.textUpdates / f, p.poolCreated, p.hudFormats / f,
+		p.footerFormats, p.footerSkips)
+end
 function Play._GetTexturePools() return pools end
 function Play._GetPreloadStats() return preloadStats end
 function Play._GetWarmTextures() return warmTextures end

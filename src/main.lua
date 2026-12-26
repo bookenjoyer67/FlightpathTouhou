@@ -908,6 +908,14 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou debug taxi on|off|auto")
 		end
+	elseif cmd == "perf" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		if arg:lower() == "reset" then
+			if T.Play.ResetPerf then T.Play.ResetPerf() end
+			T.Print("Render perf counters reset.")
+		elseif T.Play.GetPerfSummary then
+			T.Print(T.Play.GetPerfSummary())
+		end
 	elseif cmd == "help" then
 		T.Print("/fpttouhou - show or hide the Stage 1 data-check window")
 		T.Print("/fpttouhou open|close|status - control or inspect the local data pack")
@@ -931,6 +939,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou scores [shot] [difficulty|clear] - show high scores + practice bests, or clear them")
 		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
 		T.Print("/fpttouhou replay [list|play [N]|info [N]|stop|clear] - inspect or play recorded deterministic replays (also /fpttouhou replays for the panel)")
+		T.Print("/fpttouhou perf [reset] - print or reset deterministic render performance counters")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")
