@@ -10,6 +10,8 @@ __pycache__/
 *.sha256
 dist/
 .release/
+.release-notes.md
+.release-pkgmeta.yaml
 
 # Editor / OS noise
 .DS_Store

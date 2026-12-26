@@ -1,0 +1,21 @@
+# BigWigs packager manifest for FlightpathTouhou.
+# Everything not listed here ships inside FlightpathTouhou-<version>.zip,
+# which contains a single top-level FlightpathTouhou/ folder. The private
+# local/ data pack, tests, tools, docs-site/dev files, and CI scripts never
+# ship.
+ignore:
+  - .github
+  - .pkgmeta
+  - .gitignore
+  - .release-notes.md
+  - .release-pkgmeta.yaml
+  - local
+  - dist
+  - tests
+  - tools
+  - AGENTS.md
+  - HANDOFF.md
+  - handoff.sh
+  - release.sh
+  - "*.zip"
+  - "*.sha256"

@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Verify that a packaged FlightpathTouhou zip contains the addon files and no
+# dev/CI/private files. Usage: verify-package.sh <zip> [expected-version]
+set -euo pipefail
+
+zipfile="${1:-}"
+expected_version="${2:-}"
+if [[ -z "$zipfile" || ! -f "$zipfile" ]]; then
+    echo "Usage: $0 <zip> [expected-version]" >&2
+    exit 1
+fi
+
+entries="$(unzip -Z1 "$zipfile")"
+if [[ -z "$entries" ]]; then
+    echo "Package is empty: $zipfile" >&2
+    exit 1
+fi
+
+if grep -Eq '(^/|(^|/)\.\.(/|$))' <<< "$entries"; then
+    echo "Package contains an absolute or parent-relative path" >&2
+    exit 1
+fi
+
+top_levels="$(awk -F/ 'NF { print $1 }' <<< "$entries" | sort -u)"
+if [[ "$top_levels" != "FlightpathTouhou" ]]; then
+    echo "Package must contain a single top-level FlightpathTouhou/ folder, got:" >&2
+    printf '%s\n' "$top_levels" >&2
+    exit 1
+fi
+
+for required in \
+    FlightpathTouhou/FlightpathTouhou.toc \
+    FlightpathTouhou/src/core.lua \
+    FlightpathTouhou/src/main.lua \
+    FlightpathTouhou/tex/icon.tga \
+    FlightpathTouhou/LICENSE.txt \
+    FlightpathTouhou/NOTICE.md \
+    FlightpathTouhou/README.md \
+    FlightpathTouhou/CHANGELOG.md; do
+    if ! grep -Fxq "$required" <<< "$entries"; then
+        echo "Package is missing required file: $required" >&2
+        exit 1
+    fi
+done
+
+forbidden='(^|/)\.git(/|$)|(^|/)\.github(/|$)|(^|/)\.pkgmeta$|(^|/)\.gitignore$|(^|/)\.release[^/]*(/|$)|(^|/)tests(/|$)|(^|/)tools(/|$)|(^|/)local(/|$)|(^|/)AGENTS\.md$|(^|/)HANDOFF\.md$|(^|/)handoff\.sh$|(^|/)release\.sh$|\.(zip|sha256|ogg|dat|exe)$'
+if grep -Eiq "$forbidden" <<< "$entries"; then
+    echo "Package contains files that must not ship:" >&2
+    grep -Ei "$forbidden" <<< "$entries" >&2
+    exit 1
+fi
+
+toc="$(unzip -p "$zipfile" FlightpathTouhou/FlightpathTouhou.toc | tr -d '\r')"
+toc_files=()
+while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" == *" "* || "$line" == *$'\t'* ]]; then
+        echo "Unsupported TOC entry with inline arguments in FlightpathTouhou.toc: $line" >&2
+        exit 1
+    fi
+    rel="${line//\\//}"
+    if [[ "$rel" == /* || "$rel" == *..* ]]; then
+        echo "Unsupported TOC entry path in FlightpathTouhou.toc: $line" >&2
+        exit 1
+    fi
+    toc_files+=("$rel")
+    if ! grep -Fxq "FlightpathTouhou/$rel" <<< "$entries"; then
+        echo "TOC FlightpathTouhou.toc lists a file missing from the package: $line" >&2
+        exit 1
+    fi
+done <<< "$toc"
+
+if [[ "${#toc_files[@]}" -eq 0 ]]; then
+    echo "FlightpathTouhou.toc has no Lua entries" >&2
+    exit 1
+fi
+
+toc_lua="$(printf '%s\n' "${toc_files[@]}" | sort)"
+zip_lua="$(grep '^FlightpathTouhou/.*\.lua$' <<< "$entries" | sed 's#^FlightpathTouhou/##' | sort)"
+if [[ "$toc_lua" != "$zip_lua" ]]; then
+    echo "Packaged Lua files and TOC entries do not match for FlightpathTouhou" >&2
+    diff -u <(printf '%s\n' "$toc_lua") <(printf '%s\n' "$zip_lua") >&2 || true
+    exit 1
+fi
+
+toc_version_count="$(grep -c '^## Version:' <<< "$toc" || true)"
+toc_version="$(sed -n -E 's/^## Version:[[:space:]]*//p' <<< "$toc")"
+if [[ "$toc_version_count" -ne 1 || -z "$toc_version" ]]; then
+    echo "Expected exactly one '## Version:' line in FlightpathTouhou/FlightpathTouhou.toc, got: '$toc_version' ($toc_version_count lines)" >&2
+    exit 1
+fi
+
+core_src="$(unzip -p "$zipfile" FlightpathTouhou/src/core.lua | tr -d '\r')"
+core_version_count="$(grep -c '^T\.VERSION = ' <<< "$core_src" || true)"
+core_version="$(sed -n -E 's/^T\.VERSION = "([^"]+)"$/\1/p' <<< "$core_src")"
+if [[ "$core_version_count" -ne 1 || -z "$core_version" ]]; then
+    echo "Expected exactly one 'T.VERSION = \"...\"' line in FlightpathTouhou/src/core.lua, got: '$core_version' ($core_version_count lines)" >&2
+    exit 1
+fi
+if [[ "$toc_version" != "$core_version" ]]; then
+    echo "Version mismatch in FlightpathTouhou: TOC='$toc_version', Core.lua='$core_version'" >&2
+    exit 1
+fi
+if [[ -n "$expected_version" && "$toc_version" != "$expected_version" ]]; then
+    echo "Packaged version '$toc_version' does not match expected '$expected_version'" >&2
+    exit 1
+fi
+
+cf_project="$(sed -n -E 's/^## X-Curse-Project-ID:[[:space:]]*//p' <<< "$toc")"
+if [[ "$cf_project" != "1906649" ]]; then
+    echo "Unexpected CurseForge project ID in TOC: '$cf_project' (expected 1906649)" >&2
+    exit 1
+fi
+
+echo "Verified $zipfile: FlightpathTouhou ${toc_version}, ${#toc_files[@]} TOC entries, CurseForge project ${cf_project}"

@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores = env.M, env.T, env.T.Play, env.T.Scores
 local Settings = T.Settings
-H.eq(T.VERSION, "0.63.0", "addon version")
+H.eq(T.VERSION, "0.64.0", "addon version")
 H.check(Scores ~= nil, "scores module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.check(type(db.play.scores) == "table", "scores table created on boot")

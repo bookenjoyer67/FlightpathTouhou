@@ -1,4 +1,4 @@
-> **Current status: 0.63.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
+> **Current status: 0.64.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
 >
 > Stages 1–7 (with Extra) are playable with all four shot types, score files, practice mode, mid-stage checkpoint saves, named save slots, deterministic replays, Settings/key remapping (including an optional FPS counter and Open on login toggle), music room and ending cards, backed by data pack 0.8.4 (schema 2) and reference-oracle parity across the Stage 1–7 gate traces (full arrays and RNG). Latest 0.63.0 highlight: render performance slice 13 (drawVM default-opts lean cache + bullet snapshot category lists with direct refs + item snapshot direct refs; steady dense-frame Lua CPU ~15–23% lower mean 19.7%, moving ~7% lower mean 6.8%, all mean 13.2%, with unchanged draw/API counters and zero steady allocation) plus 0.61.0's optional **Open on login** setting (default on; Settings panel toggle + `/fpttouhou loginopen [on|off|toggle]`, persistent `play.openOnLogin`; when off, login/world entry leaves the play window, data-check window and benchmark window closed while manual `/fpttouhou play` and taxi auto-open still work). Still approximate: affine strip/cell STD background perspective and rasterised-font text.
 >
@@ -48,11 +48,21 @@ The standalone windows do not require being on a flight. For local development, 
 
 1. Close the game.
 2. Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
-   - Or unzip `dist/FlightpathTouhou-0.63.0.zip` there.
+   - Or unzip `dist/FlightpathTouhou-0.64.0.zip` there.
 3. Start the game and enable **Flightpath Touhou** in the AddOns list.
 4. Log in. If the local data pack is installed, the playable stage-select menu opens (use `< Prev` / `Next >` or `/fpttouhou stage N`); otherwise the rendering benchmark opens as before. Use `/fpttouhou` for the data import check and `/fptbench` for the benchmark.
 
 The standalone windows do not require being on a flight.
+
+## CI/CD and releases
+
+The repository has a GitHub Actions CI/CD pipeline (modeled on the ActionHouse pipeline), and it never ships the private data pack or original Touhou assets:
+
+- **CI (`.github/workflows/ci.yml`):** runs on pull requests, pushes to `main`, `workflow_call`, and manual `workflow_dispatch` with read-only permissions and a 15-minute timeout. On `ubuntu-latest` it installs `luajit`, `lua5.1` (which provides `luac5.1`), and `python3`, runs `./tests/run.sh` (there is no `local/` pack in CI, so pack-dependent tests skip cleanly), stamps tag builds, builds the addon with the pinned BigWigs packager without uploading, verifies the packaged zip with `.github/scripts/verify-package.sh`, and uploads the `.release/*.zip` artifact. The package is built from `.pkgmeta` as a single top-level `FlightpathTouhou/` folder containing the addon TOC, `LICENSE.txt`, `NOTICE.md`, `README.md`, `CHANGELOG.md`, `src/`, `tex/`, and `docs/`; dev/CI files, `tests/`, `tools/`, `local/`, and archives are excluded.
+- **Releases (`.github/workflows/release.yml`):** publish from an annotated plain-semver tag `X.Y.Z` (no `v` prefix) reachable from `main` whose commit has exactly one non-empty `## X.Y.Z - YYYY-MM-DD` section in `CHANGELOG.md`. The workflow reuses CI as its `verify` job, then in the GitHub `release` environment preflights and verifies the package with `.release-notes.md` as the changelog, requires the `CF_API_TOKEN` secret, and publishes to CurseForge project **1906649** (https://www.curseforge.com/wow/addons/flightpathtouhou) and to a GitHub Release with the pinned BigWigs packager. A missing or rejected token fails the release. `workflow_dispatch` with `skip_curseforge` is recovery-only, for when CurseForge already accepted the file but the GitHub upload failed; do not rerun a normal release after both uploads succeeded.
+- **Local release helper (`./release.sh`):** with no arguments it keeps the local workflow — run `./tests/run.sh`, stage the addon files, write `../dist/FlightpathTouhou-<version>.zip` and its `.sha256`, and print the path/checksum. With `<version> [--dry-run] [--notes-file <file>]` it runs the publish flow: verifies a clean local `main` equal to `origin/main` and a version newer than the latest semver tag, uses an existing `## <version> - <date>` CHANGELOG section or a notes draft/editor (`--notes-file` for non-interactive use), stamps the version via `.github/scripts/stamp-version.sh`/`tools/bump_version.sh`, runs the local tests, commits changed release metadata as `Release <version>`, pushes `main`, waits for CI, verifies `main` did not move, pushes the annotated tag, waits for the Release workflow, and prints the GitHub/CurseForge URLs from the TOC `X-Website`.
+
+Before publishing a release, create a GitHub Actions environment named `release` in the repository and add a repository/environment secret `CF_API_TOKEN` (CurseForge API token) there. The pipeline requires authenticated `gh` for `./release.sh <version>`, plus `luajit`, `luac5.1`, `python3`, `git`, `awk`, `sed`, and `grep`. `--dry-run` prints the planned notes, changelog insertion, stamping, commit, tag, and workflows without changing anything. See `CHANGELOG.md` and `HANDOFF.md` for the latest pipeline details.
 
 ## Taxi flights (0.8.0)
 
