@@ -2761,7 +2761,7 @@ end
 -- never bleed through or collide with the submenu; Back/Close (or a footer
 -- toggle) restores the main card in its previous state.
 SU.SUBMENU_LAYOUT = {
-	settings = { w = 520, h = 460 },
+	settings = { w = 520, h = 480 },
 	replays = { w = 620, h = 478 },
 	slots = { w = 620, h = 478 },
 	music = { w = 620, h = 456 },
@@ -2929,6 +2929,7 @@ SU.SETTING_TOGGLES = {
 	{ key = "autoClose", label = "Auto-close" },
 	{ key = "openOnLogin", label = "Open on login" },
 	{ key = "showFps", label = "FPS counter", flag = true },
+	{ key = "autoLowGfx", label = "Auto-low graphics", flag = true },
 }
 
 function SU.settingToggleValue(def)
@@ -3058,6 +3059,9 @@ function SU.applyToggleSetting(name)
 	SU.refreshSettingsLabels()
 	SU.refreshFooterSafe()
 	SU.syncFps()
+	if T.Settings and T.Settings.SyncLowGraphics then
+		T.Settings.SyncLowGraphics(frame ~= nil and frame:IsShown() and phase ~= "hidden")
+	end
 end
 
 function SU.refreshSettingsLabels()
@@ -3089,7 +3093,7 @@ function SU.buildSettingsWidgets(parent)
 	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
 	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 205, "SETTINGS", COLORS.gold)
 
-	local y = 168
+	local y = 174
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
@@ -3131,11 +3135,11 @@ function SU.buildSettingsWidgets(parent)
 		SU.refreshSettingsLabels()
 		SU.refreshFooterSafe()
 	end)
-	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -202)
+	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -212)
 	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 26, "primary", function()
 		Play.CloseSettings()
 	end)
-	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -202)
+	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -212)
 	settingsUI.panel:Hide()
 end
 
@@ -3812,10 +3816,18 @@ local function buildUI()
 		pcall(frame.RegisterEvent, frame, "UI_SCALE_CHANGED")
 		pcall(frame.RegisterEvent, frame, "DISPLAY_SIZE_CHANGED")
 	end
+	frame:SetScript("OnShow", function()
+		if T.Settings and T.Settings.SyncLowGraphics then
+			T.Settings.SyncLowGraphics(true)
+		end
+	end)
 	frame:SetScript("OnHide", function()
 		Play.StopCapture()
 		stopMusicNow()
 		if phase ~= "hidden" then phase = "hidden" end
+		if T.Settings and T.Settings.SyncLowGraphics then
+			T.Settings.SyncLowGraphics(false)
+		end
 	end)
 	-- Closed-window GC ticker: a tiny root frame shown only while the play
 	-- window is hidden with a pending delayed GC (hidden after GC runs or when
@@ -4862,6 +4874,7 @@ function Play.StartReplay(record)
 	refreshStageLabels()
 	phase = "playing"
 	if frame then frame:Show() end
+	if T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(true) end
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
@@ -4960,6 +4973,7 @@ function Play.Open()
 			menuDescription(sid, shortName),
 			SU.startLabel(sid), false, true, save ~= nil)
 		frame:Show()
+		if T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(true) end
 		refreshFooter()
 		Play.Render()
 	end
@@ -5139,6 +5153,7 @@ function Play.Close(saveReason)
 	if overlay then overlay:Hide() end
 	if frame then frame:Hide() end
 	phase = "hidden"
+	if T.Settings and T.Settings.SyncLowGraphics then T.Settings.SyncLowGraphics(false) end
 	sim, combat, visual = nil, nil, nil
 	held = {}
 	accumulator, clearTicks = 0, 0
@@ -7923,6 +7938,9 @@ end
 function Play.RefreshSettings()
 	SU.refreshSettingsLabels()
 	SU.syncFps()
+	if T.Settings and T.Settings.SyncLowGraphics then
+		T.Settings.SyncLowGraphics(frame ~= nil and frame:IsShown() and phase ~= "hidden")
+	end
 	SU.refreshFooterSafe()
 end
 
@@ -8148,6 +8166,7 @@ function Play._GetSettingsButtons()
 		autoOpen = settingsUI.buttons.autoOpen, autoClose = settingsUI.buttons.autoClose,
 		openOnLogin = settingsUI.buttons.openOnLogin,
 		showFps = settingsUI.buttons.showFps,
+		autoLowGfx = settingsUI.buttons.autoLowGfx,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
 		keyPrev = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].prev end,
 		keyNext = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].next end,

@@ -909,10 +909,25 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou loginopen [on|off|toggle]")
 		end
+	elseif cmd == "lowgfx" or cmd == "lowgraphics" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local sub = (arg or ""):lower()
+		if sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.ToggleAutoLowGfx() else value = T.Settings.SetAutoLowGfx(sub == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("lowgfx: " .. (value and "on" or "off"))
+		elseif sub == "" or sub == "status" then
+			local active = T.Settings.IsLowGraphicsActive and T.Settings.IsLowGraphicsActive()
+			T.Print("lowgfx: " .. (T.Settings.GetAutoLowGfx() and "on" or "off")
+				.. (active and " (active)" or ""))
+		else
+			T.Print("usage: /fpttouhou lowgfx [on|off|toggle]")
+		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1153,7 +1168,8 @@ local function stage1Command(message)
 		T.Print("/fpttouhou ending [stage6|extra|list|next|prev|close] - list/open endings (unlocked by Stage 6 and Stage 7/Extra clears)")
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
-		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + key remap)")
+		T.Print("/fpttouhou lowgfx [on|off|toggle] - temporarily lower WoW graphics while the play window is open (also in the Settings panel)")
+		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")
 		T.Print("/fpttouhou slots [list|new [name]|select N|rename N [name]|delete N|clear [N]|panel] - manage named run-save slots (also /fpttouhou slots panel)")
@@ -1206,6 +1222,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 		local name = ...
 		if name ~= ADDON_NAME then return end
 		ensureDB()
+		-- A pending auto-low-graphics snapshot can survive a /reload or crash;
+		-- restore the saved originals before anything can lower them again.
+		if T.Settings and T.Settings.RestorePendingLowGraphics then T.Settings.RestorePendingLowGraphics() end
 		initialized = true
 		if T.Flight and T.Flight.Init then T.Flight.Init() end
 	elseif event == "PLAYER_LOGIN" then
@@ -1221,6 +1240,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			Bench.Shutdown("logout")
 			refreshLabels(true)
 		end
+		if T.Settings and T.Settings.RestoreLowGraphics then T.Settings.RestoreLowGraphics() end
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if Bench.IsRunning() then
 			Bench.Shutdown("entered combat")

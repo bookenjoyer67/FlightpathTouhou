@@ -84,9 +84,9 @@ add("NOTICE.md",
     1, "release provenance version")
 
 add("NOTICE.md",
-    r"(the )" + esc_old + r"( render performance slice\b)",
+    r"(the )" + esc_old + r"( [A-Za-z])",
     lambda mm: mm.group(1) + new_version + mm.group(2),
-    1, "provenance slice reference")
+    1, "provenance version reference")
 
 add("AGENTS.md",
     r"(currently at \*\*)" + esc_old + r"(\*\*)",

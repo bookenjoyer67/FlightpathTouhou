@@ -10,6 +10,9 @@ function H.boot(opts)
 	local M = dofile(H.ADDON_DIR .. "/tests/mock_wow.lua")
 	if opts.apiCostMs then M.apiCostMs = opts.apiCostMs end
 	if opts.messages ~= nil then M.messages = opts.messages end
+	if opts.cvars then
+		for k, v in pairs(opts.cvars) do M.cvars[k] = v end
+	end
 	if opts.seed then FlightpathTouhouDB = opts.seed end
 	if opts.dataPack then M.addonPaths["FlightpathTouhou_Data"] = H.DATA_DIR end
 

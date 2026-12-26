@@ -40,8 +40,78 @@ local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
-local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps" }
+local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps", "autoLowGfx" }
 Settings.FLAG_NAMES = FLAG_NAMES
+
+-- Safe visual-only WoW CVars temporarily lowered while the play window is
+-- visible with play.autoLowGfx enabled. Only CVars that exist on the client
+-- (GetCVar returns non-nil) are touched; audio/UI scale/display/refresh/VSync
+-- settings are deliberately absent. Originals are restored exactly.
+Settings.LOW_GFX_TARGETS = {
+	{ "viewDistance", "1" },
+	{ "environmentDetail", "0" },
+	{ "groundEffectDensity", "0" },
+	{ "groundEffectDist", "0" },
+	{ "shadowQuality", "0" },
+	{ "particleDensity", "0" },
+	{ "textureResolution", "0" },
+	{ "texRes", "0" },
+	{ "projectedTextures", "0" },
+	{ "waterDetail", "0" },
+	{ "sunshafts", "0" },
+	{ "ssao", "0" },
+	{ "specular", "0" },
+	{ "trilinear", "0" },
+	{ "multisampling", "0" },
+}
+local LOW_GFX_NAMES = {}
+for i = 1, #Settings.LOW_GFX_TARGETS do
+	LOW_GFX_NAMES[Settings.LOW_GFX_TARGETS[i][1]] = Settings.LOW_GFX_TARGETS[i][2]
+end
+Settings.LOW_GFX_NAMES = LOW_GFX_NAMES
+
+local lowGfxActive = false
+local lowGfxOriginals = nil
+
+local function validCVarValue(value)
+	if type(value) == "string" then return true end
+	if type(value) == "number" then
+		return value == value and value ~= math.huge and value ~= -math.huge
+	end
+	return false
+end
+
+local function readCVar(name)
+	local fn = rawget(_G, "GetCVar")
+	if type(fn) ~= "function" then return nil end
+	local ok, value = pcall(fn, name)
+	if not ok or value == nil then return nil end
+	return value
+end
+
+local function writeCVar(name, value)
+	local fn = rawget(_G, "SetCVar")
+	if type(fn) ~= "function" then return false end
+	local ok, res = pcall(fn, name, value)
+	if not ok then return false end
+	if res == false then return false end
+	return true
+end
+
+local function sanitizeOriginals(raw)
+	if type(raw) ~= "table" then return {}, 0 end
+	local originals = {}
+	local count = 0
+	for i = 1, #Settings.LOW_GFX_TARGETS do
+		local name = Settings.LOW_GFX_TARGETS[i][1]
+		local value = raw[name]
+		if value ~= nil and validCVarValue(value) then
+			originals[name] = value
+			count = count + 1
+		end
+	end
+	return originals, count
+end
 
 -- Music room: one persisted track selection (1..14) under play.musicRoom.
 Settings.MUSIC_ROOM_MAX = 14
@@ -100,6 +170,17 @@ function Settings.Ensure()
 	for i = 1, #FLAG_NAMES do
 		local name = FLAG_NAMES[i]
 		if type(play[name]) ~= "boolean" then play[name] = false end
+	end
+	-- Pending auto-low-graphics snapshot (originals captured before lowering
+	-- and restored on the next login/reload). Keep only a valid active plain
+	-- snapshot of known safe CVars; anything corrupt is dropped.
+	local pendingGfx = play.lowGfx
+	if type(pendingGfx) == "table" and pendingGfx.active == true
+		and type(pendingGfx.originals) == "table" then
+		local originals = sanitizeOriginals(pendingGfx.originals)
+		play.lowGfx = { active = true, originals = originals }
+	else
+		play.lowGfx = nil
 	end
 	-- Music room selection: plain integer 1..14; anything else resets to 1.
 	local musicRoom = play.musicRoom
@@ -185,9 +266,135 @@ function Settings.SetPractice(value) return Settings.SetFlag("practice", value) 
 function Settings.GetShowFps() return Settings.GetFlag("showFps") end
 function Settings.SetShowFps(value) return Settings.SetFlag("showFps", value) end
 function Settings.ToggleShowFps() return Settings.SetShowFps(not Settings.GetShowFps()) end
+function Settings.GetAutoLowGfx() return Settings.GetFlag("autoLowGfx") end
+function Settings.SetAutoLowGfx(value) return Settings.SetFlag("autoLowGfx", value) end
+function Settings.ToggleAutoLowGfx() return Settings.SetAutoLowGfx(not Settings.GetAutoLowGfx()) end
 function Settings.GetOpenOnLogin() return Settings.GetBool("openOnLogin") end
 function Settings.SetOpenOnLogin(value) return Settings.SetBool("openOnLogin", value) end
 function Settings.ToggleOpenOnLogin() return Settings.ToggleBool("openOnLogin") end
+
+local function persistLowGfx(originals)
+	local play = Settings.Ensure()
+	local copy = {}
+	for i = 1, #Settings.LOW_GFX_TARGETS do
+		local name = Settings.LOW_GFX_TARGETS[i][1]
+		local value = originals[name]
+		if value ~= nil and validCVarValue(value) then copy[name] = value end
+	end
+	play.lowGfx = { active = true, originals = copy }
+end
+
+local function restoreOriginals(originals)
+	if type(originals) ~= "table" then return 0 end
+	local seen = {}
+	local count = 0
+	local function restoreOne(name)
+		if seen[name] then return end
+		seen[name] = true
+		local value = originals[name]
+		if value ~= nil and validCVarValue(value) then
+			if writeCVar(name, value) then count = count + 1 end
+		end
+	end
+	for i = 1, #Settings.LOW_GFX_TARGETS do
+		restoreOne(Settings.LOW_GFX_TARGETS[i][1])
+	end
+	local extras = {}
+	for name in pairs(originals) do
+		if not seen[name] and LOW_GFX_NAMES[name] then extras[#extras + 1] = name end
+	end
+	table.sort(extras)
+	for i = 1, #extras do restoreOne(extras[i]) end
+	return count
+end
+
+function Settings.IsLowGraphicsActive()
+	return lowGfxActive == true
+end
+
+function Settings.GetLowGraphicsState()
+	local copy = {}
+	local count = 0
+	if type(lowGfxOriginals) == "table" then
+		for name, value in pairs(lowGfxOriginals) do
+			copy[name] = value
+			count = count + 1
+		end
+	end
+	return { active = lowGfxActive == true, originals = copy, count = count }
+end
+
+-- Lower existing safe visual CVars to their minimal values once, recording
+-- each exact original value in runtime state and a plain pending SavedVariables
+-- snapshot. Repeated calls while active are no-ops (no per-frame SetCVar).
+function Settings.ApplyLowGraphics()
+	if lowGfxActive then return false end
+	local originals = {}
+	for i = 1, #Settings.LOW_GFX_TARGETS do
+		local name = Settings.LOW_GFX_TARGETS[i][1]
+		local current = readCVar(name)
+		if current ~= nil then originals[name] = current end
+	end
+	lowGfxOriginals = originals
+	lowGfxActive = true
+	for i = 1, #Settings.LOW_GFX_TARGETS do
+		local name, low = Settings.LOW_GFX_TARGETS[i][1], Settings.LOW_GFX_TARGETS[i][2]
+		if originals[name] ~= nil then writeCVar(name, low) end
+	end
+	persistLowGfx(originals)
+	return true
+end
+
+-- Restore the exact originals captured by ApplyLowGraphics (or a pending
+-- snapshot persisted in SavedVariables) and clear the pending state.
+function Settings.RestoreLowGraphics()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	local pending = play and type(play.lowGfx) == "table" and play.lowGfx or nil
+	local originals = lowGfxOriginals
+	if originals == nil and pending and pending.active == true
+		and type(pending.originals) == "table" then
+		originals = pending.originals
+	end
+	local restored = false
+	if originals ~= nil then
+		restoreOriginals(originals)
+		restored = true
+	end
+	lowGfxActive = false
+	lowGfxOriginals = nil
+	if play and play.lowGfx ~= nil then play.lowGfx = nil end
+	return restored
+end
+
+-- Boot/reload recovery: if a lowered snapshot survived a /reload or crash,
+-- restore the saved originals before any new apply and clear the snapshot.
+function Settings.RestorePendingLowGraphics()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	if not play then return false end
+	local pending = play.lowGfx
+	if type(pending) ~= "table" or pending.active ~= true
+		or type(pending.originals) ~= "table" then
+		if pending ~= nil then play.lowGfx = nil end
+		return false
+	end
+	restoreOriginals(pending.originals)
+	play.lowGfx = nil
+	lowGfxActive = false
+	lowGfxOriginals = nil
+	return true
+end
+
+-- Transition-only sync called on play-window open/close/visibility changes
+-- and setting toggles: visible + enabled lowers; anything else restores.
+function Settings.SyncLowGraphics(visible)
+	if visible and Settings.GetAutoLowGfx() then
+		if not lowGfxActive then Settings.ApplyLowGraphics() end
+	else
+		Settings.RestoreLowGraphics()
+	end
+end
 
 function Settings.GetGCDelay()
 	local db = rawget(_G, "FlightpathTouhouDB")
@@ -328,6 +535,7 @@ function Settings.SummaryLines()
 	for _, name in ipairs({ "music", "sfx", "autoOpen", "autoClose", "openOnLogin" }) do
 		out[#out + 1] = name .. ": " .. (Settings.GetBool(name) and "on" or "off")
 	end
+	out[#out + 1] = "autoLowGfx: " .. (Settings.GetAutoLowGfx() and "on" or "off")
 	for i = 1, #Settings.KEY_ACTIONS do
 		local action = Settings.KEY_ACTIONS[i]
 		out[#out + 1] = action .. ": " .. tostring(keys[action])

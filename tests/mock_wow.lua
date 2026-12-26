@@ -277,11 +277,18 @@ function date(fmt, ts) return os.date("!%Y-%m-%d %H:%M:%S", ts or (M.fixedTime +
 function GetScreenWidth() return M.screenW end
 function GetScreenHeight() return M.screenH end
 function GetFramerate() return M.framerate end
+-- Sparse CVar map: unknown CVars return nil (like WoW), while seeded values
+-- may be strings or numbers. SetCVar updates the map and records per-name call
+-- counts so tests can assert lowering/restoring and no steady-frame churn.
+M.cvars = { maxFPS = "120", maxFPSForeground = "120", vsync = "0" }
+M.cvarSetCalls = {}
 function GetCVar(name)
-	if name == "maxFPS" then return "120" end
-	if name == "maxFPSForeground" then return "120" end
-	if name == "vsync" then return "0" end
-	return nil
+	return M.cvars[name]
+end
+function SetCVar(name, value)
+	M.cvarSetCalls[name] = (M.cvarSetCalls[name] or 0) + 1
+	M.cvars[name] = value
+	return true
 end
 
 SlashCmdList = {}
