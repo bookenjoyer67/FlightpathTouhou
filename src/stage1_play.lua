@@ -68,6 +68,10 @@ local preloadStats = { stage = nil, sheets = 0, added = 0 }
 local settingsUI = { buttons = {}, keyRows = {} }
 local saveState = { checkpointTimer = 0, interval = 300, seed = nil }
 local SU = {}
+-- Music room and ending panel widgets/state (tables keep the module within
+-- Lua 5.1's 200-local limit).
+SU.musicUI = { panel = nil, buttons = {}, tracks = {}, index = 1, playing = false, currentPath = nil }
+SU.endingUI = { panel = nil, buttons = {}, kind = nil, page = 1, data = nil, availableKind = nil }
 -- Replay state/UI (kept in one table so the module stays within Lua 5.1's
 -- 200-local limit): mode "record" while a live run records inputs, "play"
 -- during replay playback, nil otherwise.
@@ -480,6 +484,13 @@ local function menuDescription(sid, shortName)
 		text = text .. "\nExtra: locked (clear Stage 6 on Normal/Hard/Lunatic, or /fpttouhou extra unlock)."
 	else
 		text = text .. "\nExtra: unlocked (Stage 7 available; always Extra difficulty)."
+	end
+	local s6 = T.Settings and T.Settings.GetEndingUnlocked and T.Settings.GetEndingUnlocked("stage6")
+	local ex = T.Settings and T.Settings.GetEndingUnlocked and T.Settings.GetEndingUnlocked("extra")
+	if T.Settings and T.Settings.GetEndingUnlocked then
+		text = text .. "\nEndings: Stage 6 " .. (s6 and "unlocked" or "locked") ..
+			", Extra " .. (ex and "unlocked" or "locked") ..
+			"  -  Music room button (14 stage/boss tracks)  -  /fpttouhou ending / musicroom"
 	end
 	text = text .. SU.scoreSummaryLines(sid)
 	local save = SU.currentSave()
@@ -1293,6 +1304,11 @@ end
 local function buildOverlayWidgets(ov)
 	local overlay = ov
 	local sid = stageInfo()
+	-- Title/extra-start menu styling: a series header and mode badge above the
+	-- stage card; hidden on pause/game-over/clear cards (showCard toggles them).
+	SU.menuHeader = label(overlay, "GameFontNormalLarge", "CENTER", 0, 190,
+		"TOUHOU 6  -  THE EMBODIMENT OF SCARLET DEVIL", COLORS.gold)
+	SU.menuBadge = label(overlay, "GameFontNormalSmall", "CENTER", 0, 162, "STAGE SELECT", COLORS.dim)
 	overlayTitle = label(overlay, "GameFontNormalLarge", "CENTER", 0, 118, "", COLORS.gold)
 	overlayDesc = label(overlay, "GameFontNormal", "CENTER", 0, 34, "", COLORS.text, 520)
 	overlayDesc:SetJustifyH("CENTER")
@@ -1313,6 +1329,12 @@ local function buildOverlayWidgets(ov)
 	end)
 	cardContinue:SetPoint("CENTER", overlay, "CENTER", 0, -64)
 	cardContinue:Hide()
+	SU.endingUI.cardBtn = makeButton(overlay, "View Ending", 230, 30, "primary", function()
+		local kind = SU.endingUI.availableKind or "stage6"
+		Play.OpenEnding(kind)
+	end)
+	SU.endingUI.cardBtn:SetPoint("CENTER", overlay, "CENTER", 0, -64)
+	SU.endingUI.cardBtn:Hide()
 	cardClose = makeButton(overlay, "Close", 230, 28, "secondary", function()
 		Play.Close()
 	end)
@@ -1393,6 +1415,9 @@ function SU.refreshSettingsLabels()
 	SU.refreshKeyHints()
 	if phase == "menu" and overlay and overlay:IsShown() and overlayDesc then
 		overlayDesc:SetText(menuDescription(select(1, stageInfo()), select(2, stageInfo())))
+	end
+	if SU.musicUI and SU.musicUI.panel and SU.musicUI.panel:IsShown() then
+		SU.refreshMusicRoom()
 	end
 end
 
@@ -1532,6 +1557,179 @@ function SU.buildReplayWidgets(parent)
 	backBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -204)
 	replayUI.buttons = { play = playBtn, clear = clearBtn, prev = prev, next = nextBtn, back = backBtn }
 	replayUI.panel:Hide()
+end
+
+-- Music room: browse and play the 14 stage/boss themes derived from the
+-- data pack. Labels are marked approximated in the panel.
+function SU.musicTracks()
+	local MR = T.MusicRoom
+	if not MR or not MR.BuildTracks then return {} end
+	local d = ensureData()
+	local tracks = MR.BuildTracks(d)
+	SU.musicUI.tracks = tracks
+	return tracks
+end
+
+function SU.musicTrackIndex(count)
+	local ui = SU.musicUI
+	local idx = ui.index
+	if T.Settings and T.Settings.GetMusicRoomIndex then idx = T.Settings.GetMusicRoomIndex() end
+	idx = floor(tonumber(idx) or 1)
+	if count and count > 0 then
+		if idx < 1 then idx = 1 end
+		if idx > count then idx = count end
+	end
+	ui.index = idx
+	return idx
+end
+
+function SU.refreshMusicRoom()
+	local ui = SU.musicUI
+	if not ui.panel then return end
+	local MR = T.MusicRoom
+	local tracks = ui.tracks
+	if not tracks or #tracks == 0 then tracks = SU.musicTracks() end
+	local count = #tracks
+	local index = SU.musicTrackIndex(count)
+	local track = tracks[index]
+	setText(ui.title, "MUSIC ROOM")
+	if track then
+		local status
+		if not SU.musicEnabled() then
+			status = "Music is Off (enable it in Settings)"
+		elseif ui.playing then
+			status = "Playing"
+		else
+			status = "Stopped"
+		end
+		local text = MR and MR.DescribeTrack and MR.DescribeTrack(track, count) or (track.label or track.title or "")
+		setText(ui.desc, text .. "\nStatus: " .. status)
+		setText(ui.countLabel, "Track " .. index .. " of " .. count .. "  -  " .. tostring(track.title or ""))
+		if ui.buttons.play then
+			ui.buttons.play:SetLabel(ui.playing and "Stop" or "Play Track")
+			ui.buttons.play:SetEnabled(SU.musicEnabled())
+		end
+	else
+		setText(ui.desc, "No stage/boss music was found in the data pack.")
+		setText(ui.countLabel, "0 tracks")
+		if ui.buttons.play then ui.buttons.play:SetEnabled(false) end
+	end
+	if ui.buttons.prev then ui.buttons.prev:SetEnabled(count > 1) end
+	if ui.buttons.next then ui.buttons.next:SetEnabled(count > 1) end
+end
+
+function SU.selectMusicTrack(delta)
+	local ui = SU.musicUI
+	local tracks = ui.tracks
+	if not tracks or #tracks == 0 then tracks = SU.musicTracks() end
+	local count = #tracks
+	if count <= 0 then return end
+	local idx = SU.musicTrackIndex(count)
+	delta = tonumber(delta) or 1
+	idx = ((idx - 1 + delta) % count) + 1
+	ui.index = idx
+	if T.Settings and T.Settings.SetMusicRoomIndex then T.Settings.SetMusicRoomIndex(idx) else persistSelection("musicRoom", idx) end
+	if ui.playing then
+		if Play.StartMusicRoomTrack then Play.StartMusicRoomTrack() end
+	else
+		SU.refreshMusicRoom()
+	end
+end
+
+function SU.buildMusicWidgets(parent)
+	local ui = SU.musicUI
+	ui.panel = CreateFrame("Frame", nil, parent)
+	ui.panel:SetAllPoints(parent)
+	ui.panel:EnableMouse(true)
+	local bg = ui.panel:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(ui.panel)
+	bg:SetColorTexture(0.015, 0.018, 0.030, 0.94)
+	ui.title = label(ui.panel, "GameFontNormalLarge", "CENTER", 0, 195, "MUSIC ROOM", COLORS.gold)
+	ui.desc = label(ui.panel, "GameFontNormal", "CENTER", 0, 48, "", COLORS.text, 570)
+	ui.desc:SetJustifyH("CENTER")
+	ui.countLabel = label(ui.panel, "GameFontNormal", "CENTER", 0, -98, "Track 1 of 14", COLORS.gold)
+
+	local prev = makeButton(ui.panel, "<", 44, 24, "secondary", function()
+		SU.selectMusicTrack(-1)
+	end)
+	prev:SetPoint("CENTER", ui.panel, "CENTER", -150, -98)
+	local nextBtn = makeButton(ui.panel, ">", 44, 24, "secondary", function()
+		SU.selectMusicTrack(1)
+	end)
+	nextBtn:SetPoint("CENTER", ui.panel, "CENTER", 150, -98)
+
+	local playBtn = makeButton(ui.panel, "Play Track", 170, 30, "primary", function()
+		Play.ToggleMusicRoomPlayback()
+	end)
+	playBtn:SetPoint("CENTER", ui.panel, "CENTER", 0, -140)
+	local backBtn = makeButton(ui.panel, "Back", 130, 26, "primary", function()
+		Play.CloseMusicRoom()
+	end)
+	backBtn:SetPoint("CENTER", ui.panel, "CENTER", 0, -184)
+	ui.buttons = { prev = prev, next = nextBtn, play = playBtn, back = backBtn }
+	ui.panel:Hide()
+end
+
+-- Endings: original approximated pages shown after Stage 6 / Extra clears (and
+-- available from the footer Ending button or /fpttouhou ending).
+function SU.refreshEndingPanel()
+	local ui = SU.endingUI
+	if not ui.panel then return end
+	local data = ui.data
+	if type(data) ~= "table" or type(data.pages) ~= "table" or #data.pages == 0 then
+		setText(ui.title, "ENDING")
+		setText(ui.pageTitle, "No ending available")
+		setText(ui.body, "")
+		setText(ui.counter, "Page 0 of 0")
+		setText(ui.note, "")
+		return
+	end
+	local count = #data.pages
+	if ui.page < 1 then ui.page = 1 end
+	if ui.page > count then ui.page = count end
+	local page = data.pages[ui.page]
+	setText(ui.title, data.title or "ENDING")
+	setText(ui.pageTitle, tostring(page.heading or ""))
+	local lines = page.lines or {}
+	setText(ui.body, table.concat(lines, "\n"))
+	setText(ui.counter, "Page " .. ui.page .. " of " .. count .. "  -  " .. tostring(data.subtitle or ""))
+	local unlocked = true
+	if T.Settings and T.Settings.GetEndingUnlocked then
+		unlocked = T.Settings.GetEndingUnlocked(data.kind)
+	end
+	setText(ui.note, (unlocked and "" or "Preview (not yet unlocked).  ") .. tostring(data.note or ""))
+	if ui.buttons.prev then ui.buttons.prev:SetEnabled(ui.page > 1) end
+	if ui.buttons.next then ui.buttons.next:SetEnabled(ui.page < count) end
+end
+
+function SU.buildEndingWidgets(parent)
+	local ui = SU.endingUI
+	ui.panel = CreateFrame("Frame", nil, parent)
+	ui.panel:SetAllPoints(parent)
+	ui.panel:EnableMouse(true)
+	local bg = ui.panel:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(ui.panel)
+	bg:SetColorTexture(0.015, 0.018, 0.030, 0.95)
+	ui.title = label(ui.panel, "GameFontNormalLarge", "CENTER", 0, 198, "ENDING", COLORS.gold)
+	ui.pageTitle = label(ui.panel, "GameFontNormalLarge", "CENTER", 0, 146, "", COLORS.gold)
+	ui.body = label(ui.panel, "GameFontNormal", "CENTER", 0, 28, "", COLORS.text, 580)
+	ui.body:SetJustifyH("CENTER")
+	ui.counter = label(ui.panel, "GameFontNormal", "CENTER", 0, -108, "Page 1 of 1", COLORS.dim)
+	local prev = makeButton(ui.panel, "< Prev", 92, 26, "secondary", function()
+		Play.PrevEndingPage()
+	end)
+	prev:SetPoint("CENTER", ui.panel, "CENTER", -72, -144)
+	local nextBtn = makeButton(ui.panel, "Next >", 92, 26, "secondary", function()
+		Play.NextEndingPage()
+	end)
+	nextBtn:SetPoint("CENTER", ui.panel, "CENTER", 72, -144)
+	local backBtn = makeButton(ui.panel, "Back", 130, 26, "primary", function()
+		Play.CloseEnding()
+	end)
+	backBtn:SetPoint("CENTER", ui.panel, "CENTER", 0, -182)
+	ui.note = label(ui.panel, "GameFontNormalSmall", "CENTER", 0, -212, "", COLORS.dim, 580)
+	ui.buttons = { prev = prev, next = nextBtn, back = backBtn }
+	ui.panel:Hide()
 end
 
 local function buildUI()
@@ -1691,6 +1889,8 @@ local function buildUI()
 	buildOverlayWidgets(overlay)
 	SU.buildSettingsWidgets(overlay)
 	SU.buildReplayWidgets(overlay)
+	SU.buildMusicWidgets(overlay)
+	SU.buildEndingWidgets(overlay)
 
 	-- Footer.
 	statusText = label(frame, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
@@ -1718,6 +1918,14 @@ local function buildUI()
 		if Play.IsReplaysOpen() then Play.CloseReplays() else Play.OpenReplays() end
 	end)
 	replayUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 378, -540)
+	SU.musicUI.footerBtn = makeButton(frame, "Music", 78, 28, "secondary", function()
+		if Play.IsMusicRoomOpen() then Play.CloseMusicRoom() else Play.OpenMusicRoom() end
+	end)
+	SU.musicUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 464, -540)
+	SU.endingUI.footerBtn = makeButton(frame, "Ending", 78, 28, "secondary", function()
+		if Play.IsEndingOpen() then Play.CloseEnding() else Play.OpenEnding() end
+	end)
+	SU.endingUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 550, -540)
 
 	-- Texture pools are created lazily per layer/sheet by getPool().
 	pools = {}
@@ -1798,9 +2006,14 @@ function SU.sfxEnabled()
 end
 
 local function desiredMusic()
+	if not SU.musicEnabled() then return nil end
+	local mui = SU.musicUI
+	if mui and mui.panel and mui.panel:IsShown() then
+		if mui.playing and mui.currentPath then return mui.currentPath end
+		return nil
+	end
 	local audio = stageAudio()
 	if phase ~= "playing" or not sim or not audio then return nil end
-	if not SU.musicEnabled() then return nil end
 	local track = sim.bossPresent and audio.boss or audio.stage
 	return track and track.path or nil
 end
@@ -1821,6 +2034,207 @@ local function updateMusic()
 	end
 end
 
+------------------------------------------------------------------------ music room API
+function Play.StartMusicRoomTrack()
+	local ui = SU.musicUI
+	local tracks = ui.tracks
+	if not tracks or #tracks == 0 then tracks = SU.musicTracks() end
+	local index = SU.musicTrackIndex(#tracks)
+	local track = tracks[index]
+	if not track then
+		ui.playing, ui.currentPath = false, nil
+		updateMusic()
+		SU.refreshMusicRoom()
+		return false
+	end
+	if not SU.musicEnabled() then
+		ui.playing, ui.currentPath = false, nil
+		updateMusic()
+		SU.refreshMusicRoom()
+		return false
+	end
+	ui.currentPath = track.path
+	ui.playing = true
+	updateMusic()
+	SU.refreshMusicRoom()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.StopMusicRoom()
+	local ui = SU.musicUI
+	ui.playing, ui.currentPath = false, nil
+	updateMusic()
+	if ui.panel and ui.panel:IsShown() then SU.refreshMusicRoom() end
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.ToggleMusicRoomPlayback()
+	if SU.musicUI.playing then return Play.StopMusicRoom() end
+	return Play.StartMusicRoomTrack()
+end
+
+function Play.OpenMusicRoom(index)
+	if not buildUI() then return false end
+	if phase == "hidden" then
+		if not Play.Open() then return false end
+	end
+	if phase == "playing" then Play.Pause("paused") end
+	local ui = SU.musicUI
+	if not ui.panel then return false end
+	local tracks = SU.musicTracks()
+	local count = #tracks
+	if count <= 0 then return false end
+	if index ~= nil then
+		index = tonumber(index)
+		if not index or index ~= floor(index) or index < 1 or index > count then return false end
+		ui.index = index
+		if T.Settings and T.Settings.SetMusicRoomIndex then T.Settings.SetMusicRoomIndex(index) else persistSelection("musicRoom", index) end
+	else
+		ui.index = SU.musicTrackIndex(count)
+	end
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	ui.playing, ui.currentPath = false, nil
+	ui.panel:Show()
+	SU.refreshMusicRoom()
+	if SU.musicEnabled() then
+		Play.StartMusicRoomTrack()
+	else
+		updateMusic()
+		SU.refreshMusicRoom()
+	end
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.CloseMusicRoom()
+	local ui = SU.musicUI
+	if ui.panel then ui.panel:Hide() end
+	ui.playing, ui.currentPath = false, nil
+	updateMusic()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.IsMusicRoomOpen()
+	return SU.musicUI.panel ~= nil and SU.musicUI.panel:IsShown()
+end
+
+function Play.RefreshMusicRoom()
+	if Play.IsMusicRoomOpen() then SU.refreshMusicRoom() end
+end
+
+function Play.GetMusicRoomTracks()
+	return SU.musicTracks()
+end
+
+function Play.DescribeMusicTrack(index)
+	local tracks = SU.musicTracks()
+	local track = T.MusicRoom and T.MusicRoom.FindTrack and T.MusicRoom.FindTrack(tracks, index) or nil
+	if not track then return nil end
+	return track.label or track.title
+end
+
+------------------------------------------------------------------------ endings API
+function Play.OpenEnding(kind)
+	if not buildUI() then return false end
+	if phase == "hidden" then
+		if not Play.Open() then return false end
+	end
+	if phase == "playing" then Play.Pause("paused") end
+	if not (T.Ending and T.Ending.Pages) then return false end
+	local normalized = nil
+	if kind ~= nil then
+		normalized = T.Ending.NormalizeKind(kind)
+		if not normalized then return false end
+	end
+	local sid = (stageData and stageData.id) or activeStageId or 1
+	if not normalized then
+		if sid >= 7 then
+			normalized = "extra"
+		elseif sid == 6 then
+			normalized = "stage6"
+		elseif T.Settings and T.Settings.GetEndingUnlocked and T.Settings.GetEndingUnlocked("extra") then
+			normalized = "extra"
+		else
+			normalized = "stage6"
+		end
+	end
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.musicUI.playing then
+		SU.musicUI.playing, SU.musicUI.currentPath = false, nil
+		updateMusic()
+	end
+	local d = data or ensureData()
+	local function stageShortNameFor(id)
+		if d and type(d.stages) == "table" and d.stages[id] and d.stages[id].std then
+			local full = tostring(d.stages[id].std.stageName or ("Stage " .. tostring(id)))
+			return full:match("～%s*(.+)$") or full
+		end
+		return "Stage " .. tostring(id)
+	end
+	local opts = {
+		characterName = activeCharacter == 1 and "Marisa" or "Reimu",
+		shotName = shotName(),
+		difficulty = normalized == "extra" and "Extra" or difficultyName(sid),
+		score = formatScore(sim and sim.score or 0),
+		stage6Name = stageShortNameFor(6),
+		stage7Name = stageShortNameFor(7),
+	}
+	local endingData = T.Ending.Pages(normalized, opts)
+	if not endingData then return false end
+	local ui = SU.endingUI
+	if not ui.panel then return false end
+	ui.kind = normalized
+	ui.data = endingData
+	ui.page = 1
+	ui.panel:Show()
+	SU.refreshEndingPanel()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.CloseEnding()
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.IsEndingOpen()
+	return SU.endingUI.panel ~= nil and SU.endingUI.panel:IsShown()
+end
+
+function Play.RefreshEnding()
+	if Play.IsEndingOpen() then SU.refreshEndingPanel() end
+end
+
+function Play.NextEndingPage()
+	local ui = SU.endingUI
+	local d = ui.data
+	if type(d) ~= "table" or type(d.pages) ~= "table" then return false end
+	if ui.page < #d.pages then
+		ui.page = ui.page + 1
+		SU.refreshEndingPanel()
+		return true
+	end
+	return false
+end
+
+function Play.PrevEndingPage()
+	local ui = SU.endingUI
+	if ui.page > 1 then
+		ui.page = ui.page - 1
+		SU.refreshEndingPanel()
+		return true
+	end
+	return false
+end
+
 local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, showContinue)
 	local sid = stageInfo()
 	overlayTitle:SetText(title)
@@ -1835,6 +2249,19 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, sh
 		cardContinue:Show()
 	else
 		cardContinue:Hide()
+	end
+	if SU.endingUI.cardBtn then SU.endingUI.cardBtn:Hide() end
+	SU.endingUI.availableKind = nil
+	if SU.menuHeader then
+		if phase == "menu" then SU.menuHeader:Show() else SU.menuHeader:Hide() end
+	end
+	if SU.menuBadge then
+		if phase == "menu" then
+			SU.menuBadge:SetText(sid >= 7 and "EXTRA START  -  STAGE 7" or "STAGE SELECT")
+			SU.menuBadge:Show()
+		else
+			SU.menuBadge:Hide()
+		end
 	end
 	cardClose:Show()
 	refreshStageChoice()
@@ -1853,6 +2280,8 @@ local function refreshFooter()
 		settingsUI.footerBtn:SetLabel("Settings")
 		settingsUI.footerBtn:SetEnabled(phase ~= "hidden")
 	end
+	if SU.musicUI.footerBtn then SU.musicUI.footerBtn:SetEnabled(phase ~= "hidden") end
+	if SU.endingUI.footerBtn then SU.endingUI.footerBtn:SetEnabled(phase ~= "hidden") end
 	local text
 	if phase == "playing" then
 		if replayUI.mode == "play" then
@@ -1927,6 +2356,8 @@ local function finishReplay(reason)
 	held = {}
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	stopMusicNow()
 	phase = "menu"
 	local sid, shortName = stageInfo()
@@ -1999,6 +2430,12 @@ local function onStageClear()
 	end
 	local scoreResult = SU.recordRun()
 	SU.commitReplay("clear")
+	-- Endings unlock after campaign clears of Stage 6 and Stage 7/Extra.
+	local endingKind = nil
+	if not practice and sid >= 6 then
+		endingKind = (sid >= 7) and "extra" or "stage6"
+		if T.Settings and T.Settings.UnlockEnding then T.Settings.UnlockEnding(endingKind) end
+	end
 	local desc = string.format("%s cleared on %s (%s)!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
 		shortName, difficultyName(sid), shotName(), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0)
 	if practice then
@@ -2006,9 +2443,16 @@ local function onStageClear()
 	elseif justUnlocked then
 		desc = desc .. "\n\nExtra stage unlocked! Stage 7 (Extra) is now available."
 	end
+	if endingKind then
+		desc = desc .. "\n\nEnding unlocked: click View Ending (or /fpttouhou ending " .. endingKind .. ")."
+	end
 	desc = desc .. SU.scoreResultLines(scoreResult)
 	showCard(practice and ("STAGE " .. sid .. " PRACTICE CLEAR") or ("STAGE " .. sid .. " CLEAR"),
 		desc, "Play Again", false, true)
+	if endingKind and SU.endingUI.cardBtn then
+		SU.endingUI.availableKind = endingKind
+		SU.endingUI.cardBtn:Show()
+	end
 	refreshFooter()
 end
 
@@ -2175,6 +2619,8 @@ function Play.Restart()
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -2215,6 +2661,8 @@ function Play.ResumeSavedRun()
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -2266,6 +2714,8 @@ function Play.StartReplay(record)
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	hideDialogue()
 	if not Play.StartCapture() then
 		phase = "paused"
@@ -2313,6 +2763,8 @@ function Play.Resume()
 		overlay:Hide()
 		if settingsUI.panel then settingsUI.panel:Hide() end
 		if replayUI.panel then replayUI.panel:Hide() end
+		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 		if not Play.StartCapture() then
 			phase = "paused"
 			showCard(replayUI.mode == "play" and "REPLAY PAUSED" or "PAUSED",
@@ -2337,6 +2789,11 @@ function Play.Open()
 		Play.StopCapture()
 		if settingsUI.panel then settingsUI.panel:Hide() end
 		if replayUI.panel then replayUI.panel:Hide() end
+		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+		SU.musicUI.playing = false
+		SU.musicUI.currentPath = nil
+		SU.endingUI.availableKind = nil
 		hideDialogue()
 		local sid, shortName = stageInfo()
 		local save = SU.currentSave()
@@ -2505,6 +2962,8 @@ function Play.Close(saveReason)
 	hideDialogue()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	if overlay then overlay:Hide() end
 	if frame then frame:Hide() end
 	phase = "hidden"
@@ -2517,6 +2976,9 @@ function Play.Close(saveReason)
 	replayUI.record = nil
 	replayUI.committed = false
 	saveState.replay = false
+	SU.musicUI.playing = false
+	SU.musicUI.currentPath = nil
+	SU.endingUI.availableKind = nil
 	stopMusicNow()
 end
 
@@ -3743,6 +4205,9 @@ function Play.OpenSettings()
 	if phase == "playing" then Play.Pause("paused") end
 	if not settingsUI.panel then return false end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
 	SU.refreshSettingsLabels()
 	settingsUI.panel:Show()
 	SU.refreshFooterSafe()
@@ -3772,6 +4237,9 @@ function Play.OpenReplays()
 	if phase == "playing" then Play.Pause("paused") end
 	if not replayUI.panel then return false end
 	if settingsUI.panel then settingsUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
 	replayUI.index = 1
 	SU.refreshReplayPanel()
 	replayUI.panel:Show()
@@ -3814,6 +4282,58 @@ function Play._GetButtons()
 		diffPrev = diffPrevBtn, diffNext = diffNextBtn,
 		pause = pauseBtn, restartFooter = restartBtn, closeFooter = closeBtn,
 		settingsFooter = settingsUI.footerBtn, replaysFooter = replayUI.footerBtn,
+		musicFooter = SU.musicUI.footerBtn, endingFooter = SU.endingUI.footerBtn,
+		ending = SU.endingUI.cardBtn,
+	}
+end
+function Play._GetMusicButtons()
+	return {
+		footer = SU.musicUI.footerBtn,
+		panel = SU.musicUI.panel,
+		title = SU.musicUI.title,
+		desc = SU.musicUI.desc,
+		count = SU.musicUI.countLabel,
+		prev = SU.musicUI.buttons.prev,
+		next = SU.musicUI.buttons.next,
+		play = SU.musicUI.buttons.play,
+		back = SU.musicUI.buttons.back,
+	}
+end
+function Play._GetMusicState()
+	local ui = SU.musicUI
+	return {
+		open = Play.IsMusicRoomOpen(),
+		index = ui.index,
+		playing = ui.playing,
+		currentPath = ui.currentPath,
+		trackCount = #ui.tracks,
+	}
+end
+function Play._GetEndingButtons()
+	return {
+		footer = SU.endingUI.footerBtn,
+		card = SU.endingUI.cardBtn,
+		panel = SU.endingUI.panel,
+		title = SU.endingUI.title,
+		pageTitle = SU.endingUI.pageTitle,
+		body = SU.endingUI.body,
+		counter = SU.endingUI.counter,
+		note = SU.endingUI.note,
+		prev = SU.endingUI.buttons.prev,
+		next = SU.endingUI.buttons.next,
+		back = SU.endingUI.buttons.back,
+	}
+end
+function Play._GetEndingState()
+	local ui = SU.endingUI
+	local data = ui.data
+	return {
+		open = Play.IsEndingOpen(),
+		kind = ui.kind,
+		page = ui.page,
+		pageCount = (data and type(data.pages) == "table") and #data.pages or 0,
+		availableKind = ui.availableKind,
+		title = data and data.title or nil,
 	}
 end
 function Play._GetReplayButtons()
@@ -3866,6 +4386,14 @@ function Play._IsCapturing() return capturing end
 function Play._GetHeld() return held end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end
 function Play._GetOverlayDesc() return overlayDesc and overlayDesc:GetText() or "" end
+function Play._GetMenuStyle()
+	return {
+		header = SU.menuHeader and SU.menuHeader:GetText() or "",
+		headerShown = SU.menuHeader ~= nil and SU.menuHeader:IsShown(),
+		badge = SU.menuBadge and SU.menuBadge:GetText() or "",
+		badgeShown = SU.menuBadge ~= nil and SU.menuBadge:IsShown(),
+	}
+end
 function Play._GetStatusText() return statusText and statusText:GetText() or "" end
 function Play._GetHud() return hud end
 function Play._GetDialogueShown() return dialogueBox ~= nil and dialogueBox:IsShown() end

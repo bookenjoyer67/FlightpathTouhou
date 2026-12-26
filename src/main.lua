@@ -729,6 +729,85 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou replay [list|play [N]|info [N]|stop|clear]  (also /fpttouhou replays for the panel)")
 		end
+	elseif cmd == "musicroom" then
+		if not T.Play or not T.Play.OpenMusicRoom then T.Print("Play window module is not loaded.") return end
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		if sub == "" then
+			if T.Play.OpenMusicRoom() then
+				T.Print("Music room opened (14 stage/boss tracks).")
+			else
+				T.Print("Could not open the music room.")
+			end
+		elseif sub == "list" then
+			local tracks = T.Play.GetMusicRoomTracks()
+			T.Print("Music room tracks (" .. #tracks .. "):")
+			for i = 1, #tracks do
+				T.Print(string.format("%2d. %s", i, tostring(tracks[i].label or tracks[i].title or "?")))
+			end
+		elseif sub == "play" then
+			local n = tonumber(rest:match("^%s*(%S+)"))
+			if not n then
+				T.Print("usage: /fpttouhou musicroom [list|play N|stop]")
+				return
+			end
+			n = math.floor(n)
+			if T.Play.OpenMusicRoom(n) then
+				T.Print(string.format("Music room: playing track %d - %s", n, tostring(T.Play.DescribeMusicTrack(n) or "")))
+			else
+				T.Print("Could not play music room track " .. tostring(n) .. ". Use /fpttouhou musicroom list.")
+			end
+		elseif sub == "stop" then
+			T.Play.StopMusicRoom()
+			T.Print("Music room stopped.")
+		else
+			T.Print("usage: /fpttouhou musicroom [list|play N|stop]")
+		end
+	elseif cmd == "ending" or cmd == "endings" then
+		if not T.Play or not T.Play.OpenEnding then T.Print("Play window module is not loaded.") return end
+		local sub = (rawArg:match("^%s*(%S*)") or ""):lower()
+		local function endingStatus()
+			local s6 = T.Settings and T.Settings.GetEndingUnlocked and T.Settings.GetEndingUnlocked("stage6")
+			local ex = T.Settings and T.Settings.GetEndingUnlocked and T.Settings.GetEndingUnlocked("extra")
+			T.Print("Endings: Stage 6 " .. (s6 and "unlocked" or "locked") ..
+				" (clear Stage 6)  -  Extra " .. (ex and "unlocked" or "locked") .. " (clear Stage 7/Extra)")
+		end
+		if sub == "" then
+			endingStatus()
+			if T.Play.OpenEnding() then
+				local st = T.Play._GetEndingState()
+				T.Print("Ending opened: " .. tostring(st.kind) .. " (page " .. tostring(st.page) .. " of " .. tostring(st.pageCount) .. ").")
+			else
+				T.Print("Could not open an ending.")
+			end
+		elseif sub == "list" then
+			endingStatus()
+		elseif sub == "stage6" or sub == "extra" then
+			if T.Play.OpenEnding(sub) then
+				T.Print("Ending opened: " .. sub .. ".")
+			else
+				T.Print("Could not open ending '" .. sub .. "'.")
+			end
+		elseif sub == "next" then
+			if T.Play.NextEndingPage() then
+				local st = T.Play._GetEndingState()
+				T.Print("Ending page " .. tostring(st.page) .. " of " .. tostring(st.pageCount) .. ".")
+			else
+				T.Print("Already on the last ending page (or no ending is open).")
+			end
+		elseif sub == "prev" or sub == "previous" then
+			if T.Play.PrevEndingPage() then
+				local st = T.Play._GetEndingState()
+				T.Print("Ending page " .. tostring(st.page) .. " of " .. tostring(st.pageCount) .. ".")
+			else
+				T.Print("Already on the first ending page (or no ending is open).")
+			end
+		elseif sub == "close" or sub == "back" then
+			T.Play.CloseEnding()
+			T.Print("Ending closed.")
+		else
+			T.Print("usage: /fpttouhou ending [stage6|extra|list|next|prev|close]")
+		end
 	elseif cmd == "autoopen" or cmd == "autoclose" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
 		local key = cmd == "autoopen" and "autoOpen" or "autoClose"
@@ -743,6 +822,15 @@ local function stage1Command(message)
 			T.Print("usage: /fpttouhou " .. cmd .. " on|off")
 		end
 	elseif cmd == "music" or cmd == "sfx" then
+		if cmd == "music" and arg == "room" then
+			if not T.Play or not T.Play.OpenMusicRoom then T.Print("Play window module is not loaded.") return end
+			if T.Play.OpenMusicRoom() then
+				T.Print("Music room opened (14 stage/boss tracks).")
+			else
+				T.Print("Could not open the music room.")
+			end
+			return
+		end
 		if not T.Settings then T.Print("Settings module is not loaded.") return end
 		local current = T.Settings.GetBool(cmd)
 		if arg == "on" or arg == "off" then
@@ -833,6 +921,8 @@ local function stage1Command(message)
 		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
 		T.Print("/fpttouhou autoclose on|off - close on landing (off leaves the paused card open)")
 		T.Print("/fpttouhou music on|off - toggle stage/boss BGM (also in the Settings panel)")
+		T.Print("/fpttouhou musicroom [list|play N|stop] - open the music room or play one of the 14 stage/boss tracks (also /fpttouhou music room)")
+		T.Print("/fpttouhou ending [stage6|extra|list|next|prev|close] - list/open endings (unlocked by Stage 6 and Stage 7/Extra clears)")
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou settings - open the Settings panel (toggles + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")

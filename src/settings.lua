@@ -40,8 +40,11 @@ local TOGGLE_NAMES = { "autoOpen", "autoClose", "music", "sfx" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
-local FLAG_NAMES = { "extraUnlocked", "practice" }
+local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra" }
 Settings.FLAG_NAMES = FLAG_NAMES
+
+-- Music room: one persisted track selection (1..14) under play.musicRoom.
+Settings.MUSIC_ROOM_MAX = 14
 
 local KEY_ALIASES = {
 	SHIFT = "LSHIFT", ESC = "ESCAPE", RETURN = "ENTER",
@@ -92,6 +95,13 @@ function Settings.Ensure()
 		local name = FLAG_NAMES[i]
 		if type(play[name]) ~= "boolean" then play[name] = false end
 	end
+	-- Music room selection: plain integer 1..14; anything else resets to 1.
+	local musicRoom = play.musicRoom
+	if type(musicRoom) ~= "number" or musicRoom ~= math.floor(musicRoom)
+		or musicRoom < 1 or musicRoom > Settings.MUSIC_ROOM_MAX then
+		musicRoom = 1
+	end
+	play.musicRoom = musicRoom
 	-- Rebuild the key table from validated scalars only: drops functions,
 	-- unknown fields and non-string values from a corrupt SavedVariables edit.
 	local rawKeys = type(play.keys) == "table" and play.keys or nil
@@ -158,6 +168,41 @@ function Settings.GetExtraUnlocked() return Settings.GetFlag("extraUnlocked") en
 function Settings.SetExtraUnlocked(value) return Settings.SetFlag("extraUnlocked", value) end
 function Settings.GetPractice() return Settings.GetFlag("practice") end
 function Settings.SetPractice(value) return Settings.SetFlag("practice", value) end
+
+function Settings.GetMusicRoomIndex()
+	local play = Settings.Ensure()
+	return play.musicRoom or 1
+end
+
+function Settings.SetMusicRoomIndex(index)
+	if type(index) ~= "number" then return false end
+	if index ~= math.floor(index) or index < 1 or index > Settings.MUSIC_ROOM_MAX then return false end
+	local play = Settings.Ensure()
+	play.musicRoom = index
+	return index
+end
+
+local function endingFlag(kind)
+	if kind == "extra" then return "endingExtra" end
+	if kind == "stage6" then return "endingStage6" end
+	return nil
+end
+
+function Settings.GetEndingUnlocked(kind)
+	local flag = endingFlag(kind)
+	if not flag then return false end
+	return Settings.GetFlag(flag)
+end
+
+function Settings.SetEndingUnlocked(kind, value)
+	local flag = endingFlag(kind)
+	if not flag then return false end
+	return Settings.SetFlag(flag, value)
+end
+
+function Settings.UnlockEnding(kind)
+	return Settings.SetEndingUnlocked(kind, true)
+end
 
 function Settings.Keys()
 	local db = rawget(_G, "FlightpathTouhouDB")
