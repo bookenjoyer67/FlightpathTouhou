@@ -1301,6 +1301,8 @@ SU.releaseAll = function(reason)
 	data = nil
 	stageData = nil
 	visual = nil
+	SU.bulletFrame = nil
+	SU.laserDrawCache = nil
 	lastRenderStats = {}
 	saveState.lastScoreResult = nil
 	preloadStats.stage = nil
@@ -6302,6 +6304,319 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 	end
 end
 
+
+-- Unchanged-frame bullet snapshot helpers (0.60.0). Kept as module functions
+-- (outside Play.Render) so their string field keys do not push Render's
+-- numeric RK constants past Lua 5.1's 8-bit constant index limit, which would
+-- turn hot rc[2..14] GETTABLE instructions into LOADK+GETTABLE pairs.
+SU.bulletFrame = nil
+
+local function newBulletFrame()
+	return {
+		valid = false,
+		ref = {}, x = {}, y = {}, state = {}, sprite = {}, col = {}, angle = {}, age = {},
+		probeRef = nil, pRef = nil, pX = nil, pY = nil, pState = nil, pSprite = nil,
+		pCol = nil, pAngle = nil, pAge = nil, still = 0,
+		mainId = nil, fxId = nil, mainPool = nil, fxPool = nil, epoch = nil,
+		mainStart = nil, fxStart = nil, endMain = nil, endFx = nil,
+		enemyBulletsN = 0, poolN = nil,
+	}
+end
+
+function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fxPool,
+	mainCount, fxCount, sheetEpoch, stats, dc)
+	local bf = SU.bulletFrame
+	if not bf or bf.owner ~= v or bf.templates ~= templates or bf.epoch ~= sheetEpoch then
+		bf = newBulletFrame()
+		bf.owner, bf.templates, bf.epoch = v, templates, sheetEpoch
+		SU.bulletFrame = bf
+	end
+	local fc = bf.frame
+	if not fc then fc = newBulletFrame(); bf.frame = fc end
+	if fc.valid and fc.mainId == mainId and fc.fxId == fxId
+		and fc.mainPool == mainPool and fc.fxPool == fxPool
+		and fc.epoch == sheetEpoch and fc.mainStart == mainCount
+		and fc.fxStart == fxCount and fc.poolN == poolN then
+		local fRef, fX, fY = fc.ref, fc.x, fc.y
+		local fState, fSprite, fCol, fAngle, fAge = fc.state, fc.sprite, fc.col, fc.angle, fc.age
+		local hit = true
+		for i = 1, poolN do
+			local ca = fRef[i]
+			local b = pool[i]
+			if ca then
+				if not b or not b.active or ca ~= b then
+					hit = false; fc.probeRef = b; break
+				end
+				local rawCol = b.spriteOffset or b.color or 0
+				if fX[i] ~= b.x or fY[i] ~= b.y or fState[i] ~= b.state
+					or fSprite[i] ~= b.sprite or fCol[i] ~= rawCol
+					or fAngle[i] ~= (b.angle or 0) then
+					hit = false; fc.probeRef = b; break
+				end
+				if b.sprite == 7 and fAge[i] ~= (b.age or 0) then
+					hit = false; fc.probeRef = b; break
+				end
+			elseif b and b.active then
+				hit = false; fc.probeRef = b; break
+			end
+		end
+		if hit then
+			bf.hits = (bf.hits or 0) + 1
+			stats.enemyBullets = fc.enemyBulletsN
+			if mainId then dc[mainId] = fc.endMain end
+			if fxId then dc[fxId] = fc.endFx end
+			return true
+		end
+		fc.valid = false
+	else
+		fc.valid = false
+	end
+	return false
+end
+
+function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId, fxId,
+	mainPool, fxPool, mainCount, fxCount, sheetEpoch, enemyBulletsN, stats, dc,
+	hasNonFast, usedOtherPool)
+	if hasNonFast or usedOtherPool then
+		SU.bulletFrame.frame.valid = false
+		return
+	end
+	local fc = SU.bulletFrame.frame
+	local pb = fc.probeRef
+	if not (pb and pb.active and pb.state == 1) then
+		pb = nil
+		for j = 1, poolN do
+			local bj = pool[j]
+			if bj and bj.active and bj.state == 1 then pb = bj; break end
+		end
+		fc.probeRef = pb
+	end
+	local qX, qY, qState, qSprite, qCol, qAngle, qAge
+	if pb then
+		qX, qY = pb.x, pb.y
+		qState, qSprite = pb.state, pb.sprite
+		qCol = pb.spriteOffset or pb.color or 0
+		qAngle = pb.angle or 0
+		qAge = pb.age or 0
+	end
+	local same = fc.pRef ~= nil and fc.pRef == pb and pb ~= nil
+		and fc.pX == qX and fc.pY == qY
+		and fc.pState == qState and fc.pSprite == qSprite
+		and fc.pCol == qCol and fc.pAngle == qAngle
+	if same and qSprite == 7 and fc.pAge ~= qAge then same = false end
+	if same or pb == nil then
+		fc.still = (fc.still or 0) + 1
+	else
+		fc.still = 0
+	end
+	fc.pRef, fc.pX, fc.pY = pb, qX, qY
+	fc.pState, fc.pSprite = qState, qSprite
+	fc.pCol, fc.pAngle, fc.pAge = qCol, qAngle, qAge
+	if fc.still < 1 then return end
+	fc.still = 0
+	local fRef, fX, fY = fc.ref, fc.x, fc.y
+	local fState, fSprite, fCol, fAngle, fAge = fc.state, fc.sprite, fc.col, fc.angle, fc.age
+	local okSnap = true
+	for k = 1, poolN do
+		local bk = pool[k]
+		if bk and bk.active then
+			if bk.state ~= 1 then
+				okSnap = false; break
+			end
+			fRef[k] = bk
+			fX[k] = bk.x
+			fY[k] = bk.y
+			fState[k] = bk.state
+			fSprite[k] = bk.sprite
+			fCol[k] = bk.spriteOffset or bk.color or 0
+			fAngle[k] = bk.angle or 0
+			if bk.sprite == 7 then fAge[k] = bk.age or 0 end
+		elseif fRef[k] ~= nil then
+			fRef[k] = nil
+		end
+	end
+	if okSnap then
+		fc.valid = true
+		fc.mainId, fc.fxId = mainId, fxId
+		fc.mainPool, fc.fxPool = mainPool, fxPool
+		fc.epoch = sheetEpoch
+		fc.mainStart, fc.fxStart = startMain, startFx
+		fc.endMain, fc.endFx = mainCount, fxCount
+		fc.enemyBulletsN = enemyBulletsN
+		fc.poolN = poolN
+	end
+end
+
+-- Enemy laser drawing (0.60.0): kept in a module function with a per-visual
+-- unchanged-laser snapshot. Repeated/frozen laser frames restore the shared
+-- bullet-pool draw count and laser counter without recomputing widths,
+-- trig and property guards; any laser field or pool/epoch change redraws all
+-- lasers and refreshes the snapshot.
+SU.laserDrawCache = nil
+
+function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
+	local lasers = combat.lasers
+	local n = #lasers
+	local pool = SU.poolLookup["bullet"] and SU.poolLookup["bullet"]["bullets"]
+	if pool and pool.epoch ~= sheetEpoch then pool = nil end
+	local poolId = pool and pool.id
+	local startCount = (poolId and dc[poolId]) or 0
+	local cache = SU.laserDrawCache
+	if cache and cache.owner == v and cache.epoch == sheetEpoch and cache.poolId == poolId
+		and cache.startCount == startCount and cache.n == n and cache.valid and cache.sheetValid == SU.drawSheetValid["bullets"] then
+		local snap, active = cache.snap, cache.active
+		local hit = true
+		for i = 1, n do
+			local l = lasers[i]
+			local on = l and l.inUse and true or false
+			if active[i] ~= on then hit = false; break end
+			if on then
+				local s = snap[i]
+				if not s or s.sprite ~= l.sprite or s.color ~= l.color
+					or s.px ~= l.pos.x or s.py ~= l.pos.y or s.angle ~= l.angle
+					or s.startOffset ~= l.startOffset or s.endOffset ~= l.endOffset
+					or s.speed ~= l.speed or s.width ~= l.width
+					or s.startTime ~= l.startTime or s.endTime ~= l.endTime
+					or s.timer ~= l.timer or s.state ~= l.state or s.flags ~= l.flags then
+					hit = false; break
+				end
+			end
+		end
+		if hit then
+			cache.hits = (cache.hits or 0) + 1
+			if poolId and cache.draws > 0 then dc[poolId] = startCount + cache.draws end
+			if cache.beams > 0 then stats.lasers = (stats.lasers or 0) + cache.beams end
+			return
+		end
+		cache.valid = false
+	end
+	local beams0 = stats.lasers or 0
+	-- Lasers (etama3 scripts 9.. + color sprite offset, additive beam + origin
+	-- big-ball glow from BulletManager::OnDraw).
+	local laserBulletFile = Anm.GetFile("bullets")
+	local laserInfos = laserBulletFile and SU.spriteCache[laserBulletFile]
+	if laserBulletFile and not laserInfos then
+		laserInfos = {}
+		SU.spriteCache[laserBulletFile] = laserInfos
+	end
+	for i = 1, #combat.lasers do
+		local l = combat.lasers[i]
+		if l and l.inUse then
+			local base = laserBaseSprite(v, l.sprite)
+			local color = floor(tonumber(l.color) or 0)
+			local spriteId = base + color
+			local info = laserInfos and laserInfos[spriteId]
+			if info == nil and laserBulletFile then
+				info = SU.spriteLookup(laserBulletFile, spriteId)
+			end
+			if not info then
+				spriteId = base
+				info = laserInfos and laserInfos[base]
+				if info == nil and laserBulletFile then
+					info = SU.spriteLookup(laserBulletFile, base)
+				end
+			end
+			local length = (l.endOffset or 0) - (l.startOffset or 0)
+			if info and length > 0 and l.width and l.width > 0 then
+				local visWidth = l.width
+				local flagsBit1 = hasFlag(l.flags, 1)
+				if l.state == 0 and not flagsBit1 then
+					local st = l.startTime or 0
+					local res = min(st, 30)
+					local local14
+					if st > 0 and (st - res) < (l.timer or 0) then
+						local14 = (l.timer or 0) * l.width / st
+					else
+						local14 = 1.2
+					end
+					visWidth = local14
+				elseif l.state == 2 and not flagsBit1 and (l.endTime or 0) > 0 then
+					visWidth = l.width - ((l.timer or 0) * l.width) / l.endTime
+				end
+				local ca, sa = cos(l.angle or 0), sin(l.angle or 0)
+				local midOff = ((l.startOffset or 0) + (l.endOffset or 0)) / 2
+				local alpha = 1
+				if flagsBit1 and ((l.state == 0 and (l.startTime or 0) > 0) or
+						(l.state == 2 and (l.startTime or 0) > 0)) then
+					alpha = clamp((l.timer or 0) / l.startTime, 0, 1)
+				end
+				local lo = SU.laserOpts
+				if visWidth > 0 then
+					lo.scaleX = visWidth / info.w
+					lo.scaleY = length / info.h
+					lo.scale = nil
+					lo.rot = PI / 2 - (l.angle or 0)
+					lo.add = true
+					lo.a = alpha
+					drawSprite("bullet", "bullets", spriteId,
+						l.pos.x + ca * midOff, l.pos.y + sa * midOff, lo, info)
+					stats.lasers = stats.lasers + 1
+				end
+				if (l.startOffset or 0) < 16 or (l.speed or 0) == 0 then
+					local off = BULLET_OFF16[(color % 16) + 1] or 0
+					local orbSprite = 140 + off
+					local sc = ((l.width or 0) / 10) * ((16 - (l.startOffset or 0)) / 16)
+					if sc < 0 then sc = (l.width or 0) / 10 end
+					if sc > 0 then
+						local orbInfo = laserInfos and laserInfos[orbSprite]
+						if orbInfo == nil and laserBulletFile then
+							orbInfo = SU.spriteLookup(laserBulletFile, orbSprite)
+						end
+						if orbInfo then
+							lo.scaleX = nil
+							lo.scaleY = nil
+							lo.scale = sc
+							lo.rot = nil
+							lo.add = true
+							lo.a = 1
+							drawSprite("bullet", "bullets", orbSprite,
+								l.pos.x + ca * (l.startOffset or 0),
+								l.pos.y + sa * (l.startOffset or 0), lo, orbInfo)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local beams = (stats.lasers or 0) - beams0
+	local poolAfter = SU.poolLookup["bullet"] and SU.poolLookup["bullet"]["bullets"]
+	local poolIdAfter = poolAfter and poolAfter.id
+	local draws = 0
+	if poolIdAfter then draws = (dc[poolIdAfter] or 0) - startCount end
+	if not cache or cache.owner ~= v then
+		cache = { snap = {}, active = {} }
+		SU.laserDrawCache = cache
+	end
+	local snap, active = cache.snap, cache.active
+	for i = 1, n do
+		local l = lasers[i]
+		if l and l.inUse then
+			active[i] = true
+			local s = snap[i]
+			if not s then s = {}; snap[i] = s end
+			s.sprite, s.color = l.sprite, l.color
+			s.px, s.py = l.pos.x, l.pos.y
+			s.angle = l.angle
+			s.startOffset, s.endOffset = l.startOffset, l.endOffset
+			s.speed, s.width = l.speed, l.width
+			s.startTime, s.endTime = l.startTime, l.endTime
+			s.timer, s.state, s.flags = l.timer, l.state, l.flags
+		else
+			active[i] = false
+		end
+	end
+	cache.owner = v
+	cache.epoch = sheetEpoch
+	cache.poolId = poolIdAfter
+	cache.startCount = startCount
+	cache.n = n
+	cache.sheetValid = SU.drawSheetValid["bullets"]
+	cache.draws = draws
+	cache.beams = beams
+	cache.valid = true
+end
+
 ------------------------------------------------------------------------ rendering
 function Play.Render()
 	if not frame or not view then return end
@@ -6448,21 +6763,33 @@ function Play.Render()
 	end
 	local itemPool = v.itemPool
 	local itemInfos = v.itemInfos
-	for i = 1, #combat.items do
-		local it = combat.items[i]
-		if it.active and it.type and it.type >= 0 then
-			local spriteId = it.type
+	local itemPid = itemPool and itemPool.id
+	local itemItems = itemPool and itemPool.items
+	local itemLayer = itemPool and itemPool.layer
+	local itemCount = itemPid and drawCounts[itemPid] or 0
+	local itemPointUpdates = 0
+	local itemPerf = SU.perf
+	local itemsList = combat.items
+	local itemsLen = #itemsList
+	local itemMaxX, itemMaxY = PF_W + 32, PF_H + 32
+	local itemPfx, itemPfy = PF_X, PF_Y
+	for i = 1, itemsLen do
+		local it = itemsList[i]
+		local itType = it.type
+		if it.active and itType and itType >= 0 then
+			local spriteId = itType
 			local y = it.y
 			local alpha = 1
 			if y < -8 then
 				y = 8
-				spriteId = 7 + it.type
+				spriteId = 7 + itType
 				local ia = 255 - ((8 - it.y) * 255) / 128
 				if ia < 64 then ia = 64 end
 				alpha = ia / 255
 			end
-			if it.x > -32 and it.x < PF_W + 32 and y > -32 and y < PF_H + 32 then
-				local info = itemPool and itemInfos and itemInfos[spriteId]
+			local ix = it.x
+			if ix > -32 and ix < itemMaxX and y > -32 and y < itemMaxY then
+				local info = itemInfos and itemInfos[spriteId]
 				if info == nil and itemPool and v.itemFile then
 					info = SU.spriteLookup(v.itemFile, spriteId) or false
 				end
@@ -6474,17 +6801,15 @@ function Play.Render()
 					-- Off-screen indicator items (alpha ~= 1) use sentinel 0.
 					local tok = 0
 					if alpha == 1 then tok = info._itemTok end
-					local pid = itemPool.id
-					local n = drawCounts[pid] + 1
-					drawCounts[pid] = n
-					local tex = itemPool.items[n]
-					if not tex then tex = poolTake(itemPool, n) end
+					itemCount = itemCount + 1
+					local tex = itemItems and itemItems[itemCount]
+					if not tex then tex = poolTake(itemPool, itemCount) end
 					if tex then
-						local px, py = PF_X + it.x - info.hw, PF_Y + y - info.hh
+						local px, py = itemPfx + ix - info.hw, itemPfy + y - info.hh
 						if tex._px ~= px or tex._py ~= py then
 							tex._px, tex._py = px, py
-							tex:SetPoint("TOPLEFT", itemPool.layer, "TOPLEFT", px, -py)
-							SU.perf.pointUpdates = SU.perf.pointUpdates + 1
+							tex:SetPoint("TOPLEFT", itemLayer, "TOPLEFT", px, -py)
+							itemPointUpdates = itemPointUpdates + 1
 						end
 						if tex._bToken ~= tok then
 							if tex._fastInfo ~= info then
@@ -6492,13 +6817,13 @@ function Play.Render()
 								if tex._w ~= w or tex._h ~= h then
 									tex._w, tex._h = w, h
 									tex:SetSize(w, h)
-									SU.perf.sizeUpdates = SU.perf.sizeUpdates + 1
+									itemPerf.sizeUpdates = itemPerf.sizeUpdates + 1
 								end
 								local u0, v0, u1, v1 = info.u0, info.v0, info.u1, info.v1
 								if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
 									tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
 									tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
-									SU.perf.texcoordUpdates = SU.perf.texcoordUpdates + 1
+									itemPerf.texcoordUpdates = itemPerf.texcoordUpdates + 1
 								end
 								tex._fastInfo = info
 							end
@@ -6506,13 +6831,13 @@ function Play.Render()
 								if tex._cr ~= 1 or tex._cg ~= 1 or tex._cb ~= 1 or tex._ca ~= alpha then
 									tex._cr, tex._cg, tex._cb, tex._ca = 1, 1, 1, alpha
 									tex:SetVertexColor(1, 1, 1, alpha)
-									SU.perf.colorUpdates = SU.perf.colorUpdates + 1
+									itemPerf.colorUpdates = itemPerf.colorUpdates + 1
 								end
 								tex._fastTint = alpha
 							end
 							if tex._wantBlend ~= "BLEND" then
 								tex._wantBlend = "BLEND"
-								SU.perf.blendUpdates = SU.perf.blendUpdates + 1
+								itemPerf.blendUpdates = itemPerf.blendUpdates + 1
 								if tex.SetBlendMode then
 									local ok = pcall(tex.SetBlendMode, tex, "BLEND")
 									if not ok then
@@ -6523,7 +6848,7 @@ function Play.Render()
 							end
 							if tex._rot ~= 0 then
 								tex._rot = 0
-								SU.perf.rotationUpdates = SU.perf.rotationUpdates + 1
+								itemPerf.rotationUpdates = itemPerf.rotationUpdates + 1
 								if rotationSupported and tex.SetRotation then
 									local ok = pcall(tex.SetRotation, tex, 0)
 									if not ok then rotationSupported = false end
@@ -6532,7 +6857,7 @@ function Play.Render()
 							if not tex._shown then
 								tex._shown = true
 								tex:Show()
-								SU.perf.showUpdates = SU.perf.showUpdates + 1
+								itemPerf.showUpdates = itemPerf.showUpdates + 1
 							end
 							if tok ~= 0 then tex._bToken = tok else tex._bToken = nil end
 						end
@@ -6542,6 +6867,8 @@ function Play.Render()
 			end
 		end
 	end
+	if itemPid then drawCounts[itemPid] = itemCount end
+	if itemPointUpdates > 0 then itemPerf.pointUpdates = itemPerf.pointUpdates + itemPointUpdates end
 
 	stats.items = itemsN
 
@@ -6603,93 +6930,7 @@ function Play.Render()
 		end
 	end
 
-	-- Lasers (etama3 scripts 9.. + color sprite offset, additive beam + origin
-	-- big-ball glow from BulletManager::OnDraw).
-	local laserBulletFile = Anm.GetFile("bullets")
-	local laserInfos = laserBulletFile and SU.spriteCache[laserBulletFile]
-	if laserBulletFile and not laserInfos then
-		laserInfos = {}
-		SU.spriteCache[laserBulletFile] = laserInfos
-	end
-	for i = 1, #combat.lasers do
-		local l = combat.lasers[i]
-		if l and l.inUse then
-			local base = laserBaseSprite(v, l.sprite)
-			local color = floor(tonumber(l.color) or 0)
-			local spriteId = base + color
-			local info = laserInfos and laserInfos[spriteId]
-			if info == nil and laserBulletFile then
-				info = SU.spriteLookup(laserBulletFile, spriteId)
-			end
-			if not info then
-				spriteId = base
-				info = laserInfos and laserInfos[base]
-				if info == nil and laserBulletFile then
-					info = SU.spriteLookup(laserBulletFile, base)
-				end
-			end
-			local length = (l.endOffset or 0) - (l.startOffset or 0)
-			if info and length > 0 and l.width and l.width > 0 then
-				local visWidth = l.width
-				local flagsBit1 = hasFlag(l.flags, 1)
-				if l.state == 0 and not flagsBit1 then
-					local st = l.startTime or 0
-					local res = min(st, 30)
-					local local14
-					if st > 0 and (st - res) < (l.timer or 0) then
-						local14 = (l.timer or 0) * l.width / st
-					else
-						local14 = 1.2
-					end
-					visWidth = local14
-				elseif l.state == 2 and not flagsBit1 and (l.endTime or 0) > 0 then
-					visWidth = l.width - ((l.timer or 0) * l.width) / l.endTime
-				end
-				local ca, sa = cos(l.angle or 0), sin(l.angle or 0)
-				local midOff = ((l.startOffset or 0) + (l.endOffset or 0)) / 2
-				local alpha = 1
-				if flagsBit1 and ((l.state == 0 and (l.startTime or 0) > 0) or
-						(l.state == 2 and (l.startTime or 0) > 0)) then
-					alpha = clamp((l.timer or 0) / l.startTime, 0, 1)
-				end
-				local lo = SU.laserOpts
-				if visWidth > 0 then
-					lo.scaleX = visWidth / info.w
-					lo.scaleY = length / info.h
-					lo.scale = nil
-					lo.rot = PI / 2 - (l.angle or 0)
-					lo.add = true
-					lo.a = alpha
-					drawSprite("bullet", "bullets", spriteId,
-						l.pos.x + ca * midOff, l.pos.y + sa * midOff, lo, info)
-					stats.lasers = stats.lasers + 1
-				end
-				if (l.startOffset or 0) < 16 or (l.speed or 0) == 0 then
-					local off = BULLET_OFF16[(color % 16) + 1] or 0
-					local orbSprite = 140 + off
-					local sc = ((l.width or 0) / 10) * ((16 - (l.startOffset or 0)) / 16)
-					if sc < 0 then sc = (l.width or 0) / 10 end
-					if sc > 0 then
-						local orbInfo = laserInfos and laserInfos[orbSprite]
-						if orbInfo == nil and laserBulletFile then
-							orbInfo = SU.spriteLookup(laserBulletFile, orbSprite)
-						end
-						if orbInfo then
-							lo.scaleX = nil
-							lo.scaleY = nil
-							lo.scale = sc
-							lo.rot = nil
-							lo.add = true
-							lo.a = 1
-							drawSprite("bullet", "bullets", orbSprite,
-								l.pos.x + ca * (l.startOffset or 0),
-								l.pos.y + sa * (l.startOffset or 0), lo, orbInfo)
-						end
-					end
-				end
-			end
-		end
-	end
+	SU.drawLasers(v, combat, stats, drawCounts, SU.sheetEpoch)
 
 	-- Enemy bullets (template scripts/sprites, spawn-effect states 2..4 and
 	-- donut fade state 5 driven by per-bullet ANM VMs).
@@ -6745,6 +6986,11 @@ function Play.Render()
 	local mainCount = mainId and dc[mainId] or 0
 	local fxCount = fxId and dc[fxId] or 0
 	local tokenSeq = SU.bulletTokenSeq or 0
+	local pointUpdatesN = 0
+	if not SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fxPool, mainCount, fxCount, sheetEpoch, stats, dc) then
+	local hasNonFast = false
+	local usedOtherPool = false
+	local startMain, startFx = mainCount, fxCount
 	for i = 1, #pool do
 		local b = pool[i]
 		if b and b.active then
@@ -6839,6 +7085,7 @@ function Play.Render()
 							fxCount = n
 							tex = fxItems[n]
 						else
+							usedOtherPool = true
 							n = dc[pid] + 1
 							dc[pid] = n
 							tex = rc[10][n]
@@ -6851,7 +7098,7 @@ function Play.Render()
 							if tex._px ~= px or tex._py ~= py then
 								tex._px, tex._py = px, py
 								tex:SetPoint("TOPLEFT", rc[11], "TOPLEFT", px, -py)
-								perf.pointUpdates = perf.pointUpdates + 1
+								pointUpdatesN = pointUpdatesN + 1
 							end
 							if tex._bToken ~= token then
 								local angle = rc[6]
@@ -6909,6 +7156,7 @@ function Play.Render()
 				else
 					local entry = v.bulletVMs[b]
 					if entry and entry.vm and not entry.vm.finished then
+						hasNonFast = true
 						-- Non-fast bullet VMs share the bullet template pools;
 						-- flush/refresh the local pool counters around drawVM so
 						-- the two draw paths never overlap pooled texture slots.
@@ -6924,9 +7172,12 @@ function Play.Render()
 		end
 	end
 	SU.bulletTokenSeq = tokenSeq
+	if pointUpdatesN > 0 then perf.pointUpdates = perf.pointUpdates + pointUpdatesN end
 	if mainId then dc[mainId] = mainCount end
 	if fxId then dc[fxId] = fxCount end
 	stats.enemyBullets = enemyBulletsN
+	SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId, fxId, mainPool, fxPool, mainCount, fxCount, sheetEpoch, enemyBulletsN, stats, dc, hasNonFast, usedOtherPool)
+	end
 
 	-- Bomb viewport darkening (all four bombs) + shot-type sprites.
 	if combat.bomb and combat.bomb.active then
@@ -7635,6 +7886,9 @@ function Play._GetRenderCaches()
 		sortBackgroundCells = SU.sortBackgroundCells,
 		drawBackgroundCells = SU.drawBackgroundCells,
 		bgSortScratch = SU.bgSortScratch,
+		bulletFrame = SU.bulletFrame,
+		laserDrawCache = SU.laserDrawCache,
+		drawLasers = SU.drawLasers,
 	}
 end
 function Play._GetPreloadStats() return preloadStats end
