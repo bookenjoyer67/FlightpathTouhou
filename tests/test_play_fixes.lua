@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Anm = T.Anm
-H.eq(T.VERSION, "0.61.0", "addon version")
+H.eq(T.VERSION, "0.62.0", "addon version")
 
 local function sheetList(stageId)
 	local pack = T.Stage1.LoadPack()

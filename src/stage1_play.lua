@@ -1302,6 +1302,7 @@ SU.releaseAll = function(reason)
 	stageData = nil
 	visual = nil
 	SU.bulletFrame = nil
+	SU.itemFrame = nil
 	SU.laserDrawCache = nil
 	lastRenderStats = {}
 	saveState.lastScoreResult = nil
@@ -6315,11 +6316,11 @@ SU.bulletFrame = nil
 local function newBulletFrame()
 	return {
 		valid = false,
-		ref = {}, x = {}, y = {}, state = {}, sprite = {}, col = {}, angle = {}, age = {},
-		probeRef = nil, pRef = nil, pX = nil, pY = nil, pState = nil, pSprite = nil,
-		pCol = nil, pAngle = nil, pAge = nil, still = 0,
+		snaps = {}, snapN = 0,
+		inactive = {}, inactiveN = 0,
+		probeRef = nil, pRef = nil, pSprite = nil, pCol = nil, pAngle = nil, pAge = nil,
 		mainId = nil, fxId = nil, mainPool = nil, fxPool = nil, epoch = nil,
-		mainStart = nil, fxStart = nil, endMain = nil, endFx = nil,
+		pool = nil, mainStart = nil, fxStart = nil, endMain = nil, endFx = nil,
 		enemyBulletsN = 0, poolN = nil,
 	}
 end
@@ -6334,55 +6335,80 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 	end
 	local fc = bf.frame
 	if not fc then fc = newBulletFrame(); bf.frame = fc end
+	bf.capture = false
 	if fc.valid and fc.mainId == mainId and fc.fxId == fxId
 		and fc.mainPool == mainPool and fc.fxPool == fxPool
 		and fc.epoch == sheetEpoch and fc.mainStart == mainCount
-		and fc.fxStart == fxCount and fc.poolN == poolN then
-		local fRef, fX, fY = fc.ref, fc.x, fc.y
-		local fState, fSprite, fCol, fAngle, fAge = fc.state, fc.sprite, fc.col, fc.angle, fc.age
+		and fc.fxStart == fxCount and fc.poolN == poolN and fc.pool == pool then
+		local snaps, n = fc.snaps, fc.snapN
 		local hit = true
-		for i = 1, poolN do
-			local ca = fRef[i]
-			local b = pool[i]
-			if ca then
-				if not b or not b.active or ca ~= b then
-					hit = false; fc.probeRef = b; break
-				end
-				local rawCol = b.spriteOffset or b.color or 0
-				if fX[i] ~= b.x or fY[i] ~= b.y or fState[i] ~= b.state
-					or fSprite[i] ~= b.sprite or fCol[i] ~= rawCol
-					or fAngle[i] ~= (b.angle or 0) then
-					hit = false; fc.probeRef = b; break
-				end
-				if b.sprite == 7 and fAge[i] ~= (b.age or 0) then
-					hit = false; fc.probeRef = b; break
-				end
-			elseif b and b.active then
-				hit = false; fc.probeRef = b; break
+		local moved = false
+		local perf = SU.perf
+		local pu = 0
+		-- Check previously inactive slots first: a newly active bullet can
+		-- change pool texture ordering, so positions must not be partly applied.
+		if fc.inactiveN > 0 then
+			local inactive = fc.inactive
+			for j = 1, fc.inactiveN do
+				local ib = pool[inactive[j]]
+				if ib and ib.active then hit = false; fc.probeRef = ib; break end
 			end
 		end
 		if hit then
-			bf.hits = (bf.hits or 0) + 1
-			stats.enemyBullets = fc.enemyBulletsN
-			if mainId then dc[mainId] = fc.endMain end
-			if fxId then dc[fxId] = fc.endFx end
+			-- Single-pass validation + position-only fast path (0.62.0): all
+			-- non-position fields and visibility match the snapshot, so pooled
+			-- textures/pool order stay identical and only moved bullets need
+			-- SetPoint updates. If a later bullet invalidates the snapshot, any
+			-- already-applied positions are current-frame correct and counted;
+			-- the full redraw's position guards then skip them (no double count).
+			local maxX, maxY = PF_W + 64, PF_H + 64
+			for i = 1, n do
+				local s = snaps[i]
+				local b = pool[s[1]]
+				if b ~= s[2] or not b or not b.active or b.state ~= 1
+					or b.sprite ~= s[5] or (b.spriteOffset or b.color or 0) ~= s[6]
+					or (b.angle or 0) ~= s[7] then
+					hit = false; fc.probeRef = b or s[2]; break
+				end
+				if s[8] ~= nil and (b.age or 0) ~= s[8] then
+					hit = false; fc.probeRef = b; break
+				end
+				local bx, by = b.x, b.y
+				if bx ~= s[3] or by ~= s[4] then
+					moved = true
+					local vis = bx > -64 and bx < maxX and by > -64 and by < maxY
+					if vis ~= s[9] then
+						hit = false; fc.probeRef = b; break
+					end
+					if vis then
+						local tex = s[10]
+						if tex then
+							local px, py = s[12] + bx, s[13] + by
+							if tex._px ~= px or tex._py ~= py then
+								tex._px, tex._py = px, py
+								tex:SetPoint("TOPLEFT", s[11], "TOPLEFT", px, -py)
+								pu = pu + 1
+							end
+						end
+					end
+					s[3], s[4] = bx, by
+				end
+			end
+		end
+		if hit then
+			if pu > 0 then perf.pointUpdates = perf.pointUpdates + pu end
+			local endMain, endFx, ebn = fc.endMain, fc.endFx, fc.enemyBulletsN
+			if moved then bf.moveHits = (bf.moveHits or 0) + 1 else bf.hits = (bf.hits or 0) + 1 end
+			stats.enemyBullets = ebn
+			if mainId then dc[mainId] = endMain end
+			if fxId then dc[fxId] = endFx end
 			return true
 		end
-		fc.valid = false
-	else
+		if pu > 0 then perf.pointUpdates = perf.pointUpdates + pu end
 		fc.valid = false
 	end
-	return false
-end
-
-function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId, fxId,
-	mainPool, fxPool, mainCount, fxCount, sheetEpoch, enemyBulletsN, stats, dc,
-	hasNonFast, usedOtherPool)
-	if hasNonFast or usedOtherPool then
-		SU.bulletFrame.frame.valid = false
-		return
-	end
-	local fc = SU.bulletFrame.frame
+	-- Probe stability for snapshot capture: compare non-position fields only, so
+	-- moving scenes still arm capture and then reuse the position-only path.
 	local pb = fc.probeRef
 	if not (pb and pb.active and pb.state == 1) then
 		pb = nil
@@ -6392,60 +6418,100 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 		end
 		fc.probeRef = pb
 	end
-	local qX, qY, qState, qSprite, qCol, qAngle, qAge
+	local qSprite, qCol, qAngle, qAge = nil, nil, nil, nil
 	if pb then
-		qX, qY = pb.x, pb.y
-		qState, qSprite = pb.state, pb.sprite
+		qSprite = pb.sprite
 		qCol = pb.spriteOffset or pb.color or 0
 		qAngle = pb.angle or 0
 		qAge = pb.age or 0
 	end
 	local same = fc.pRef ~= nil and fc.pRef == pb and pb ~= nil
-		and fc.pX == qX and fc.pY == qY
-		and fc.pState == qState and fc.pSprite == qSprite
-		and fc.pCol == qCol and fc.pAngle == qAngle
+		and fc.pSprite == qSprite and fc.pCol == qCol and fc.pAngle == qAngle
 	if same and qSprite == 7 and fc.pAge ~= qAge then same = false end
-	if same or pb == nil then
-		fc.still = (fc.still or 0) + 1
-	else
-		fc.still = 0
+	fc.pRef, fc.pSprite, fc.pCol, fc.pAngle, fc.pAge = pb, qSprite, qCol, qAngle, qAge
+	if same then bf.capture = true end
+	return false
+end
+
+function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId, fxId,
+	mainPool, fxPool, mainCount, fxCount, sheetEpoch, enemyBulletsN, stats, dc,
+	hasNonFast, usedOtherPool)
+	local bf = SU.bulletFrame
+	if not bf or not bf.capture then return end
+	bf.capture = false
+	local fc = bf.frame
+	if hasNonFast or usedOtherPool then
+		fc.valid = false
+		return
 	end
-	fc.pRef, fc.pX, fc.pY = pb, qX, qY
-	fc.pState, fc.pSprite = qState, qSprite
-	fc.pCol, fc.pAngle, fc.pAge = qCol, qAngle, qAge
-	if fc.still < 1 then return end
-	fc.still = 0
-	local fRef, fX, fY = fc.ref, fc.x, fc.y
-	local fState, fSprite, fCol, fAngle, fAge = fc.state, fc.sprite, fc.col, fc.angle, fc.age
+	local snaps, inactive = fc.snaps, fc.inactive
+	local nSnap, nInactive = 0, 0
+	local mainC, fxC = startMain, startFx
+	local mainItems = mainPool and mainPool.items
+	local fxItems = fxPool and fxPool.items
+	local rcache = v.bulletDrawCache
+	local maxX, maxY = PF_W + 64, PF_H + 64
 	local okSnap = true
 	for k = 1, poolN do
 		local bk = pool[k]
 		if bk and bk.active then
-			if bk.state ~= 1 then
-				okSnap = false; break
+			if bk.state ~= 1 then okSnap = false; break end
+			local spr = bk.sprite
+			local col = bk.spriteOffset or bk.color or 0
+			local bx, by = bk.x, bk.y
+			local inb = bx > -64 and bx < maxX and by > -64 and by < maxY
+			local tex, layer, xOff, yOff = false, nil, nil, nil
+			if inb then
+				local rc = rcache and rcache[k]
+				if rc and rc[4] then
+					local pid = rc[9]
+					if pid == mainId then
+						mainC = mainC + 1
+						tex = mainItems and mainItems[mainC] or false
+					elseif pid == fxId then
+						fxC = fxC + 1
+						tex = fxItems and fxItems[fxC] or false
+					else
+						okSnap = false; break
+					end
+					layer, xOff, yOff = rc[11], rc[12], rc[13]
+				end
 			end
-			fRef[k] = bk
-			fX[k] = bk.x
-			fY[k] = bk.y
-			fState[k] = bk.state
-			fSprite[k] = bk.sprite
-			fCol[k] = bk.spriteOffset or bk.color or 0
-			fAngle[k] = bk.angle or 0
-			if bk.sprite == 7 then fAge[k] = bk.age or 0 end
-		elseif fRef[k] ~= nil then
-			fRef[k] = nil
+			nSnap = nSnap + 1
+			local s = snaps[nSnap]
+			if not s then s = {}; snaps[nSnap] = s end
+			s[1] = k
+			s[2] = bk
+			s[3], s[4] = bx, by
+			s[5] = spr
+			s[6] = col
+			s[7] = bk.angle or 0
+			s[8] = (spr == 7) and (bk.age or 0) or nil
+			s[9] = inb
+			if tex then
+				s[10], s[11], s[12], s[13] = tex, layer, xOff, yOff
+			else
+				s[10], s[11], s[12], s[13] = false, nil, nil, nil
+			end
+		else
+			nInactive = nInactive + 1
+			inactive[nInactive] = k
 		end
 	end
-	if okSnap then
-		fc.valid = true
-		fc.mainId, fc.fxId = mainId, fxId
-		fc.mainPool, fc.fxPool = mainPool, fxPool
-		fc.epoch = sheetEpoch
-		fc.mainStart, fc.fxStart = startMain, startFx
-		fc.endMain, fc.endFx = mainCount, fxCount
-		fc.enemyBulletsN = enemyBulletsN
-		fc.poolN = poolN
+	if not okSnap or mainC ~= mainCount or fxC ~= fxCount then
+		fc.valid = false
+		return
 	end
+	fc.snapN, fc.inactiveN = nSnap, nInactive
+	fc.valid = true
+	fc.mainId, fc.fxId = mainId, fxId
+	fc.mainPool, fc.fxPool = mainPool, fxPool
+	fc.epoch = sheetEpoch
+	fc.pool = pool
+	fc.mainStart, fc.fxStart = startMain, startFx
+	fc.endMain, fc.endFx = mainCount, fxCount
+	fc.enemyBulletsN = enemyBulletsN
+	fc.poolN = poolN
 end
 
 -- Enemy laser drawing (0.60.0): kept in a module function with a per-visual
@@ -6618,6 +6684,110 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	cache.valid = true
 end
 
+-- Unchanged-frame item snapshot (0.62.0): validates active item type/x/y and
+-- pool/epoch/start-count inputs; on an unchanged frame restores stats.items and
+-- the shared bullet-pool draw count without re-running the item placement loop.
+SU.itemFrame = nil
+
+local function newItemFrame()
+	return {
+		valid = false, snaps = {}, snapN = 0, inactive = {}, inactiveN = 0,
+		probeRef = nil, pRef = nil, pType = nil, pX = nil, pY = nil,
+		poolId = nil, epoch = nil, items = nil, len = nil, start = nil,
+		endCount = nil, itemsN = 0,
+	}
+end
+
+function SU.itemFrameHit(v, combat, stats, dc, poolId, itemStart, itemsLen)
+	local bf = SU.itemFrame
+	local epoch = SU.sheetEpoch
+	if not bf or bf.owner ~= v or bf.epoch ~= epoch then
+		bf = newItemFrame()
+		bf.owner, bf.epoch = v, epoch
+		SU.itemFrame = bf
+	end
+	local fc = bf.frame
+	if not fc then fc = newItemFrame(); bf.frame = fc end
+	bf.capture = false
+	local items = combat.items
+	if fc.valid and fc.poolId == poolId and fc.start == itemStart
+		and fc.len == itemsLen and fc.items == items then
+		local snaps, n = fc.snaps, fc.snapN
+		local hit = true
+		for i = 1, n do
+			local s = snaps[i]
+			local it = items[s[1]]
+			if it ~= s[2] or not it.active or it.type ~= s[3]
+				or it.x ~= s[4] or it.y ~= s[5] then
+				hit = false; fc.probeRef = it or s[2]; break
+			end
+		end
+		if hit and fc.inactiveN > 0 then
+			local inact = fc.inactive
+			for j = 1, fc.inactiveN do
+				local it = items[inact[j]]
+				if it and it.active and it.type and it.type >= 0 then
+					hit = false; fc.probeRef = it; break
+				end
+			end
+		end
+		if hit then
+			bf.hits = (bf.hits or 0) + 1
+			if poolId then dc[poolId] = fc.endCount end
+			stats.items = fc.itemsN
+			return true
+		end
+		fc.valid = false
+	end
+	local pb = fc.probeRef
+	if not (pb and pb.active and pb.type and pb.type >= 0) then
+		pb = nil
+		for j = 1, itemsLen do
+			local it = items[j]
+			if it and it.active and it.type and it.type >= 0 then pb = it; break end
+		end
+		fc.probeRef = pb
+	end
+	local qType, qX, qY = nil, nil, nil
+	if pb then qType, qX, qY = pb.type, pb.x, pb.y end
+	local same = fc.pRef ~= nil and fc.pRef == pb and pb ~= nil
+		and fc.pType == qType and fc.pX == qX and fc.pY == qY
+	fc.pRef, fc.pType, fc.pX, fc.pY = pb, qType, qX, qY
+	if same and poolId ~= nil and v.itemInfos ~= nil then bf.capture = true end
+	return false
+end
+
+function SU.itemFrameEnd(v, combat, stats, dc, poolId, itemStart, itemsLen, itemsN, endCount)
+	local bf = SU.itemFrame
+	if not bf or not bf.capture then return end
+	bf.capture = false
+	local fc = bf.frame
+	if not poolId or not v.itemInfos then
+		fc.valid = false
+		return
+	end
+	local items = combat.items
+	local snaps, inactive = fc.snaps, fc.inactive
+	local nSnap, nInactive = 0, 0
+	for i = 1, itemsLen do
+		local it = items[i]
+		if it and it.active and it.type and it.type >= 0 then
+			nSnap = nSnap + 1
+			local s = snaps[nSnap]
+			if not s then s = {}; snaps[nSnap] = s end
+			s[1], s[2], s[3], s[4], s[5] = i, it, it.type, it.x, it.y
+		else
+			nInactive = nInactive + 1
+			inactive[nInactive] = i
+		end
+	end
+	fc.snapN, fc.inactiveN = nSnap, nInactive
+	fc.valid = true
+	fc.poolId, fc.epoch = poolId, SU.sheetEpoch
+	fc.items, fc.len = items, itemsLen
+	fc.start, fc.endCount, fc.itemsN = itemStart, endCount, itemsN
+end
+
 ------------------------------------------------------------------------ rendering
 function Play.Render()
 	if not frame or not view then return end
@@ -6767,13 +6937,16 @@ function Play.Render()
 	local itemPid = itemPool and itemPool.id
 	local itemItems = itemPool and itemPool.items
 	local itemLayer = itemPool and itemPool.layer
-	local itemCount = itemPid and drawCounts[itemPid] or 0
+	local itemStartCount = itemPid and drawCounts[itemPid] or 0
+	local itemCount = itemStartCount
 	local itemPointUpdates = 0
 	local itemPerf = SU.perf
 	local itemsList = combat.items
 	local itemsLen = #itemsList
 	local itemMaxX, itemMaxY = PF_W + 32, PF_H + 32
 	local itemPfx, itemPfy = PF_X, PF_Y
+	if not SU.itemFrameHit(v, combat, stats, drawCounts, itemPid, itemStartCount, itemsLen) then
+	local itemCap = SU.itemFrame and SU.itemFrame.capture
 	for i = 1, itemsLen do
 		local it = itemsList[i]
 		local itType = it.type
@@ -6870,8 +7043,11 @@ function Play.Render()
 	end
 	if itemPid then drawCounts[itemPid] = itemCount end
 	if itemPointUpdates > 0 then itemPerf.pointUpdates = itemPerf.pointUpdates + itemPointUpdates end
-
 	stats.items = itemsN
+	if itemCap then
+		SU.itemFrameEnd(v, combat, stats, drawCounts, itemPid, itemStartCount, itemsLen, itemsN, itemCount)
+	end
+	end
 
 	-- Enemies (ANM scripts driven by ECL ANM_SET_MAIN / slots / poses).
 	for i = 1, #sim.enemies do
@@ -7889,6 +8065,7 @@ function Play._GetRenderCaches()
 		drawBackgroundCells = SU.drawBackgroundCells,
 		bgSortScratch = SU.bgSortScratch,
 		bulletFrame = SU.bulletFrame,
+		itemFrame = SU.itemFrame,
 		laserDrawCache = SU.laserDrawCache,
 		drawLasers = SU.drawLasers,
 	}

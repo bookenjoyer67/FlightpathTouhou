@@ -17,7 +17,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings, Save, Replay, Anm, Bg = T.Settings, T.Save, T.Replay, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.61.0", "addon version")
+H.eq(T.VERSION, "0.62.0", "addon version")
 H.check(Play ~= nil and Settings ~= nil and Replay ~= nil, "modules loaded")
 H.eq(Play.DEFAULT_GC_DELAY, 0, "default closed-window release is immediate (delay 0)")
 H.eq(Settings.DEFAULT_GC_DELAY, 0, "settings default GC delay 0")
@@ -328,9 +328,11 @@ local texBeforeClose = Play._GetGCState().liveTextures
 H.check(texBeforeClose > 0 and texBeforeClose < 1100, "lazy pool texture count bounded, got " .. tostring(texBeforeClose))
 local oldPoolKey, oldPoolTex
 for key, pool in pairs(Play._GetTexturePools()) do
-	oldPoolKey = key
-	oldPoolTex = pool.items[1]
-	break
+	if pool.items[1] ~= nil then
+		oldPoolKey = key
+		oldPoolTex = pool.items[1]
+		break
+	end
 end
 H.check(oldPoolKey ~= nil and oldPoolTex ~= nil, "captured pooled texture reference")
 local runsBeforeGameplayClose = Play.GetGCState().runs
