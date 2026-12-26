@@ -10,9 +10,9 @@ Play **Touhou 6: the Embodiment of Scarlet Devil** on a taxi flight, as a Lua re
 
 Nothing derived from the game is in this repo: the addon ships without Touhou data, so gameplay needs the private `FlightpathTouhou_Data` addon generated from your own clean Japanese 1.02h copy.
 
-1. Requirements: Linux with WoW Forever 1.60 (Interface 16001) installed; for the importer Python 3 + Pillow, a built [thtk](https://github.com/thtk/thtk) (`thdat`, `thanm`, `thmsg`), `ffmpeg`, and a CJK font (`msgothic.ttc` or Noto Sans CJK); for the offline tests `luajit` and `luac5.1`.
-2. Install the addon: `./release.sh` then unzip `../dist/FlightpathTouhou-0.39.0.zip` into `World of Warcraft/_forever_/Interface/AddOns/` (gives `AddOns/FlightpathTouhou/`), or copy the `FlightpathTouhou/` folder there.
-3. Generate and install the private data pack (skip only if you just want the benchmark / import check):
+1. Requirements: WoW Forever 1.60 (Interface 16001) on Windows or Linux; for the importer Python 3 + Pillow, a built [thtk](https://github.com/thtk/thtk) (`thdat`, `thanm`, `thmsg`), `ffmpeg`, and a CJK font (`msgothic.ttc` or Noto Sans CJK); for the offline tests (Linux/WSL) `luajit` and `luac5.1`, plus `bash`/`zip` for `./release.sh`.
+2. Install the addon from the release zip described in **Manual install** below (the zip installs the same on Windows and Linux — extract it into `World of Warcraft/_forever_/Interface/AddOns/` so `AddOns/FlightpathTouhou/FlightpathTouhou.toc` exists).
+3. Generate and install the private data pack (skip only if you just want the benchmark / import check). Linux/macOS shell:
 
    ```sh
    python3 tools/extract_data.py \
@@ -24,6 +24,21 @@ Nothing derived from the game is in this repo: the addon ships without Touhou da
    cp -a local/generated/FlightpathTouhou_Data \
      "/path/to/World of Warcraft/_forever_/Interface/AddOns/"
    ```
+
+   Windows (PowerShell; game typically under `C:\Program Files (x86)\World of Warcraft\_forever_`; use `py -3` if `python3` is not on PATH and `.exe` paths for thtk/ffmpeg):
+
+   ```powershell
+   py -3 tools\extract_data.py `
+     --zip "$env:USERPROFILE\Downloads\Touhou 6 - The Embodiment of Scarlet Devil.zip" `
+     --out local\generated\FlightpathTouhou_Data `
+     --thtk C:\path\to\thtk\build `
+     --stages 1,2,3,4,5,6,7 `
+     --font C:\Windows\Fonts\msgothic.ttc
+   Copy-Item -Recurse local\generated\FlightpathTouhou_Data `
+     "C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\"
+   ```
+
+   The importer is plain Python 3 + Pillow and runs the same on Windows; only `./release.sh` and `./tests/run.sh` are bash scripts (use Git Bash/WSL if you want to rebuild the zip or run tests).
 4. Start the game, enable both **Flightpath Touhou** and **Flightpath Touhou Stage Data (local)** in the AddOns list, and log in (or `/reload` after copying).
 5. The playable stage-select menu opens on login (use `< Prev` / `Next >` or `/fpttouhou stage N`). Type `/fpttouhou` for the data import check and `/fptbench` for the rendering benchmark.
 
