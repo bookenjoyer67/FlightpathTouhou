@@ -1,4 +1,4 @@
--- 0.33.0 menu card layout/z-order and English stage display titles.
+-- 0.32.0 menu card layout/z-order and English stage display titles.
 -- Mock render checks: opaque card panel over hidden HUD/help, non-overlapping
 -- description/buttons/selectors, fitted long stage labels between Prev/Next.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
@@ -13,7 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play, Settings = env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.33.0", "addon version")
+H.eq(T.VERSION, "0.34.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local function overlaps(a, b)

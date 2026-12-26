@@ -1467,6 +1467,91 @@ function SU.setHudVisible(visible)
 	end
 end
 
+-- Submenu panels (Settings, Replays, Music, Ending) are opaque panels sized to
+-- their content and raised above the main card. While any submenu is open the
+-- main card widgets are hidden so the menu title/help/buttons/selectors can
+-- never bleed through or collide with the submenu; Back/Close (or a footer
+-- toggle) restores the main card in its previous state.
+SU.SUBMENU_LAYOUT = {
+	settings = { w = 520, h = 460 },
+	replays = { w = 620, h = 456 },
+	music = { w = 620, h = 456 },
+	ending = { w = 620, h = 468 },
+}
+
+function SU.mainCardWidgets()
+	return {
+		menuHeader = SU.menuHeader,
+		menuBadge = SU.menuBadge,
+		title = overlayTitle,
+		desc = overlayDesc,
+		resume = cardResume,
+		restart = cardRestart,
+		continue = cardContinue,
+		endingCard = SU.endingUI.cardBtn,
+		close = cardClose,
+		stageLabel = stageSelectLabel,
+		stagePrev = stagePrevBtn,
+		stageNext = stageNextBtn,
+		shotLabel = shotSelectLabel,
+		shotPrev = shotPrevBtn,
+		shotNext = shotNextBtn,
+		diffLabel = diffSelectLabel,
+		diffPrev = diffPrevBtn,
+		diffNext = diffNextBtn,
+		practice = SU.practiceBtn,
+	}
+end
+
+function SU.anySubmenuOpen()
+	return (settingsUI.panel ~= nil and settingsUI.panel:IsShown())
+		or (replayUI.panel ~= nil and replayUI.panel:IsShown())
+		or (SU.musicUI.panel ~= nil and SU.musicUI.panel:IsShown())
+		or (SU.endingUI.panel ~= nil and SU.endingUI.panel:IsShown())
+end
+
+function SU.setMainCardState(key, widget, shown)
+	SU.mainCardWanted = SU.mainCardWanted or {}
+	SU.mainCardWanted[key] = shown and true or false
+	if widget then
+		if shown and not SU.anySubmenuOpen() then widget:Show() else widget:Hide() end
+	end
+end
+
+function SU.syncMainCardVisibility()
+	local sub = SU.anySubmenuOpen()
+	local widgets = SU.mainCardWidgets()
+	SU.mainCardWanted = SU.mainCardWanted or {}
+	for key, widget in pairs(widgets) do
+		if widget then
+			local wanted = SU.mainCardWanted[key]
+			if wanted == nil then wanted = true end
+			if sub then
+				widget:Hide()
+			elseif wanted then
+				widget:Show()
+			else
+				widget:Hide()
+			end
+		end
+	end
+end
+
+function SU.configureSubmenuPanel(panel, bg, w, h, parent)
+	panel:EnableMouse(true)
+	panel:SetSize(w, h)
+	panel:ClearAllPoints()
+	panel:SetPoint("CENTER", parent, "CENTER", 0, 0)
+	if panel.SetFrameLevel then
+		panel:SetFrameLevel(parent:GetFrameLevel() + 1)
+	end
+	bg:SetAllPoints(panel)
+	bg:SetColorTexture(0.015, 0.018, 0.030, 1.0)
+	panel.bg = bg
+	panel.submenuW = w
+	panel.submenuH = h
+end
+
 local function buildOverlayWidgets(ov)
 	local overlay = ov
 	local sid = stageInfo()
@@ -1597,11 +1682,8 @@ end
 
 function SU.buildSettingsWidgets(parent)
 	settingsUI.panel = CreateFrame("Frame", nil, parent)
-	settingsUI.panel:SetAllPoints(parent)
-	settingsUI.panel:EnableMouse(true)
 	local sbg = settingsUI.panel:CreateTexture(nil, "BACKGROUND")
-	sbg:SetAllPoints(settingsUI.panel)
-	sbg:SetColorTexture(0.015, 0.018, 0.030, 0.94)
+	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
 	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 205, "SETTINGS", COLORS.gold)
 
 	local y = 162
@@ -1684,11 +1766,8 @@ end
 
 function SU.buildReplayWidgets(parent)
 	replayUI.panel = CreateFrame("Frame", nil, parent)
-	replayUI.panel:SetAllPoints(parent)
-	replayUI.panel:EnableMouse(true)
 	local bg = replayUI.panel:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints(replayUI.panel)
-	bg:SetColorTexture(0.015, 0.018, 0.030, 0.94)
+	SU.configureSubmenuPanel(replayUI.panel, bg, SU.SUBMENU_LAYOUT.replays.w, SU.SUBMENU_LAYOUT.replays.h, parent)
 	replayUI.title = label(replayUI.panel, "GameFontNormalLarge", "CENTER", 0, 190, "REPLAYS", COLORS.gold)
 	replayUI.desc = label(replayUI.panel, "GameFontNormal", "CENTER", 0, 70, "", COLORS.text, 540)
 	replayUI.desc:SetJustifyH("CENTER")
@@ -1813,11 +1892,8 @@ end
 function SU.buildMusicWidgets(parent)
 	local ui = SU.musicUI
 	ui.panel = CreateFrame("Frame", nil, parent)
-	ui.panel:SetAllPoints(parent)
-	ui.panel:EnableMouse(true)
 	local bg = ui.panel:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints(ui.panel)
-	bg:SetColorTexture(0.015, 0.018, 0.030, 0.94)
+	SU.configureSubmenuPanel(ui.panel, bg, SU.SUBMENU_LAYOUT.music.w, SU.SUBMENU_LAYOUT.music.h, parent)
 	ui.title = label(ui.panel, "GameFontNormalLarge", "CENTER", 0, 195, "MUSIC ROOM", COLORS.gold)
 	ui.desc = label(ui.panel, "GameFontNormal", "CENTER", 0, 48, "", COLORS.text, 570)
 	ui.desc:SetJustifyH("CENTER")
@@ -1879,11 +1955,8 @@ end
 function SU.buildEndingWidgets(parent)
 	local ui = SU.endingUI
 	ui.panel = CreateFrame("Frame", nil, parent)
-	ui.panel:SetAllPoints(parent)
-	ui.panel:EnableMouse(true)
 	local bg = ui.panel:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints(ui.panel)
-	bg:SetColorTexture(0.015, 0.018, 0.030, 0.95)
+	SU.configureSubmenuPanel(ui.panel, bg, SU.SUBMENU_LAYOUT.ending.w, SU.SUBMENU_LAYOUT.ending.h, parent)
 	ui.title = label(ui.panel, "GameFontNormalLarge", "CENTER", 0, 198, "ENDING", COLORS.gold)
 	ui.pageTitle = label(ui.panel, "GameFontNormalLarge", "CENTER", 0, 146, "", COLORS.gold)
 	ui.body = label(ui.panel, "GameFontNormal", "CENTER", 0, 28, "", COLORS.text, 580)
@@ -2280,6 +2353,7 @@ function Play.OpenMusicRoom(index)
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	ui.playing, ui.currentPath = false, nil
 	ui.panel:Show()
+	SU.syncMainCardVisibility()
 	SU.refreshMusicRoom()
 	if SU.musicEnabled() then
 		Play.StartMusicRoomTrack()
@@ -2296,6 +2370,7 @@ function Play.CloseMusicRoom()
 	if ui.panel then ui.panel:Hide() end
 	ui.playing, ui.currentPath = false, nil
 	updateMusic()
+	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
 	return true
 end
@@ -2375,6 +2450,7 @@ function Play.OpenEnding(kind)
 	ui.data = endingData
 	ui.page = 1
 	ui.panel:Show()
+	SU.syncMainCardVisibility()
 	SU.refreshEndingPanel()
 	SU.refreshFooterSafe()
 	return true
@@ -2382,6 +2458,7 @@ end
 
 function Play.CloseEnding()
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
 	return true
 end
@@ -2426,30 +2503,36 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, sh
 	cardRestart:SetLabel("Restart Stage " .. sid)
 	cardResume:SetEnabled(resumeEnabled ~= false)
 	cardRestart:SetEnabled(true)
-	if showRestart then cardRestart:Show() else cardRestart:Hide() end
+	SU.setMainCardState("restart", cardRestart, showRestart and true or false)
 	if showContinue then
 		cardContinue:SetLabel("Resume Run")
-		cardContinue:Show()
-	else
-		cardContinue:Hide()
 	end
-	if SU.endingUI.cardBtn then SU.endingUI.cardBtn:Hide() end
+	SU.setMainCardState("continue", cardContinue, showContinue and true or false)
+	SU.setMainCardState("endingCard", SU.endingUI.cardBtn, false)
 	SU.endingUI.availableKind = nil
-	if SU.menuHeader then
-		if phase == "menu" then SU.menuHeader:Show() else SU.menuHeader:Hide() end
+	if SU.menuBadge and phase == "menu" then
+		SU.menuBadge:SetText(sid >= 7 and "EXTRA START  -  STAGE 7" or "STAGE SELECT")
 	end
-	if SU.menuBadge then
-		if phase == "menu" then
-			SU.menuBadge:SetText(sid >= 7 and "EXTRA START  -  STAGE 7" or "STAGE SELECT")
-			SU.menuBadge:Show()
-		else
-			SU.menuBadge:Hide()
-		end
-	end
-	cardClose:Show()
+	SU.setMainCardState("menuHeader", SU.menuHeader, phase == "menu")
+	SU.setMainCardState("menuBadge", SU.menuBadge, phase == "menu")
+	SU.setMainCardState("title", overlayTitle, true)
+	SU.setMainCardState("desc", overlayDesc, true)
+	SU.setMainCardState("resume", cardResume, true)
+	SU.setMainCardState("close", cardClose, true)
+	SU.setMainCardState("stageLabel", stageSelectLabel, true)
+	SU.setMainCardState("stagePrev", stagePrevBtn, true)
+	SU.setMainCardState("stageNext", stageNextBtn, true)
+	SU.setMainCardState("shotLabel", shotSelectLabel, true)
+	SU.setMainCardState("shotPrev", shotPrevBtn, true)
+	SU.setMainCardState("shotNext", shotNextBtn, true)
+	SU.setMainCardState("diffLabel", diffSelectLabel, true)
+	SU.setMainCardState("diffPrev", diffPrevBtn, true)
+	SU.setMainCardState("diffNext", diffNextBtn, true)
+	SU.setMainCardState("practice", SU.practiceBtn, true)
 	refreshStageChoice()
 	SU.updateHudHigh()
 	overlay:Show()
+	SU.syncMainCardVisibility()
 end
 
 local function refreshFooter()
@@ -2634,7 +2717,7 @@ local function onStageClear()
 		desc, "Play Again", false, true)
 	if endingKind and SU.endingUI.cardBtn then
 		SU.endingUI.availableKind = endingKind
-		SU.endingUI.cardBtn:Show()
+		SU.setMainCardState("endingCard", SU.endingUI.cardBtn, true)
 	end
 	refreshFooter()
 end
@@ -3149,6 +3232,7 @@ function Play.Close(saveReason)
 	if replayUI.panel then replayUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	SU.syncMainCardVisibility()
 	if overlay then overlay:Hide() end
 	if frame then frame:Hide() end
 	phase = "hidden"
@@ -4486,12 +4570,14 @@ function Play.OpenSettings()
 	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
 	SU.refreshSettingsLabels()
 	settingsUI.panel:Show()
+	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
 	return true
 end
 
 function Play.CloseSettings()
 	if settingsUI.panel then settingsUI.panel:Hide() end
+	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
 	return true
 end
@@ -4519,12 +4605,14 @@ function Play.OpenReplays()
 	replayUI.index = 1
 	SU.refreshReplayPanel()
 	replayUI.panel:Show()
+	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
 	return true
 end
 
 function Play.CloseReplays()
 	if replayUI.panel then replayUI.panel:Hide() end
+	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
 	return true
 end
@@ -4640,6 +4728,7 @@ end
 function Play._GetSettingsButtons()
 	return {
 		footer = settingsUI.footerBtn,
+		title = settingsUI.title,
 		music = settingsUI.buttons.music, sfx = settingsUI.buttons.sfx,
 		autoOpen = settingsUI.buttons.autoOpen, autoClose = settingsUI.buttons.autoClose,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
@@ -4663,6 +4752,16 @@ function Play._GetHeld() return held end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end
 function Play._GetOverlayDesc() return overlayDesc and overlayDesc:GetText() or "" end
 function Play._GetOverlayBackdrop() return SU.overlayBackdrop end
+function Play._GetMainCardWidgets() return SU.mainCardWidgets() end
+function Play._GetSubmenuPanels()
+	return {
+		settings = settingsUI.panel,
+		replays = replayUI.panel,
+		music = SU.musicUI.panel,
+		ending = SU.endingUI.panel,
+	}
+end
+function Play._GetSubmenuLayout() return SU.SUBMENU_LAYOUT end
 function Play._GetOverlayLayout()
 	local L = SU.OVERLAY_LAYOUT
 	local descTop = VIEW_H / 2 - L.descTopOffset

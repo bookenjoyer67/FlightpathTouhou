@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Flightpath Touhou
-## Notes: Touhou 6 on a taxi flight. v0.33.0: STD background source camera facing/pitch/yaw projection with adaptive affine strips/cells, 3D-rotated quads (in-plane 90-degree swapped UVs, out-of-plane cells), auto-rotate billboards and per-quad depth fog tint (stages 1-7), on top of 0.32.0's menu card layout/z-order fix + consistent English stage display titles, 0.31.0's bomb-name declaration banner (text.anm script 6 + face script 1 portrait; data pack 0.8.2 shared bombNames/571 text cells), 0.30.0 music room/endings/menu styling, 0.29.0 deterministic replays, 0.28.0 score files, 0.27.0 practice+Extra unlock, 0.26.0 stage-start save/Resume Run+settings, 0.25.0 all four shot types+Marisa assets, and Stages 1-7 playable (Extra included) with oracle parity for all stages and shots. Remaining F4 presentation polish: enemy tails, real-client perf. Optional: full mid-stage checkpoint.
+## Notes: Touhou 6 on a taxi flight. v0.34.0: submenu panels (Settings/Replays/Music/Ending) hide the main menu card and use opaque content-sized panels raised above the card with Back/footer close restoring the menu; stages 1-7 playable (Extra included) with 0.33.0 STD background facing/pitch/yaw projection + 3D rotations/billboards/depth fog tint, 0.32.0 menu card layout/z-order fix + English stage titles, 0.31.0 bomb-name banner (data pack 0.8.2 shared bombNames/571 text cells), 0.30.0 music room/endings/menu styling, 0.29.0 replays, 0.28.0 score files, 0.27.0 practice+Extra unlock, 0.26.0 stage-start save/Resume Run+settings, 0.25.0 all four shot types+Marisa assets, and oracle parity for all stages and shots. Remaining F4 presentation polish: enemy tails, real-client perf. Optional: full mid-stage checkpoint.
 ## Author: Flightpath Touhou contributors
-## Version: 0.33.0
+## Version: 0.34.0
 ## SavedVariables: FlightpathTouhouDB
 ## IconTexture: Interface\AddOns\FlightpathTouhou\tex\icon
 ## X-License-Identifier: GPL-2.0-or-later
