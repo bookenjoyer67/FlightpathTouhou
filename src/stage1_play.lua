@@ -846,7 +846,7 @@ end
 -- is shown so the first waves/boss don't grow pools (CreateTexture +
 -- SetTexture) mid-gameplay. New textures still reuse the warmed sheet file.
 local POOL_PREWARM = {
-	["bg:bg_objects"] = 96,
+	["bg:bg_objects"] = 288,
 	["bg:fx_cloud"] = 8,
 	["bg:effects"] = 8,
 	["entity:enemies"] = 48,
@@ -3971,7 +3971,7 @@ function Play.Render()
 	drawCounts = {}
 	local stats = {
 		items = 0, enemies = 0, player = false, playerBullets = 0, lasers = 0,
-		enemyBullets = 0, effects = 0, bgVisible = 0, bgDrawn = 0,
+		enemyBullets = 0, effects = 0, bgVisible = 0, bgDrawn = 0, bgFogged = 0,
 		spellBackground = false, sfxPlayed = v.sfxPlayed or 0,
 		collisions = 0, spellName = false, spellPortrait = false,
 		bombName = false, bombPortrait = false,
@@ -3992,11 +3992,27 @@ function Play.Render()
 		if a.z == b.z then return (a.zLevel or 0) < (b.zLevel or 0) end
 		return a.z < b.z
 	end)
+	local fogR = v.bg.fogR / 255
+	local fogG = v.bg.fogG / 255
+	local fogB = v.bg.fogB / 255
 	for i = 1, #quads do
 		local q = quads[i]
 		if q.x < PF_W and q.x + q.w > 0 and q.y < PF_H and q.y + q.h > 0 then
+			local qr, qg, qb = q.r, q.g, q.b
+			local fog = tonumber(q.fog) or 0
+			if fog > 0.001 then
+				-- Per-quad depth fog from the STD near/far planes. WoW's affine
+				-- vertex colour multiplies the texture, so the fog blend is
+				-- approximated by tinting toward the fog colour (exact for
+				-- dark/black fog, approximate for bright fog).
+				local keep = 1 - fog
+				qr = qr * (keep + fog * fogR)
+				qg = qg * (keep + fog * fogG)
+				qb = qb * (keep + fog * fogB)
+				stats.bgFogged = stats.bgFogged + 1
+			end
 			drawClippedRect("bg", q.sheet, q.x, q.y, q.w, q.h,
-				q.u0, q.v0, q.u1, q.v1, q.r, q.g, q.b, q.a, 0, q.blendAdd,
+				q.u0, q.v0, q.u1, q.v1, qr, qg, qb, q.a, 0, q.blendAdd,
 				0, 0, PF_W, PF_H)
 			stats.bgDrawn = stats.bgDrawn + 1
 		end

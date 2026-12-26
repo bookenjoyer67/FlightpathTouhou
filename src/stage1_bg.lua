@@ -1,11 +1,16 @@
--- Flightpath Touhou: Stage 1 STD background runtime (presentation layer).
+-- Flightpath Touhou: multi-stage STD background runtime (presentation layer).
 --
--- Runs the decoded stage1.std camera script, object ANM scripts and projects
--- each axis-aligned stage quad through the same 30-degree perspective camera
--- as Stage.cpp (viewport 384x448). WoW textures only support affine placement,
--- but every Stage 1 background quad is axis-aligned and unrotated (apart from
--- the 180-degree x/y-flipped tiles), so each projected quad is an exact screen
--- rectangle. Fog and the sky gradient are approximated by the view tint.
+-- Runs the decoded stageN.std camera script, object ANM scripts and projects
+-- each stage quad through the same 30-degree perspective camera as Stage.cpp
+-- (viewport 384x448), including the source camera facing vector (pitch/yaw
+-- from SetupCamera), 3D quad rotations from AnmManager::Draw3DRotated and
+-- auto-rotate billboard quads (Stage.cpp RenderObjects). WoW textures are
+-- affine 2D, so a projected quad/cell is drawn as its axis-aligned screen
+-- bounding rectangle: flat camera + axis-aligned quads remain one exact
+-- rectangle; pitched/yawed or 3D-rotated quads are subdivided into a small
+-- grid of affine cells. Per-quad depth fog is returned as a factor from the
+-- source fog near/far planes (the renderer applies a multiplicative vertex
+-- tint approximation; WoW cannot add fog colour in the affine pipeline).
 local T = FlightpathTouhou
 local Anm = T.Anm
 
@@ -43,7 +48,7 @@ function Bg.New(std, anmData)
 		posInitX = 0, posInitY = 0, posInitZ = 0,
 		posFinalX = 0, posFinalY = 0, posFinalZ = 0,
 		posStart = 0, posEnd = 0,
-		facingX = 0, facingY = 500, facingZ = 0.9,
+		facingX = 0, facingY = 0, facingZ = 1,
 		facingInitX = 0, facingInitY = 0, facingInitZ = 1,
 		facingFinalX = 0, facingFinalY = 0, facingFinalZ = 1,
 		facingDuration = 1, facingTimer = 0,
@@ -219,20 +224,131 @@ function Bg.Step(bg)
 	updateObjects(bg)
 end
 
+-- Source near plane (SetupCameraStageBackground: D3DXMatrixPerspectiveFovLH
+-- near=100); quads/clumps closer than this are clipped by D3D.
+Bg.NEAR = 100
+Bg.MAX_STRIPS = 4
+Bg.MAX_GRID = 3
+
+local function reduceAngle(a)
+	local k = floor(a / PI + 0.5)
+	return a - k * PI, k
+end
+
+local function buildCamera(bg)
+	local fx = tonumber(bg.facingX) or 0
+	local fy = tonumber(bg.facingY) or 0
+	local fz = tonumber(bg.facingZ) or 1
+	if abs(fz) < 1e-6 then fz = 1 end
+	local fwdx, fwdy, fwdz = fx, fy, CAM * fz
+	local fl = math.sqrt(fwdx * fwdx + fwdy * fwdy + fwdz * fwdz)
+	if fl < 1e-9 then fwdx, fwdy, fwdz, fl = 0, 0, 1, 1 end
+	fwdx, fwdy, fwdz = fwdx / fl, fwdy / fl, fwdz / fl
+	-- right = normalize(cross(up=(0,1,0), forward))
+	local ax, az = fwdz, -fwdx
+	local al = math.sqrt(ax * ax + az * az)
+	if al < 1e-9 then ax, az = 1, 0 else ax, az = ax / al, az / al end
+	-- up = cross(forward, right)
+	local yx = fwdy * az
+	local yy = fwdz * ax - fwdx * az
+	local yz = -fwdy * ax
+	-- SetupCamera: eye=(W/2, -H/2, -CAM*facingZ), target=(W/2+fx, -H/2+fy, 0)
+	local ez = -CAM * fz
+	return {
+		fwdx = fwdx, fwdy = fwdy, fwdz = fwdz,
+		ax = ax, ay = 0, az = az,
+		yx = yx, yy = yy, yz = yz,
+		ez = ez,
+		pitched = (abs(fwdx) > 1e-6 or abs(fwdy) > 1e-6),
+		yaw = (abs(az) > 1e-6),
+	}
+end
+
+-- Camera-space transform (vb = view-space depth along the camera forward).
+local function toCam(cam, wx, wy, wz)
+	local dx = wx - Bg.VIEW_W * 0.5
+	local dy = wy + Bg.VIEW_H * 0.5
+	local dz = wz - cam.ez
+	return dx * cam.ax + dy * cam.ay + dz * cam.az,
+		dx * cam.yx + dy * cam.yy + dz * cam.yz,
+		dx * cam.fwdx + dy * cam.fwdy + dz * cam.fwdz
+end
+
+local function projWorld(cam, wx, wy, wz)
+	local vx, vy, vz = toCam(cam, wx, wy, wz)
+	if vz <= Bg.NEAR then return nil, nil, vz end
+	return Bg.VIEW_W * 0.5 + CAM * vx / vz,
+		Bg.VIEW_H * 0.5 - CAM * vy / vz, vz
+end
+
+-- Full AnmManager::Draw3DRotated rotation order: X, then Y, then Z
+-- (D3DX row-vector matrices, v' = ((v * RX) * RY) * RZ).
+local function rot3(x, y, z, crx, srx, cry, sry, crz, srz)
+	if srx ~= 0 or crx ~= 1 then
+		local ny = y * crx - z * srx
+		local nz = y * srx + z * crx
+		y, z = ny, nz
+	end
+	if sry ~= 0 or cry ~= 1 then
+		local nx = x * cry + z * sry
+		local nz = -x * sry + z * cry
+		x, z = nx, nz
+	end
+	if srz ~= 0 or crz ~= 1 then
+		local nx = x * crz - y * srz
+		local ny = x * srz + y * crz
+		x, y = nx, ny
+	end
+	return x, y, z
+end
+
+local function pushBgQuad(out, x0, y0, x1, y1, u0, v0, u1, v1,
+		r, g, b, a, blendAdd, z, zLevel, fog, vz, billboard)
+	out[#out + 1] = {
+		sheet = "bg_objects",
+		x = x0, y = y0, w = x1 - x0, h = y1 - y0,
+		u0 = u0, v0 = v0, u1 = u1, v1 = v1,
+		r = r, g = g, b = b, a = a,
+		blendAdd = blendAdd,
+		z = z,
+		zLevel = zLevel,
+		fog = fog,
+		vz = vz,
+		billboard = billboard or nil,
+	}
+end
+
 -- Projects all visible background quads to playfield-space rectangles.
--- Appends { sheet, x, y, w, h, x0, y0, x1, y1, u0, v0, u1, v1, r,g,b,a,
---           blendAdd, z } entries to out and returns out.
+-- Appends { sheet, x, y, w, h, u0, v0, u1, v1, r,g,b,a, blendAdd, z,
+--           zLevel, fog, vz, billboard } entries to out and returns out.
+-- A flat camera + axis-aligned quad yields one exact rectangle; pitched/yawed
+-- or 3D-rotated quads are subdivided into affine screen-space cells.
 function Bg.CollectQuads(bg, out)
 	out = out or {}
 	for i = #out, 1, -1 do out[i] = nil end
 	local viewW, viewH = Bg.VIEW_W, Bg.VIEW_H
-	local cam = CAM
-	local floor = floor
 	local min, max, abs = math.min, math.max, math.abs
+	local halfW, halfH = viewW * 0.5, viewH * 0.5
+	local NEAR = Bg.NEAR
+	local cam = buildCamera(bg)
+	local fogNear = tonumber(bg.fogNear) or 200
+	local fogFar = tonumber(bg.fogFar) or 500
+	local fogSpan = fogFar - fogNear
+	local fogAt
+	if fogSpan <= 0 then
+		fogAt = function() return 0 end
+	else
+		fogAt = function(vz)
+			local f = (vz - fogNear) / fogSpan
+			if f < 0 then return 0 elseif f > 1 then return 1 end
+			return f
+		end
+	end
+
 	for _, inst in ipairs(bg.std.instances or {}) do
 		local obj = bg.objects[inst.id + 1]
 		if obj then
-			local odef = obj.def
+			local zLevel = obj.def.zLevel or 0
 			local ip = inst.pos
 			for _, vm in ipairs(obj.quads) do
 				local q = vm.quad
@@ -242,51 +358,344 @@ function Bg.CollectQuads(bg, out)
 					local sy = vm.scaleY
 					if q.size[1] ~= 0 then sx = q.size[1] / sp.w end
 					if q.size[2] ~= 0 then sy = q.size[2] / sp.h end
-					-- x/y rotation by PI flips the quad axes (script 30..33).
-					local flipX = sx < 0
-					local flipY = sy < 0
-					if abs(vm.rotationX) > 1.5 and abs(vm.rotationX) < 1.7 then flipY = not flipY end
-					if abs(vm.rotationY) > 1.5 and abs(vm.rotationY) < 1.7 then flipX = not flipX end
-					-- rotationZ is unused by the Stage 1 background scripts.
-					if abs(vm.rotationZ) > 0.001 then
-						-- Skip arbitrary 3D-rotated quads (none in Stage 1 data).
-					else
-						local wSigned = sp.w * sx
-						local hSigned = sp.h * sy
-						local aw, ah = abs(wSigned), abs(hSigned)
+					local wSigned, hSigned = sp.w * sx, sp.h * sy
+					local aw, ah = abs(wSigned), abs(hSigned)
+					if aw > 0.001 and ah > 0.001 then
 						local qx = q.pos[1] + ip[1] - bg.posX
 						local qy = q.pos[2] + ip[2] - bg.posY
 						local qz = q.pos[3] + ip[3] - bg.posZ
-						local leftW, topW
-						if vm.anchorLeft then leftW = qx + min(0, wSigned) else leftW = qx - aw / 2 end
-						if vm.anchorTop then topW = qy + min(0, hSigned) else topW = qy - ah / 2 end
-						local dz = cam + qz
-						if dz > 16 then
-							local s = cam / dz
-							local x = viewW / 2 + (leftW - viewW / 2) * s
-							local y = viewH / 2 + (topW - viewH / 2) * s
-							local wq, hq = aw * s, ah * s
-							if wq > 0.01 and hq > 0.01 and x < viewW and x + wq > 0 and y < viewH and y + hq > 0 then
-								local texW = (vm.file and vm.file.width) or 256
-								local texH = (vm.file and vm.file.height) or 256
-								local rx = sp.x % texW
-								local ry = sp.y % texH
-								local u0, u1 = rx / texW, (rx + sp.w) / texW
-								local v0, v1 = ry / texH, (ry + sp.h) / texH
-								if u1 > 1 and sp.w <= texW then u1 = 1 end
-								if v1 > 1 and sp.h <= texH then v1 = 1 end
-								if flipX then u0, u1 = u1, u0 end
-								if flipY then v0, v1 = v1, v0 end
-								out[#out + 1] = {
-									sheet = "bg_objects",
-									x = x, y = y, w = wq, h = hq,
-									u0 = u0, v0 = v0, u1 = u1, v1 = v1,
-									r = vm.r / 255, g = vm.g / 255, b = vm.b / 255,
-									a = vm.a / 255,
-									blendAdd = vm.blendAdd,
-									z = qz,
-									zLevel = odef.zLevel or 0,
-								}
+						local texW = (vm.file and vm.file.width) or 256
+						local texH = (vm.file and vm.file.height) or 256
+						local rx = sp.x % texW
+						local ry = sp.y % texH
+						local ru0, ru1 = rx / texW, (rx + sp.w) / texW
+						local rv0, rv1 = ry / texH, (ry + sp.h) / texH
+						if ru1 > 1 and sp.w <= texW then ru1 = 1 end
+						if rv1 > 1 and sp.h <= texH then rv1 = 1 end
+						local r = vm.r / 255
+						local g = vm.g / 255
+						local b = vm.b / 255
+						local a = vm.a / 255
+						local blendAdd = vm.blendAdd
+						local flipX = sx < 0
+						local flipY = sy < 0
+						local autoRotate = floor(tonumber(vm.autoRotate) or 0)
+
+						if autoRotate == 2 then
+							-- Stage.cpp RenderObjects billboard branch:
+							-- project vm.pos and vm.pos + (worldWidth,0,0),
+							-- scale uniformly from the projected width, then
+							-- Draw2DSmooth as a screen-space rect.
+							local wx = q.pos[1] + ip[1] - bg.posX
+							local wy = -(q.pos[2] + ip[2] - bg.posY)
+							local wz = q.pos[3] + ip[3] - bg.posZ
+							local psx, psy, pvz = projWorld(cam, wx, wy, wz)
+							if psx then
+								local worldW = (q.size[1] ~= 0) and q.size[1] or (sp.w * abs(sx))
+								local px2 = projWorld(cam, wx + worldW, wy, wz)
+								local widthPx
+								if px2 then
+									widthPx = abs(px2 - psx)
+								else
+									widthPx = abs(worldW) * CAM / pvz
+								end
+								local scaleNew = widthPx / sp.w
+								local heightPx = sp.h * scaleNew
+								local left = vm.anchorLeft and psx or (psx - widthPx / 2)
+								local top = vm.anchorTop and psy or (psy - heightPx / 2)
+								local uL = flipX and ru1 or ru0
+								local uR = flipX and ru0 or ru1
+								local vT = flipY and rv1 or rv0
+								local vB = flipY and rv0 or rv1
+								if widthPx > 0.01 and heightPx > 0.01
+									and left < viewW and left + widthPx > 0
+									and top < viewH and top + heightPx > 0 then
+									pushBgQuad(out, left, top, left + widthPx, top + heightPx,
+										uL, vT, uR, vB, r, g, b, a, blendAdd,
+										qz, zLevel, fogAt(pvz), pvz, true)
+								end
+							end
+						else
+							local leftW, topW
+							if vm.anchorLeft then leftW = qx + min(0, wSigned) else leftW = qx - aw / 2 end
+							if vm.anchorTop then topW = qy + min(0, hSigned) else topW = qy - ah / 2 end
+							local rxAng, kx = reduceAngle(tonumber(vm.rotationX) or 0)
+							local ryAng, ky = reduceAngle(tonumber(vm.rotationY) or 0)
+							local rzAng, kz = reduceAngle(tonumber(vm.rotationZ) or 0)
+							if kx % 2 ~= 0 then flipY = not flipY end
+							if ky % 2 ~= 0 then flipX = not flipX end
+							if kz % 2 ~= 0 then flipX = not flipX; flipY = not flipY end
+							local uL = flipX and ru1 or ru0
+							local uR = flipX and ru0 or ru1
+							local vT = flipY and rv1 or rv0
+							local vB = flipY and rv0 or rv1
+
+							local cx = leftW + aw / 2
+							local cyw = -(topW + ah / 2)
+							local hw, hh = aw / 2, ah / 2
+							local p00x, p00y, p00z, p10x, p10y, p10z
+							local p01x, p01y, p01z, p11x, p11y, p11z
+							-- UVs at the four geometric corners (TL,TR,BL,BR).
+							local c00u, c00v = uL, vT
+							local c10u, c10v = uR, vT
+							local c01u, c01v = uL, vB
+							local c11u, c11v = uR, vB
+							local outOfPlane = abs(rxAng) > 1e-6 or abs(ryAng) > 1e-6
+							if abs(rxAng) <= 1e-6 and abs(ryAng) <= 1e-6 and abs(rzAng) <= 1e-6 then
+								p00x, p00y, p00z = cx - hw, cyw + hh, qz
+								p10x, p10y, p10z = cx + hw, cyw + hh, qz
+								p01x, p01y, p01z = cx - hw, cyw - hh, qz
+								p11x, p11y, p11z = cx + hw, cyw - hh, qz
+							else
+								local crx, srx = math.cos(rxAng), math.sin(rxAng)
+								local cry, sry = math.cos(ryAng), math.sin(ryAng)
+								local crz, srz = math.cos(rzAng), math.sin(rzAng)
+								-- corners: TL(local -x,+y), TR(+x,+y), BL(-x,-y), BR(+x,-y)
+								local lx, ly, lz = rot3(-hw, hh, 0, crx, srx, cry, sry, crz, srz)
+								local q00x, q00y, q00z = cx + lx, cyw + ly, qz + lz
+								lx, ly, lz = rot3(hw, hh, 0, crx, srx, cry, sry, crz, srz)
+								local q10x, q10y, q10z = cx + lx, cyw + ly, qz + lz
+								lx, ly, lz = rot3(-hw, -hh, 0, crx, srx, cry, sry, crz, srz)
+								local q01x, q01y, q01z = cx + lx, cyw + ly, qz + lz
+								lx, ly, lz = rot3(hw, -hh, 0, crx, srx, cry, sry, crz, srz)
+								local q11x, q11y, q11z = cx + lx, cyw + ly, qz + lz
+
+								-- In-plane 90-degree rotations (Stage 5/7 side pillars)
+								-- keep the quad axis-aligned in world x/y but swap the
+								-- texture axes; recover the UVs at the world rect corners
+								-- so the affine strips draw the rotated texture correctly.
+								local axisAligned = abs(q00z - q10z) <= 1e-4
+									and abs(q00z - q01z) <= 1e-4 and abs(q00z - q11z) <= 1e-4
+								if axisAligned then
+									local x1 = min(min(q00x, q10x), min(q01x, q11x))
+									local x2 = max(max(q00x, q10x), max(q01x, q11x))
+									local y1 = min(min(q00y, q10y), min(q01y, q11y))
+									local y2 = max(max(q00y, q10y), max(q01y, q11y))
+									local eps = 1e-4
+									if not (
+										(abs(q00x - x1) <= eps or abs(q00x - x2) <= eps)
+										and (abs(q00y - y1) <= eps or abs(q00y - y2) <= eps)
+										and (abs(q10x - x1) <= eps or abs(q10x - x2) <= eps)
+										and (abs(q10y - y1) <= eps or abs(q10y - y2) <= eps)
+										and (abs(q01x - x1) <= eps or abs(q01x - x2) <= eps)
+										and (abs(q01y - y1) <= eps or abs(q01y - y2) <= eps)
+										and (abs(q11x - x1) <= eps or abs(q11x - x2) <= eps)
+										and (abs(q11y - y1) <= eps or abs(q11y - y2) <= eps)) then
+										axisAligned = false
+									end
+									if axisAligned then
+										-- Attach each local corner's (u,v) to the world
+										-- rect corner it rotated onto.
+										if abs(q00x - x1) <= eps and abs(q00y - y2) <= eps then
+											c00u, c00v = uL, vT
+										elseif abs(q10x - x1) <= eps and abs(q10y - y2) <= eps then
+											c00u, c00v = uR, vT
+										elseif abs(q01x - x1) <= eps and abs(q01y - y2) <= eps then
+											c00u, c00v = uL, vB
+										else
+											c00u, c00v = uR, vB
+										end
+										if abs(q10x - x2) <= eps and abs(q10y - y2) <= eps then
+											c10u, c10v = uR, vT
+										elseif abs(q00x - x2) <= eps and abs(q00y - y2) <= eps then
+											c10u, c10v = uL, vT
+										elseif abs(q11x - x2) <= eps and abs(q11y - y2) <= eps then
+											c10u, c10v = uR, vB
+										else
+											c10u, c10v = uL, vB
+										end
+										if abs(q01x - x1) <= eps and abs(q01y - y1) <= eps then
+											c01u, c01v = uL, vB
+										elseif abs(q11x - x1) <= eps and abs(q11y - y1) <= eps then
+											c01u, c01v = uR, vB
+										elseif abs(q00x - x1) <= eps and abs(q00y - y1) <= eps then
+											c01u, c01v = uL, vT
+										else
+											c01u, c01v = uR, vT
+										end
+										if abs(q11x - x2) <= eps and abs(q11y - y1) <= eps then
+											c11u, c11v = uR, vB
+										elseif abs(q01x - x2) <= eps and abs(q01y - y1) <= eps then
+											c11u, c11v = uL, vB
+										elseif abs(q10x - x2) <= eps and abs(q10y - y1) <= eps then
+											c11u, c11v = uR, vT
+										else
+											c11u, c11v = uL, vT
+										end
+										p00x, p00y, p00z = x1, y2, q00z
+										p10x, p10y, p10z = x2, y2, q00z
+										p01x, p01y, p01z = x1, y1, q00z
+										p11x, p11y, p11z = x2, y1, q00z
+										outOfPlane = false
+									end
+								end
+								if not axisAligned then
+									p00x, p00y, p00z = q00x, q00y, q00z
+									p10x, p10y, p10z = q10x, q10y, q10z
+									p01x, p01y, p01z = q01x, q01y, q01z
+									p11x, p11y, p11z = q11x, q11y, q11z
+								end
+							end
+
+							local nx, ny = 1, 1
+							local needsGrid = cam.pitched or outOfPlane
+							local skipQuad = false
+							if needsGrid then
+								local minx, maxx, miny, maxy = 1e30, -1e30, 1e30, -1e30
+								local frontCount = 0
+								local psx, psy
+								psx, psy = projWorld(cam, p00x, p00y, p00z)
+								if psx then
+									frontCount = frontCount + 1
+									if psx < minx then minx = psx end
+									if psx > maxx then maxx = psx end
+									if psy < miny then miny = psy end
+									if psy > maxy then maxy = psy end
+								end
+								psx, psy = projWorld(cam, p10x, p10y, p10z)
+								if psx then
+									frontCount = frontCount + 1
+									if psx < minx then minx = psx end
+									if psx > maxx then maxx = psx end
+									if psy < miny then miny = psy end
+									if psy > maxy then maxy = psy end
+								end
+								psx, psy = projWorld(cam, p01x, p01y, p01z)
+								if psx then
+									frontCount = frontCount + 1
+									if psx < minx then minx = psx end
+									if psx > maxx then maxx = psx end
+									if psy < miny then miny = psy end
+									if psy > maxy then maxy = psy end
+								end
+								psx, psy = projWorld(cam, p11x, p11y, p11z)
+								if psx then
+									frontCount = frontCount + 1
+									if psx < minx then minx = psx end
+									if psx > maxx then maxx = psx end
+									if psy < miny then miny = psy end
+									if psy > maxy then maxy = psy end
+								end
+								if frontCount == 0 then
+									skipQuad = true
+								elseif frontCount < 4 then
+									nx = (outOfPlane or cam.yaw) and 2 or 1
+									ny = 3
+								else
+									local wpx, hpx = maxx - minx, maxy - miny
+									if outOfPlane or cam.yaw then
+										nx = floor(math.ceil(wpx / 128))
+										if nx < 1 then nx = 1 elseif nx > Bg.MAX_GRID then nx = Bg.MAX_GRID end
+									else
+										nx = 1
+									end
+									local maxNy = outOfPlane and Bg.MAX_GRID or Bg.MAX_STRIPS
+									ny = floor(math.ceil(hpx / 64))
+									if ny < 1 then ny = 1 elseif ny > maxNy then ny = maxNy end
+								end
+							end
+							if not skipQuad then
+								local dxu, dxv, dxuv = p10x - p00x, p01x - p00x, p11x - p10x - p01x + p00x
+								local dyu, dyv, dyuv = p10y - p00y, p01y - p00y, p11y - p10y - p01y + p00y
+								local dzu, dzv, dzuv = p10z - p00z, p01z - p00z, p11z - p10z - p01z + p00z
+								local invNx, invNy = 1 / nx, 1 / ny
+								-- Bilinear UV field over the quad's geometric
+								-- parameter grid; supports swapped texture axes on
+								-- 90-degree-rotated quads and 3D rotations.
+								local duu, duv, duuv = c10u - c00u, c01u - c00u, c11u - c10u - c01u + c00u
+								local dvu, dvv, dvuv = c10v - c00v, c01v - c00v, c11v - c10v - c01v + c00v
+								for iy = 0, ny - 1 do
+									local va = iy * invNy
+									local vb = va + invNy
+									for ix = 0, nx - 1 do
+										local ua = ix * invNx
+										local ub = ua + invNx
+										local uava, uavb, ubva, ubvb = ua * va, ua * vb, ub * va, ub * vb
+										local cu0 = c00u + duu * ua + duv * va + duuv * uava
+										local cv0 = c00v + dvu * ua + dvv * va + dvuv * uava
+										local cu1 = c00u + duu * ub + duv * vb + duuv * ubvb
+										local cv1 = c00v + dvu * ub + dvv * vb + dvuv * ubvb
+										local w1x = p00x + dxu * ua + dxv * va + dxuv * uava
+										local w1y = p00y + dyu * ua + dyv * va + dyuv * uava
+										local w1z = p00z + dzu * ua + dzv * va + dzuv * uava
+										local w2x = p00x + dxu * ub + dxv * va + dxuv * ubva
+										local w2y = p00y + dyu * ub + dyv * va + dyuv * ubva
+										local w2z = p00z + dzu * ub + dzv * va + dzuv * ubva
+										local w3x = p00x + dxu * ub + dxv * vb + dxuv * ubvb
+										local w3y = p00y + dyu * ub + dyv * vb + dyuv * ubvb
+										local w3z = p00z + dzu * ub + dzv * vb + dzuv * ubvb
+										local w4x = p00x + dxu * ua + dxv * vb + dxuv * uavb
+										local w4y = p00y + dyu * ua + dyv * vb + dyuv * uavb
+										local w4z = p00z + dzu * ua + dzv * vb + dzuv * uavb
+										local c1x, c1y, c1z = toCam(cam, w1x, w1y, w1z)
+										local c2x, c2y, c2z = toCam(cam, w2x, w2y, w2z)
+										local c3x, c3y, c3z = toCam(cam, w3x, w3y, w3z)
+										local c4x, c4y, c4z = toCam(cam, w4x, w4y, w4z)
+										local minz = min(min(c1z, c2z), min(c3z, c4z))
+										local maxz = max(max(c1z, c2z), max(c3z, c4z))
+										if minz >= NEAR then
+											local x0 = min(halfW + CAM * c1x / c1z, halfW + CAM * c2x / c2z,
+												halfW + CAM * c3x / c3z, halfW + CAM * c4x / c4z)
+											local x1 = max(halfW + CAM * c1x / c1z, halfW + CAM * c2x / c2z,
+												halfW + CAM * c3x / c3z, halfW + CAM * c4x / c4z)
+											local y0 = min(halfH - CAM * c1y / c1z, halfH - CAM * c2y / c2z,
+												halfH - CAM * c3y / c3z, halfH - CAM * c4y / c4z)
+											local y1 = max(halfH - CAM * c1y / c1z, halfH - CAM * c2y / c2z,
+												halfH - CAM * c3y / c3z, halfH - CAM * c4y / c4z)
+											if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
+												and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
+												local vzAvg = (c1z + c2z + c3z + c4z) * 0.25
+												pushBgQuad(out, x0, y0, x1, y1, cu0, cv0, cu1, cv1,
+													r, g, b, a, blendAdd, qz, zLevel,
+													fogAt(vzAvg), vzAvg, false)
+											end
+										elseif maxz > NEAR then
+											-- Clip the cell to the near plane (rare).
+											local poly = {
+												{ c1x, c1y, c1z }, { c2x, c2y, c2z },
+												{ c3x, c3y, c3z }, { c4x, c4y, c4z },
+											}
+											local clipped = {}
+											local prev = poly[4]
+											local prevIn = prev[3] >= NEAR
+											for pi = 1, 4 do
+												local cur = poly[pi]
+												local curIn = cur[3] >= NEAR
+												if curIn ~= prevIn then
+													local t = (NEAR - prev[3]) / (cur[3] - prev[3])
+													clipped[#clipped + 1] = {
+														prev[1] + (cur[1] - prev[1]) * t,
+														prev[2] + (cur[2] - prev[2]) * t,
+														NEAR,
+													}
+												end
+												if curIn then clipped[#clipped + 1] = cur end
+												prev, prevIn = cur, curIn
+											end
+											if #clipped >= 3 then
+												local x0, x1, y0, y1 = 1e30, -1e30, 1e30, -1e30
+												local zsum = 0
+												for pi = 1, #clipped do
+													local p = clipped[pi]
+													local px = halfW + CAM * p[1] / p[3]
+													local py = halfH - CAM * p[2] / p[3]
+													if px < x0 then x0 = px end
+													if px > x1 then x1 = px end
+													if py < y0 then y0 = py end
+													if py > y1 then y1 = py end
+													zsum = zsum + p[3]
+												end
+												if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
+													and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
+													local vzAvg = zsum / #clipped
+													pushBgQuad(out, x0, y0, x1, y1, cu0, cv0, cu1, cv1,
+														r, g, b, a, blendAdd, qz, zLevel,
+														fogAt(vzAvg), vzAvg, false)
+												end
+											end
+										end
+									end
+								end
 							end
 						end
 					end
