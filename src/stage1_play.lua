@@ -1619,15 +1619,15 @@ end
 -- (0.52.0): unit scale, centred, optional rotation/alpha, no opts table.
 -- Bullets/items cache their template sprite info and sheet pool instead of
 -- repeating the file/sprite-cache/pool-lookup chain per sprite.
+-- Callers validate pool/info/alpha before calling this hot path (0.53.0);
+-- the steady-state branch avoids redundant guards and table reads, and only
+-- fetches SU.perf in branches that actually update a pooled texture.
 SU.drawSpriteInfoFast = function(pool, info, cx, cy, rot, add, alpha)
-	if not pool or not info or info.w <= 0 or info.h <= 0 then return end
-	alpha = alpha or 1
-	if alpha <= 0 then return end
-	local w, h = info.w, info.h
+	if alpha == nil then alpha = 1 elseif alpha <= 0 then return end
 	local x, y = cx - info.hw, cy - info.hh
-	local n = drawCounts[pool.id] + 1
-	drawCounts[pool.id] = n
-	local perf = SU.perf
+	local pid = pool.id
+	local n = drawCounts[pid] + 1
+	drawCounts[pid] = n
 	local tex = pool.items[n]
 	if not tex then tex = poolTake(pool, n) end
 	if not tex then return end
@@ -1635,23 +1635,24 @@ SU.drawSpriteInfoFast = function(pool, info, cx, cy, rot, add, alpha)
 	if tex._px ~= px or tex._py ~= py then
 		tex._px, tex._py = px, py
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", px, -py)
-		perf.pointUpdates = perf.pointUpdates + 1
+		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
 	end
 	-- Fast property guards (0.52.0): a cached info pointer proves size+UV
 	-- already match this sprite, and _fastTint proves the vertex colour is
 	-- white with that alpha. Other pool writers clear these flags when they
 	-- change the corresponding property, so behaviour/counters are unchanged.
 	if tex._fastInfo ~= info then
+		local w, h = info.w, info.h
 		if tex._w ~= w or tex._h ~= h then
 			tex._w, tex._h = w, h
 			tex:SetSize(w, h)
-			perf.sizeUpdates = perf.sizeUpdates + 1
+			SU.perf.sizeUpdates = SU.perf.sizeUpdates + 1
 		end
 		local u0, v0, u1, v1 = info.u0, info.v0, info.u1, info.v1
 		if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
 			tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
 			tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
-			perf.texcoordUpdates = perf.texcoordUpdates + 1
+			SU.perf.texcoordUpdates = SU.perf.texcoordUpdates + 1
 		end
 		tex._fastInfo = info
 	end
@@ -1659,14 +1660,14 @@ SU.drawSpriteInfoFast = function(pool, info, cx, cy, rot, add, alpha)
 		if tex._cr ~= 1 or tex._cg ~= 1 or tex._cb ~= 1 or tex._ca ~= alpha then
 			tex._cr, tex._cg, tex._cb, tex._ca = 1, 1, 1, alpha
 			tex:SetVertexColor(1, 1, 1, alpha)
-			perf.colorUpdates = perf.colorUpdates + 1
+			SU.perf.colorUpdates = SU.perf.colorUpdates + 1
 		end
 		tex._fastTint = alpha
 	end
 	local wantBlend = add and "ADD" or "BLEND"
 	if tex._wantBlend ~= wantBlend then
 		tex._wantBlend = wantBlend
-		perf.blendUpdates = perf.blendUpdates + 1
+		SU.perf.blendUpdates = SU.perf.blendUpdates + 1
 		if tex.SetBlendMode then
 			local ok = pcall(tex.SetBlendMode, tex, wantBlend)
 			if not ok and add then
@@ -1678,7 +1679,7 @@ SU.drawSpriteInfoFast = function(pool, info, cx, cy, rot, add, alpha)
 	local angle = -(rot or 0)
 	if tex._rot ~= angle then
 		tex._rot = angle
-		perf.rotationUpdates = perf.rotationUpdates + 1
+		SU.perf.rotationUpdates = SU.perf.rotationUpdates + 1
 		if rotationSupported and tex.SetRotation then
 			local ok = pcall(tex.SetRotation, tex, angle)
 			if not ok then rotationSupported = false end
@@ -1687,7 +1688,7 @@ SU.drawSpriteInfoFast = function(pool, info, cx, cy, rot, add, alpha)
 	if not tex._shown then
 		tex._shown = true
 		tex:Show()
-		perf.showUpdates = perf.showUpdates + 1
+		SU.perf.showUpdates = SU.perf.showUpdates + 1
 	end
 end
 
@@ -5503,17 +5504,20 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 		if not pool or pool.epoch ~= SU.sheetEpoch then pool = getPool("bg", "bg_objects") end
 	end
 	local ix0, iy0, ix1, iy1 = 0, 0, 0, 0
+	local poolId = pool and pool.id
+	local poolItems = pool and pool.items
+	local poolLayer = pool and pool.layer
+	local bgN = 0
+	local fogPool, fogN = nil, 0
 	for i = 1, n do
 		local q = quads[i]
 		local qx, qy, qw, qh = q.x, q.y, q.w, q.h
-		if qx < PF_W and qx + qw > 0 and qy < PF_H and qy + qh > 0 then
+		local qxw, qyh = qx + qw, qy + qh
+		if qx < PF_W and qxw > 0 and qy < PF_H and qyh > 0 then
 			local fog = q.fog
 			if fog == nil then fog = 0 end
 			local qr, qg, qb, ar, ag, ab
-			if fog <= 0.001 then
-				qr, qg, qb = q.r, q.g, q.b
-				ar, ag, ab = 0, 0, 0
-			else
+			if fog > 0.001 then
 				if fog > 1 then fog = 1 end
 				local keep = 1 - fog
 				local alpha = q.a
@@ -5522,12 +5526,12 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 				local scale = fog * alpha
 				qr, qg, qb = q.r * keep, q.g * keep, q.b * keep
 				ar, ag, ab = (fogR or 0) * scale, (fogG or 0) * scale, (fogB or 0) * scale
-			end
-			if fog > 0.001 then
 				stats.bgFogged = stats.bgFogged + 1
+			else
+				qr, qg, qb = q.r, q.g, q.b
+				ar, ag, ab = 0, 0, 0
 			end
 			local drew = false
-			local qxw, qyh = qx + qw, qy + qh
 			if pool and q.a > 0 and qw > 0 and qh > 0 then
 				ix0, iy0 = qx, qy
 				if ix0 < 0 then ix0 = 0 end
@@ -5544,16 +5548,15 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 						u0, u1 = u0 + (u1 - u0) * fx0, u0 + (u1 - u0) * fx1
 						v0, v1 = v0 + (v1 - v0) * fy0, v0 + (v1 - v0) * fy1
 					end
-					local dn = drawCounts[pool.id] + 1
-					drawCounts[pool.id] = dn
-					local tex = pool.items[dn]
-					if not tex then tex = poolTake(pool, dn) end
+					bgN = bgN + 1
+					local tex = poolItems[bgN]
+					if not tex then tex = poolTake(pool, bgN) end
 					if tex then
 						drew = true
 						local px, py = PF_X + ix0, PF_Y + iy0
 						if tex._px ~= px or tex._py ~= py then
 							tex._px, tex._py = px, py
-							tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", px, -py)
+							tex:SetPoint("TOPLEFT", poolLayer, "TOPLEFT", px, -py)
 							perf.pointUpdates = perf.pointUpdates + 1
 						end
 						if tex._w ~= w or tex._h ~= h then
@@ -5612,11 +5615,13 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 				if iy1f > PF_H then iy1f = PF_H end
 				if qw > 0 and qh > 0 and ix1f > ix0f and iy1f > iy0f
 					and not (ar <= 0 and ag <= 0 and ab <= 0) then
-					if not fogPool then fogPool = SU.getFogPool() end
-					local fn = drawCounts[fogPool.id] + 1
-					drawCounts[fogPool.id] = fn
-					local tex = fogPool.items[fn]
-					if not tex then tex = poolTake(fogPool, fn) end
+					if not fogPool then
+						fogPool = SU.getFogPool()
+						fogN = drawCounts[fogPool.id]
+					end
+					fogN = fogN + 1
+					local tex = fogPool.items[fogN]
+					if not tex then tex = poolTake(fogPool, fogN) end
 					if tex then
 						local px, py = PF_X + ix0f, PF_Y + iy0f
 						if tex._px ~= px or tex._py ~= py then
@@ -5673,6 +5678,8 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 			end
 		end
 	end
+	if poolId and bgN > 0 then drawCounts[poolId] = drawCounts[poolId] + bgN end
+	if fogPool and fogN > 0 then drawCounts[fogPool.id] = fogN end
 end
 
 ------------------------------------------------------------------------ rendering
@@ -5960,15 +5967,21 @@ function Play.Render()
 	-- Enemy bullets (template scripts/sprites, spawn-effect states 2..4 and
 	-- donut fade state 5 driven by per-bullet ANM VMs).
 	local pool = combat.enemyBullets
+	local templates = v.templates
+	local defaultTemplate = templates[0]
+	local sheetValid = SU.drawSheetValid
+	local sheetEpoch = SU.sheetEpoch
+	local placeInfoFast = SU.drawSpriteInfoFast
 	for i = 1, #pool do
 		local b = pool[i]
 		if b and b.active then
 			if b.x > -64 and b.x < PF_W + 64 and b.y > -64 and b.y < PF_H + 64 then
 				if b.state == 1 then
-					local tpl = v.templates[b.sprite] or v.templates[0]
+					local tpl = templates[b.sprite] or defaultTemplate
 					-- Effective sprite offset: ECL color at spawn plus EX
 					-- instruction overrides (ids 0/4/9/11/15 mutate spriteOffset).
-					local color = tonumber(b.spriteOffset) or tonumber(b.color) or 0
+					local color = b.spriteOffset
+					if color == nil then color = b.color or 0 end
 					if color % 1 ~= 0 then color = floor(color) end
 					local f = tpl.file
 					if not f then
@@ -5993,12 +6006,12 @@ function Play.Render()
 					-- template sprite id.
 					local tplPool = tpl.pool
 					if not tplPool then
-						if SU.drawSheetValid[tpl.fileKey] then
+						if sheetValid[tpl.fileKey] then
 							tplPool = getPool("bullet", tpl.fileKey)
 							tpl.pool = tplPool
 							SU.fileCacheKey, SU.fileCacheFile = tpl.fileKey, f
 						end
-					elseif tplPool.epoch ~= SU.sheetEpoch then
+					elseif tplPool.epoch ~= sheetEpoch then
 						tplPool = getPool("bullet", tpl.fileKey)
 						tpl.pool = tplPool
 						SU.fileCacheKey, SU.fileCacheFile = tpl.fileKey, f
@@ -6013,7 +6026,7 @@ function Play.Render()
 						if info then
 							local rot = 0
 							if tpl.autoRotate ~= 0 then rot = PI / 2 - (b.angle or 0) end
-							SU.drawSpriteInfoFast(tplPool, info, b.x, b.y, rot, false, 1)
+							placeInfoFast(tplPool, info, b.x, b.y, rot, false, 1)
 						end
 					end
 				else

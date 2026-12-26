@@ -377,6 +377,8 @@ end
 -- substeps, then pass 2 emits every cell in draw order.
 local jobPool = {}
 local jobCount = 0
+local refineJobs = {}
+local refineCount = 0
 -- Reused cell-writer / grid-vertex / near-clip scratch buffers (0.51.0):
 -- steady CollectQuads calls allocate no closure/table/points per cell.
 local gridCap = 64
@@ -394,6 +396,8 @@ function Bg.Release()
 	local freed = #jobPool
 	jobPool = {}
 	jobCount = 0
+	refineJobs = {}
+	refineCount = 0
 	return freed
 end
 
@@ -645,6 +649,39 @@ local function prepareObjectQuads(obj)
 							end
 						end
 					end
+					-- Unified world-local corner offsets and corner UVs relative to
+					-- the quad centre (0.53.0): lets CollectQuads share one
+					-- camera-space transform per quad and precomputed camera-local
+					-- corner offsets instead of transforming four corners per
+					-- instance-quad.
+					if s.zeroRot then
+						s.l00x, s.l00y, s.l00z = -hw, hh, 0
+						s.l10x, s.l10y, s.l10z = hw, hh, 0
+						s.l01x, s.l01y, s.l01z = -hw, -hh, 0
+						s.l11x, s.l11y, s.l11z = hw, -hh, 0
+						s.c00u, s.c00v = s.uL, s.vT
+						s.c10u, s.c10v = s.uR, s.vT
+						s.c01u, s.c01v = s.uL, s.vB
+						s.c11u, s.c11v = s.uR, s.vB
+						s.effOutOfPlane = false
+					elseif s.rotAxis then
+						local rz = s.rotZ
+						s.l00x, s.l00y, s.l00z = s.rotMinX, s.rotMaxY, rz
+						s.l10x, s.l10y, s.l10z = s.rotMaxX, s.rotMaxY, rz
+						s.l01x, s.l01y, s.l01z = s.rotMinX, s.rotMinY, rz
+						s.l11x, s.l11y, s.l11z = s.rotMaxX, s.rotMinY, rz
+						s.c00u, s.c00v = s.rotU00, s.rotV00
+						s.c10u, s.c10v = s.rotU10, s.rotV10
+						s.c01u, s.c01v = s.rotU01, s.rotV01
+						s.c11u, s.c11v = s.rotU11, s.rotV11
+						s.effOutOfPlane = false
+					else
+						s.c00u, s.c00v = s.uL, s.vT
+						s.c10u, s.c10v = s.uR, s.vT
+						s.c01u, s.c01v = s.uL, s.vB
+						s.c11u, s.c11v = s.uR, s.vB
+						s.effOutOfPlane = s.outOfPlane
+					end
 				end
 			else
 				s.valid = false
@@ -654,12 +691,105 @@ local function prepareObjectQuads(obj)
 		end
 	end
 	obj._staticsDirty = false
+	obj._camValid = false
+end
+
+-- Camera-space local corner offsets for an object's cached quad statics
+-- (0.53.0): camera transforms are linear, so the local corner offsets can be
+-- transformed once per quad and reused across every instance and (while the
+-- camera basis is unchanged) across frames. CollectQuads then only transforms
+-- each quad centre once and adds the cached local corner offsets.
+local function prepareQuadCamera(obj, cam)
+	local flatYaw = cam.flatYaw
+	local ax, ay, az = cam.ax, cam.ay, cam.az
+	local yx, yy, yz = cam.yx, cam.yy, cam.yz
+	local fx, fy, fz = cam.fwdx, cam.fwdy, cam.fwdz
+	local statics = obj._statics
+	local quads = obj.quads
+	for i = 1, #quads do
+		local s = statics[i]
+		if s and s.valid and s.autoRotate ~= 2 then
+			local x, y, z = s.l00x, s.l00y, s.l00z
+			if flatYaw then
+				s.cv00x = x * ax
+				s.cv00y = y * yy + z * yz
+				s.cv00z = y * fy + z * fz
+			else
+				s.cv00x = x * ax + y * ay + z * az
+				s.cv00y = x * yx + y * yy + z * yz
+				s.cv00z = x * fx + y * fy + z * fz
+			end
+			x, y, z = s.l10x, s.l10y, s.l10z
+			if flatYaw then
+				s.cv10x = x * ax
+				s.cv10y = y * yy + z * yz
+				s.cv10z = y * fy + z * fz
+			else
+				s.cv10x = x * ax + y * ay + z * az
+				s.cv10y = x * yx + y * yy + z * yz
+				s.cv10z = x * fx + y * fy + z * fz
+			end
+			x, y, z = s.l01x, s.l01y, s.l01z
+			if flatYaw then
+				s.cv01x = x * ax
+				s.cv01y = y * yy + z * yz
+				s.cv01z = y * fy + z * fz
+			else
+				s.cv01x = x * ax + y * ay + z * az
+				s.cv01y = x * yx + y * yy + z * yz
+				s.cv01z = x * fx + y * fy + z * fz
+			end
+			x, y, z = s.l11x, s.l11y, s.l11z
+			if flatYaw then
+				s.cv11x = x * ax
+				s.cv11y = y * yy + z * yz
+				s.cv11z = y * fy + z * fz
+			else
+				s.cv11x = x * ax + y * ay + z * az
+				s.cv11y = x * yx + y * yy + z * yz
+				s.cv11z = x * fx + y * fy + z * fz
+			end
+			-- Conservative camera-space local AABB of the four corners
+			-- (0.53.0): replaces the bounding-sphere quad cull with a much
+			-- tighter box test (rejects off-screen quads before the four
+			-- corner projections, with a box that always contains the quad).
+			local minX, maxX = s.cv00x, s.cv00x
+			local minY, maxY = s.cv00y, s.cv00y
+			local minZ, maxZ = s.cv00z, s.cv00z
+			local v = s.cv10x
+			if v < minX then minX = v elseif v > maxX then maxX = v end
+			v = s.cv01x
+			if v < minX then minX = v elseif v > maxX then maxX = v end
+			v = s.cv11x
+			if v < minX then minX = v elseif v > maxX then maxX = v end
+			v = s.cv10y
+			if v < minY then minY = v elseif v > maxY then maxY = v end
+			v = s.cv01y
+			if v < minY then minY = v elseif v > maxY then maxY = v end
+			v = s.cv11y
+			if v < minY then minY = v elseif v > maxY then maxY = v end
+			v = s.cv10z
+			if v < minZ then minZ = v elseif v > maxZ then maxZ = v end
+			v = s.cv01z
+			if v < minZ then minZ = v elseif v > maxZ then maxZ = v end
+			v = s.cv11z
+			if v < minZ then minZ = v elseif v > maxZ then maxZ = v end
+			s.cvCx, s.cvCy, s.cvCz = (minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5
+			s.cvEx, s.cvEy, s.cvEz = (maxX - minX) * 0.5, (maxY - minY) * 0.5, (maxZ - minZ) * 0.5
+		end
+	end
+	obj._camValid = true
+	obj._camAx, obj._camAy, obj._camAz = ax, ay, az
+	obj._camYx, obj._camYy, obj._camYz = yx, yy, yz
+	obj._camFx, obj._camFy, obj._camFz = fx, fy, fz
+	obj._camEz = cam.ez
 end
 
 function Bg.CollectQuads(bg, out)
 	out = out or {}
 	local viewW, viewH = Bg.VIEW_W, Bg.VIEW_H
 	local min, max, abs = math.min, math.max, math.abs
+	local sqrt, ceil = math.sqrt, math.ceil
 	local halfW, halfH = viewW * 0.5, viewH * 0.5
 	local NEAR = Bg.NEAR
 	local used = 0
@@ -687,6 +817,7 @@ function Bg.CollectQuads(bg, out)
 	local fogSpan = fogFar - fogNear
 	local usedBase = 0
 	jobCount = 0
+	refineCount = 0
 	collectStamp = collectStamp + 1
 	local stamp = collectStamp
 	for _, inst in ipairs(bg.std.instances or {}) do
@@ -758,6 +889,12 @@ function Bg.CollectQuads(bg, out)
 			if obj._staticsDirty or not obj._statics then
 				prepareObjectQuads(obj)
 			end
+			if not obj._camValid or obj._camAx ~= camAx or obj._camAy ~= camAy
+				or obj._camAz ~= camAz or obj._camYx ~= camYx or obj._camYy ~= camYy
+				or obj._camYz ~= camYz or obj._camFx ~= camFx or obj._camFy ~= camFy
+				or obj._camFz ~= camFz or obj._camEz ~= camEz then
+				prepareQuadCamera(obj, cam)
+			end
 			local zLevel = obj.def.zLevel or 0
 			local statics = obj._statics
 			for qi = 1, #obj.quads do
@@ -770,68 +907,77 @@ function Bg.CollectQuads(bg, out)
 					local autoRotate = s.autoRotate
 					local cx, cyw
 					local cull = false
+					local v00x, v00y, v00z, v10x, v10y, v10z
+					local v01x, v01y, v01z, v11x, v11y, v11z
 					if autoRotate ~= 2 then
 						local leftW = qx + s.leftPre
 						local topW = qy + s.topPre
 						cx = leftW + s.hw
 						cyw = -(topW + s.hh)
-						if positionCull then
-						-- Conservative bounding-sphere frustum cull: the
-						-- world-space bounding sphere of the quad is tested
-						-- against the near plane and viewport before the four
-						-- corner projections/adaptive subdivision. Only
-						-- spheres wholly behind the near plane or wholly in
-						-- front and completely outside the viewport are
-						-- rejected; near-plane-straddling quads keep the
-						-- clipping path and every emitted cell is unchanged.
-						local radius = s.radius
-						local dx = cx - halfW
-						local dy = cyw + halfH
-						local dz = qz - camEz
-						local vcx, vcy, vcz
+						-- One camera transform for the quad centre (0.53.0);
+						-- culling and all four camera-space corners reuse it.
+						local dx0, dy0, dz0 = cx - halfW, cyw + halfH, qz - camEz
+						local vOx, vOy, vOz
 						if flatYaw then
-							vcx = dx * camAx
-							vcy = dy * camYy + dz * camYz
-							vcz = dy * camFy + dz * camFz
+							vOx = dx0 * camAx
+							vOy = dy0 * camYy + dz0 * camYz
+							vOz = dy0 * camFy + dz0 * camFz
 						else
-							vcx = dx * camAx + dy * camAy + dz * camAz
-							vcy = dx * camYx + dy * camYy + dz * camYz
-							vcz = dx * camFx + dy * camFy + dz * camFz
+							vOx = dx0 * camAx + dy0 * camAy + dz0 * camAz
+							vOy = dx0 * camYx + dy0 * camYy + dz0 * camYz
+							vOz = dx0 * camFx + dy0 * camFy + dz0 * camFz
 						end
-						if vcz + radius <= NEAR then
-							cull = true
-						elseif vcz - radius > NEAR then
-							local zmin, zmax = vcz - radius, vcz + radius
-							local xa, xb = vcx - radius, vcx + radius
-							local xminRatio, xmaxRatio
-							if xa >= 0 then
-								xminRatio, xmaxRatio = xa / zmax, xb / zmin
-							elseif xb <= 0 then
-								xminRatio, xmaxRatio = xa / zmin, xb / zmax
-							else
-								xminRatio, xmaxRatio = xa / zmin, xb / zmin
-							end
-							local sxmin = halfW + CAM * xminRatio
-							local sxmax = halfW + CAM * xmaxRatio
-							if sxmax <= 0 or sxmin >= viewW then
+						if positionCull then
+							-- Conservative camera-space AABB frustum cull
+							-- (0.53.0): the quad's camera-space box is tested
+							-- against the near plane and viewport before the four
+							-- corner projections/adaptive subdivision. Only
+							-- boxes wholly behind the near plane or wholly in
+							-- front and completely outside the viewport are
+							-- rejected; near-plane-straddling quads keep the
+							-- clipping path and every emitted cell is unchanged.
+							local vcx, vcy, vcz = vOx + s.cvCx, vOy + s.cvCy, vOz + s.cvCz
+							local ex, ey, ez = s.cvEx, s.cvEy, s.cvEz
+							if vcz + ez <= NEAR then
 								cull = true
-							else
-								local ya, yb = vcy - radius, vcy + radius
-								local yminRatio, ymaxRatio
-								if ya >= 0 then
-									yminRatio, ymaxRatio = ya / zmax, yb / zmin
-								elseif yb <= 0 then
-									yminRatio, ymaxRatio = ya / zmin, yb / zmax
+							elseif vcz - ez > NEAR then
+								local zmin, zmax = vcz - ez, vcz + ez
+								local xa, xb = vcx - ex, vcx + ex
+								local xminRatio, xmaxRatio
+								if xa >= 0 then
+									xminRatio, xmaxRatio = xa / zmax, xb / zmin
+								elseif xb <= 0 then
+									xminRatio, xmaxRatio = xa / zmin, xb / zmax
 								else
-									yminRatio, ymaxRatio = ya / zmin, yb / zmin
+									xminRatio, xmaxRatio = xa / zmin, xb / zmin
 								end
-								local symin = halfH - CAM * ymaxRatio
-								local symax = halfH - CAM * yminRatio
-								if symax <= 0 or symin >= viewH then
+								local sxmin = halfW + CAM * xminRatio
+								local sxmax = halfW + CAM * xmaxRatio
+								if sxmax <= 0 or sxmin >= viewW then
 									cull = true
+								else
+									local ya, yb = vcy - ey, vcy + ey
+									local yminRatio, ymaxRatio
+									if ya >= 0 then
+										yminRatio, ymaxRatio = ya / zmax, yb / zmin
+									elseif yb <= 0 then
+										yminRatio, ymaxRatio = ya / zmin, yb / zmax
+									else
+										yminRatio, ymaxRatio = ya / zmin, yb / zmin
+									end
+									local symin = halfH - CAM * ymaxRatio
+									local symax = halfH - CAM * yminRatio
+									if symax <= 0 or symin >= viewH then
+										cull = true
+									end
 								end
 							end
 						end
+						if not cull then
+							v00x = vOx + s.cv00x; v00y = vOy + s.cv00y; v00z = vOz + s.cv00z
+							v10x = vOx + s.cv10x; v10y = vOy + s.cv10y; v10z = vOz + s.cv10z
+							v01x = vOx + s.cv01x; v01y = vOy + s.cv01y; v01z = vOz + s.cv01z
+							v11x = vOx + s.cv11x; v11y = vOy + s.cv11y; v11z = vOz + s.cv11z
 						end
 					end
 					if cull then culled = culled + 1 end
@@ -884,43 +1030,11 @@ function Bg.CollectQuads(bg, out)
 								end
 							end
 						else
-							local uL, uR, vT, vB = s.uL, s.uR, s.vT, s.vB
-							local hw, hh = s.hw, s.hh
-
-							local p00x, p00y, p00z, p10x, p10y, p10z
-							local p01x, p01y, p01z, p11x, p11y, p11z
-							-- UVs at the four geometric corners (TL,TR,BL,BR).
-							local c00u, c00v = uL, vT
-							local c10u, c10v = uR, vT
-							local c01u, c01v = uL, vB
-							local c11u, c11v = uR, vB
-							local outOfPlane = s.outOfPlane
-							if s.zeroRot then
-								p00x, p00y, p00z = cx - hw, cyw + hh, qz
-								p10x, p10y, p10z = cx + hw, cyw + hh, qz
-								p01x, p01y, p01z = cx - hw, cyw - hh, qz
-								p11x, p11y, p11z = cx + hw, cyw - hh, qz
-							elseif s.rotAxis then
-								-- Static in-plane 90-degree recovery (0.52.0): the
-								-- world rect bounds and rotated UV corner mapping
-								-- were precomputed with the quad statics above.
-								local pz = qz + s.rotZ
-								p00x, p00y, p00z = cx + s.rotMinX, cyw + s.rotMaxY, pz
-								p10x, p10y, p10z = cx + s.rotMaxX, cyw + s.rotMaxY, pz
-								p01x, p01y, p01z = cx + s.rotMinX, cyw + s.rotMinY, pz
-								p11x, p11y, p11z = cx + s.rotMaxX, cyw + s.rotMinY, pz
-								c00u, c00v = s.rotU00, s.rotV00
-								c10u, c10v = s.rotU10, s.rotV10
-								c01u, c01v = s.rotU01, s.rotV01
-								c11u, c11v = s.rotU11, s.rotV11
-								outOfPlane = false
-							else
-								p00x, p00y, p00z = cx + s.l00x, cyw + s.l00y, qz + s.l00z
-								p10x, p10y, p10z = cx + s.l10x, cyw + s.l10y, qz + s.l10z
-								p01x, p01y, p01z = cx + s.l01x, cyw + s.l01y, qz + s.l01z
-								p11x, p11y, p11z = cx + s.l11x, cyw + s.l11y, qz + s.l11z
-							end
-
+							local c00u, c00v = s.c00u, s.c00v
+							local c10u, c10v = s.c10u, s.c10v
+							local c01u, c01v = s.c01u, s.c01v
+							local c11u, c11v = s.c11u, s.c11v
+							local outOfPlane = s.effOutOfPlane
 							local nx, ny = 1, 1
 							local needsGrid = cam.pitched or outOfPlane
 							local skipQuad = false
@@ -928,39 +1042,14 @@ function Bg.CollectQuads(bg, out)
 							local singleProj = false
 							local sp1x, sp1y, sp1z, sp2x, sp2y, sp2z
 							local sp3x, sp3y, sp3z, sp4x, sp4y, sp4z
-							local v00x, v00y, v00z, v10x, v10y, v10z
-							local v01x, v01y, v01z, v11x, v11y, v11z
 							if not needsGrid then
 								-- Flat/axis-aligned quads are one exact cell; cull
 								-- completely off-screen quads before reserving
 								-- budget so later visible quads are never starved.
-								local d1x, d1y, d1z = p00x - halfW, p00y + halfH, p00z - camEz
-								local v1x, v1y, v1z
-								local d2x, d2y, d2z = p10x - halfW, p10y + halfH, p10z - camEz
-								local v2x, v2y, v2z
-								local d3x, d3y, d3z = p01x - halfW, p01y + halfH, p01z - camEz
-								local v3x, v3y, v3z
-								local d4x, d4y, d4z = p11x - halfW, p11y + halfH, p11z - camEz
-								local v4x, v4y, v4z
-								if flatYaw then
-									v1x, v1y, v1z = d1x * camAx, d1y * camYy + d1z * camYz, d1y * camFy + d1z * camFz
-									v2x, v2y, v2z = d2x * camAx, d2y * camYy + d2z * camYz, d2y * camFy + d2z * camFz
-									v3x, v3y, v3z = d3x * camAx, d3y * camYy + d3z * camYz, d3y * camFy + d3z * camFz
-									v4x, v4y, v4z = d4x * camAx, d4y * camYy + d4z * camYz, d4y * camFy + d4z * camFz
-								else
-									v1x = d1x * camAx + d1y * camAy + d1z * camAz
-									v1y = d1x * camYx + d1y * camYy + d1z * camYz
-									v1z = d1x * camFx + d1y * camFy + d1z * camFz
-									v2x = d2x * camAx + d2y * camAy + d2z * camAz
-									v2y = d2x * camYx + d2y * camYy + d2z * camYz
-									v2z = d2x * camFx + d2y * camFy + d2z * camFz
-									v3x = d3x * camAx + d3y * camAy + d3z * camAz
-									v3y = d3x * camYx + d3y * camYy + d3z * camYz
-									v3z = d3x * camFx + d3y * camFy + d3z * camFz
-									v4x = d4x * camAx + d4y * camAy + d4z * camAz
-									v4y = d4x * camYx + d4y * camYy + d4z * camYz
-									v4z = d4x * camFx + d4y * camFy + d4z * camFz
-								end
+								local v1x, v1y, v1z = v00x, v00y, v00z
+								local v2x, v2y, v2z = v10x, v10y, v10z
+								local v3x, v3y, v3z = v01x, v01y, v01z
+								local v4x, v4y, v4z = v11x, v11y, v11z
 								local c1x, c1y
 								if v1z > NEAR then c1x, c1y = halfW + CAM * v1x / v1z, halfH - CAM * v1y / v1z end
 								local c2x, c2y
@@ -993,8 +1082,8 @@ function Bg.CollectQuads(bg, out)
 									singleProj = true
 									sp1x, sp1y, sp1z = c1x, c1y, v1z
 									sp2x, sp2y, sp2z = c2x, c2y, v2z
-									sp3x, sp3y, sp3z = c4x, c4y, v4z
-									sp4x, sp4y, sp4z = c3x, c3y, v3z
+									sp3x, sp3y, sp3z = c3x, c3y, v3z
+									sp4x, sp4y, sp4z = c4x, c4y, v4z
 								end
 							end
 							if needsGrid then
@@ -1003,82 +1092,37 @@ function Bg.CollectQuads(bg, out)
 								local s00x, s00y, s00z, s10x, s10y, s10z
 								local s01x, s01y, s01z, s11x, s11y, s11z
 								local psx, psy
-								local gdx, gdy, gdz = p00x - halfW, p00y + halfH, p00z - camEz
-								local gvx, gvy, gvz
-								if flatYaw then
-									gvx = gdx * camAx
-									gvy = gdy * camYy + gdz * camYz
-									gvz = gdy * camFy + gdz * camFz
-								else
-									gvx = gdx * camAx + gdy * camAy + gdz * camAz
-									gvy = gdx * camYx + gdy * camYy + gdz * camYz
-									gvz = gdx * camFx + gdy * camFy + gdz * camFz
-								end
-								v00x, v00y, v00z = gvx, gvy, gvz
-								if gvz > NEAR then
-									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
+								if v00z > NEAR then
+									psx, psy = halfW + CAM * v00x / v00z, halfH - CAM * v00y / v00z
 									frontCount = frontCount + 1
-									s00x, s00y, s00z = psx, psy, gvz
+									s00x, s00y, s00z = psx, psy, v00z
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
 									if psy > maxy then maxy = psy end
 								end
-								gdx, gdy, gdz = p10x - halfW, p10y + halfH, p10z - camEz
-								if flatYaw then
-									gvx = gdx * camAx
-									gvy = gdy * camYy + gdz * camYz
-									gvz = gdy * camFy + gdz * camFz
-								else
-									gvx = gdx * camAx + gdy * camAy + gdz * camAz
-									gvy = gdx * camYx + gdy * camYy + gdz * camYz
-									gvz = gdx * camFx + gdy * camFy + gdz * camFz
-								end
-								v10x, v10y, v10z = gvx, gvy, gvz
-								if gvz > NEAR then
-									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
+								if v10z > NEAR then
+									psx, psy = halfW + CAM * v10x / v10z, halfH - CAM * v10y / v10z
 									frontCount = frontCount + 1
-									s10x, s10y, s10z = psx, psy, gvz
+									s10x, s10y, s10z = psx, psy, v10z
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
 									if psy > maxy then maxy = psy end
 								end
-								gdx, gdy, gdz = p01x - halfW, p01y + halfH, p01z - camEz
-								if flatYaw then
-									gvx = gdx * camAx
-									gvy = gdy * camYy + gdz * camYz
-									gvz = gdy * camFy + gdz * camFz
-								else
-									gvx = gdx * camAx + gdy * camAy + gdz * camAz
-									gvy = gdx * camYx + gdy * camYy + gdz * camYz
-									gvz = gdx * camFx + gdy * camFy + gdz * camFz
-								end
-								v01x, v01y, v01z = gvx, gvy, gvz
-								if gvz > NEAR then
-									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
+								if v01z > NEAR then
+									psx, psy = halfW + CAM * v01x / v01z, halfH - CAM * v01y / v01z
 									frontCount = frontCount + 1
-									s01x, s01y, s01z = psx, psy, gvz
+									s01x, s01y, s01z = psx, psy, v01z
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
 									if psy > maxy then maxy = psy end
 								end
-								gdx, gdy, gdz = p11x - halfW, p11y + halfH, p11z - camEz
-								if flatYaw then
-									gvx = gdx * camAx
-									gvy = gdy * camYy + gdz * camYz
-									gvz = gdy * camFy + gdz * camFz
-								else
-									gvx = gdx * camAx + gdy * camAy + gdz * camAz
-									gvy = gdx * camYx + gdy * camYy + gdz * camYz
-									gvz = gdx * camFx + gdy * camFy + gdz * camFz
-								end
-								v11x, v11y, v11z = gvx, gvy, gvz
-								if gvz > NEAR then
-									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
+								if v11z > NEAR then
+									psx, psy = halfW + CAM * v11x / v11z, halfH - CAM * v11y / v11z
 									frontCount = frontCount + 1
-									s11x, s11y, s11z = psx, psy, gvz
+									s11x, s11y, s11z = psx, psy, v11z
 									if psx < minx then minx = psx end
 									if psx > maxx then maxx = psx end
 									if psy < miny then miny = psy end
@@ -1108,26 +1152,35 @@ function Bg.CollectQuads(bg, out)
 									local wpx, hpx = maxx - minx, maxy - miny
 									local maxNy = outOfPlane and Bg.MAX_GRID or Bg.MAX_STRIPS
 									local oldNx, oldNy
-									if outOfPlane or cam.yaw then
-										oldNx = floor(math.ceil(wpx / 128))
+									local wideGrid = outOfPlane or cam.yaw
+									if wideGrid then
+										oldNx = floor(ceil(wpx / 128))
 										if oldNx < 1 then oldNx = 1 elseif oldNx > Bg.MAX_GRID then oldNx = Bg.MAX_GRID end
 									else
 										oldNx = 1
 									end
-									oldNy = floor(math.ceil(hpx / 64))
+									oldNy = floor(ceil(hpx / 64))
 									if oldNy < 1 then oldNy = 1 elseif oldNy > maxNy then oldNy = maxNy end
-									local wTop = math.sqrt((s10x - s00x) ^ 2 + (s10y - s00y) ^ 2)
-									local wBot = math.sqrt((s11x - s01x) ^ 2 + (s11y - s01y) ^ 2)
-									local hL = math.sqrt((s01x - s00x) ^ 2 + (s01y - s00y) ^ 2)
-									local hR = math.sqrt((s11x - s10x) ^ 2 + (s11y - s10y) ^ 2)
-									local dw, dh = abs(wTop - wBot), abs(hL - hR)
+									local wdx, wdy = s10x - s00x, s10y - s00y
+									local wTop = sqrt(wdx * wdx + wdy * wdy)
+									wdx, wdy = s11x - s01x, s11y - s01y
+									local wBot = sqrt(wdx * wdx + wdy * wdy)
+									local dw = abs(wTop - wBot)
+									local dh = 0
+									if wideGrid then
+										local hlx, hly = s01x - s00x, s01y - s00y
+										local hL = sqrt(hlx * hlx + hly * hly)
+										local hrx, hry = s11x - s10x, s11y - s10y
+										local hR = sqrt(hrx * hrx + hry * hry)
+										dh = abs(hL - hR)
+									end
 									quadDw, quadDh = dw, dh
 									local errNx = 1
-									if outOfPlane or cam.yaw then
-										errNx = floor(math.ceil(dh / (2 * tolerance)))
+									if wideGrid then
+										errNx = floor(ceil(dh / (2 * tolerance)))
 										if errNx < 1 then errNx = 1 elseif errNx > Bg.MAX_GRID then errNx = Bg.MAX_GRID end
 									end
-									local errNy = floor(math.ceil(dw / (2 * tolerance)))
+									local errNy = floor(ceil(dw / (2 * tolerance)))
 									if errNy < 1 then errNy = 1 elseif errNy > maxNy then errNy = maxNy end
 									-- Adaptive detail only coarsens the old fixed-pixel
 									-- grid; finer substeps are added later only when
@@ -1168,71 +1221,27 @@ function Bg.CollectQuads(bg, out)
 								if substepTolerance > 0 then
 									local fineMaxNx = (outOfPlane or cam.yaw) and maxSubGrid or 1
 									local fineMaxNy = outOfPlane and maxSubGrid or maxSubStrips
-									targetNx = floor(math.ceil(quadDh / (2 * substepTolerance)))
+									targetNx = floor(ceil(quadDh / (2 * substepTolerance)))
 									if targetNx < 1 then targetNx = 1 elseif targetNx > fineMaxNx then targetNx = fineMaxNx end
-									targetNy = floor(math.ceil(quadDw / (2 * substepTolerance)))
+									targetNy = floor(ceil(quadDw / (2 * substepTolerance)))
 									if targetNy < 1 then targetNy = 1 elseif targetNy > fineMaxNy then targetNy = fineMaxNy end
 									if targetNx < nx then targetNx = nx end
 									if targetNy < ny then targetNy = ny end
 								end
 								local j = nextJob()
 								j.kind = 1
-								-- Camera-space bilinear coefficients (0.47.0): transform
-								-- the quad's 4 corners once instead of camera-transforming
-								-- all 4 corners of every emitted cell.
+								-- Camera-space bilinear coefficients (0.47.0): the
+								-- quad's 4 camera-space corners are already computed
+								-- above (centre transform + cached local offsets),
+								-- so no per-cell corner transforms are needed.
 								if not (singleProj and nx == 1 and ny == 1
 									and targetNx == 1 and targetNy == 1) then
-									local q00x, q00y, q00z, q10x, q10y, q10z
-									local q01x, q01y, q01z, q11x, q11y, q11z
-									if singleProj and needsGrid then
-										-- Reuse the camera-space corner coordinates
-										-- already computed by the grid projection
-										-- above (bit-identical arithmetic order).
-										q00x, q00y, q00z = v00x, v00y, v00z
-										q10x, q10y, q10z = v10x, v10y, v10z
-										q01x, q01y, q01z = v01x, v01y, v01z
-										q11x, q11y, q11z = v11x, v11y, v11z
-									elseif flatYaw then
-										local ax, ay, az = p00x - halfW, p00y + halfH, p00z - camEz
-										q00x = ax * camAx
-										q00y = ay * camYy + az * camYz
-										q00z = ay * camFy + az * camFz
-										ax, ay, az = p10x - halfW, p10y + halfH, p10z - camEz
-										q10x = ax * camAx
-										q10y = ay * camYy + az * camYz
-										q10z = ay * camFy + az * camFz
-										ax, ay, az = p01x - halfW, p01y + halfH, p01z - camEz
-										q01x = ax * camAx
-										q01y = ay * camYy + az * camYz
-										q01z = ay * camFy + az * camFz
-										ax, ay, az = p11x - halfW, p11y + halfH, p11z - camEz
-										q11x = ax * camAx
-										q11y = ay * camYy + az * camYz
-										q11z = ay * camFy + az * camFz
-									else
-										local ax, ay, az = p00x - halfW, p00y + halfH, p00z - camEz
-										q00x = ax * camAx + ay * camAy + az * camAz
-										q00y = ax * camYx + ay * camYy + az * camYz
-										q00z = ax * camFx + ay * camFy + az * camFz
-										ax, ay, az = p10x - halfW, p10y + halfH, p10z - camEz
-										q10x = ax * camAx + ay * camAy + az * camAz
-										q10y = ax * camYx + ay * camYy + az * camYz
-										q10z = ax * camFx + ay * camFy + az * camFz
-										ax, ay, az = p01x - halfW, p01y + halfH, p01z - camEz
-										q01x = ax * camAx + ay * camAy + az * camAz
-										q01y = ax * camYx + ay * camYy + az * camYz
-										q01z = ax * camFx + ay * camFy + az * camFz
-										ax, ay, az = p11x - halfW, p11y + halfH, p11z - camEz
-										q11x = ax * camAx + ay * camAy + az * camAz
-										q11y = ax * camYx + ay * camYy + az * camYz
-										q11z = ax * camFx + ay * camFy + az * camFz
-									end
 									j.cx0, j.cxu, j.cxv, j.cxuv =
-										q00x, q10x - q00x, q01x - q00x, q11x - q10x - q01x + q00x
+										v00x, v10x - v00x, v01x - v00x, v11x - v10x - v01x + v00x
 									j.cy0, j.cyu, j.cyv, j.cyuv =
-										q00y, q10y - q00y, q01y - q00y, q11y - q10y - q01y + q00y
+										v00y, v10y - v00y, v01y - v00y, v11y - v10y - v01y + v00y
 									j.cz0, j.czu, j.czv, j.czuv =
-										q00z, q10z - q00z, q01z - q00z, q11z - q10z - q01z + q00z
+										v00z, v10z - v00z, v01z - v00z, v11z - v10z - v01z + v00z
 								end
 								j.c00u, j.c00v = c00u, c00v
 								j.c10u, j.c10v = c10u, c10v
@@ -1244,6 +1253,10 @@ function Bg.CollectQuads(bg, out)
 								j.targetNx, j.targetNy = targetNx, targetNy
 								j.quadDw, j.quadDh = quadDw, quadDh
 								j.single = singleProj
+								if nx < targetNx or ny < targetNy then
+									refineCount = refineCount + 1
+									refineJobs[refineCount] = jobCount
+								end
 								if singleProj then
 									j.sp1x, j.sp1y, j.sp1z = sp1x, sp1y, sp1z
 									j.sp2x, j.sp2y, j.sp2z = sp2x, sp2y, sp2z
@@ -1262,15 +1275,16 @@ function Bg.CollectQuads(bg, out)
 	-- Finer intra-cell substeps (0.42.0): round-robin over all reserved quads
 	-- so spare budget splits cells fairly where taper error asks for it;
 	-- base cells are never dropped/coarsened to make room.
-	if substepTolerance > 0 and jobCount > 0 then
+	if substepTolerance > 0 and refineCount > 0 then
 		local active = true
 		while active do
 			active = false
-			for i = 1, jobCount do
-				local j = jobPool[i]
-				if j.kind == 1 and (j.nx < j.targetNx or j.ny < j.targetNy) then
-					local canNx = j.nx < j.targetNx
-					local canNy = j.ny < j.targetNy
+			local kept = 0
+			for ri = 1, refineCount do
+				local j = jobPool[refineJobs[ri]]
+				local canNx = j.nx < j.targetNx
+				local canNy = j.ny < j.targetNy
+				if canNx or canNy then
 					local growX
 					if canNx and canNy then
 						growX = (j.quadDh / j.nx) >= (j.quadDw / j.ny)
@@ -1284,8 +1298,13 @@ function Bg.CollectQuads(bg, out)
 						refined = refined + cost
 						active = true
 					end
+					if j.nx < j.targetNx or j.ny < j.targetNy then
+						kept = kept + 1
+						refineJobs[kept] = refineJobs[ri]
+					end
 				end
 			end
+			refineCount = kept
 		end
 	end
 
@@ -1359,15 +1378,10 @@ function Bg.CollectQuads(bg, out)
 			if sy > y1 then y1 = sy end
 			if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 				and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
-				local c00u, c00v = j.c00u, j.c00v
-				local duu, duv = j.c10u - c00u, j.c01u - c00u
-				local duuv = j.c11u - j.c10u - j.c01u + c00u
-				local dvu, dvv = j.c10v - c00v, j.c01v - c00v
-				local dvuv = j.c11v - j.c10v - j.c01v + c00v
-				local u0 = c00u
-				local v0 = c00v
-				local u1 = c00u + duu * 1 + duv * 1 + duuv * 1
-				local v1 = c00v + dvu * 1 + dvv * 1 + dvuv * 1
+				-- A 1x1 cell samples the bilinear UV field exactly at its
+				-- cached corner values (0.53.0): the opposite corner is c11.
+				local u0, v0 = j.c00u, j.c00v
+				local u1, v1 = j.c11u, j.c11v
 				local vzAvg = (j.sp1z + j.sp2z + j.sp3z + j.sp4z) * 0.25
 				local r, g, b, a = j.r, j.g, j.b, j.a
 				local blendAdd, qz, zLevel = j.blendAdd, j.qz, j.zLevel
