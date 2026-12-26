@@ -12,7 +12,7 @@ probe:close()
 local env = H.boot({ dataPack = true })
 local M, T, S1, Play, Flight = env.M, env.T, env.T.Stage1, env.T.Play, env.T.Flight
 
-H.eq(T.VERSION, "0.37.0", "addon version")
+H.eq(T.VERSION, "0.38.0", "addon version")
 H.check(Flight ~= nil, "Flight module loaded")
 H.eq(Flight.IsFlightActive(), false, "no flight at login")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "level select auto-shows at login")

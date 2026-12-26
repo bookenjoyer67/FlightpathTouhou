@@ -1,4 +1,4 @@
--- 0.37.0 F4 bright-fog blending: exact source linear-fog split into a
+-- 0.38.0 F4 bright-fog blending: exact source linear-fog split into a
 -- c*(1-fog) base cell plus an additive fogColor*fog*alpha solid overlay,
 -- replacing the multiplicative-only tint that could not brighten toward
 -- bright fog colours (Stage 3 sky, Stage 6 pink fog).
@@ -12,7 +12,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00001 })
 local T = env.T
 local Play, Bg = T.Play, T.StageBg
-H.eq(T.VERSION, "0.37.0", "addon version")
+H.eq(T.VERSION, "0.38.0", "addon version")
 
 -- ------------------------------------------------------------ pure math
 -- No fog: base unchanged, no additive term.

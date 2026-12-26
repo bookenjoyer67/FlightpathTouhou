@@ -21,7 +21,7 @@ end
 
 H.eq(type(data), "table", "pack table")
 H.eq(data.schema, 2, "pack schema")
-H.eq(data.packVersion, "0.8.2", "pack version")
+H.eq(data.packVersion, "0.8.3", "pack version")
 H.check(type(data.stages) == "table" and countKeys(data.stages) == 7, "seven stages imported (1..7)")
 H.check(data.stage1 == data.stages[1], "stage1 alias")
 H.check(data.stage2 == data.stages[2], "stage2 alias")
@@ -202,8 +202,8 @@ H.eq(s2.audio.boss.source, "bgm/th06_05.wav", "Stage 2 boss BGM source")
 H.check(s2.sheets.face_stage_a ~= nil and s2.sheets.face_stage_b == nil, "Stage 2 only has the face05a portrait sheet")
 H.check(s2.anmFiles.enemies ~= nil and s2.anmFiles.enemies2 ~= nil, "Stage 2 enemy ANMs present")
 H.check(s2.anmFiles.effects ~= nil and s2.anmFiles.effects.source == "eff02.anm", "Stage 2 uses eff02")
-H.eq(countKeys(s2.anmFiles), 16, "Stage 2 merged ANM count (11 shared + 5 own)")
-H.eq(countKeys(s2.sheets), 18, "Stage 2 merged sheet count (13 shared incl. 3 text pages + 5 own)")
+H.eq(countKeys(s2.anmFiles), 17, "Stage 2 merged ANM count (12 shared + 5 own)")
+H.eq(countKeys(s2.sheets), 19, "Stage 2 merged sheet count (14 shared incl. 3 text pages + 5 own)")
 -- Stage 3 data (ECL/STD/msg3/stage-specific assets/BGM).
 local s3 = data.stages[3]
 H.check(s3 ~= nil, "stage 3 table")
@@ -224,8 +224,8 @@ H.eq(s3.audio.stage.source, "bgm/th06_06.wav", "Stage 3 stage BGM source")
 H.eq(s3.audio.boss.source, "bgm/th06_07.wav", "Stage 3 boss BGM source")
 H.check(s3.sheets.face_stage_a ~= nil and s3.sheets.face_stage_b ~= nil, "Stage 3 face06a/b sheets")
 H.check(s3.anmFiles.effects ~= nil and s3.anmFiles.effects.source == "eff03.anm", "Stage 3 uses eff03")
-H.eq(countKeys(s3.anmFiles), 16, "Stage 3 merged ANM count (no enemies2)")
-H.eq(countKeys(s3.sheets), 18, "Stage 3 merged sheet count")
+H.eq(countKeys(s3.anmFiles), 17, "Stage 3 merged ANM count (no enemies2)")
+H.eq(countKeys(s3.sheets), 19, "Stage 3 merged sheet count")
 -- Stage 4 data.
 local s4 = data.stages[4]
 H.check(s4 ~= nil, "stage 4 table")
@@ -249,8 +249,8 @@ H.check(s4.anmFiles.effects ~= nil and s4.anmFiles.effects.source == "eff04.anm"
 H.eq(s4.anmFiles.effects.width, 512, "eff04 padded width")
 H.eq(s4.anmFiles.effects.height, 512, "eff04 padded height")
 H.check(s4.sheets.fx_cloud.width == 512 and s4.sheets.fx_cloud.height == 512, "eff04 sheet padded to 512x512")
-H.eq(countKeys(s4.anmFiles), 16, "Stage 4 merged ANM count")
-H.eq(countKeys(s4.sheets), 18, "Stage 4 merged sheet count")
+H.eq(countKeys(s4.anmFiles), 17, "Stage 4 merged ANM count")
+H.eq(countKeys(s4.sheets), 19, "Stage 4 merged sheet count")
 -- Stage 5 data (ECL/STD/msg5/stage-specific assets/BGM; uses text page 2).
 local s5 = data.stages[5]
 H.check(s5 ~= nil, "stage 5 table")
@@ -292,8 +292,8 @@ H.check(s5.anmFiles.enemies ~= nil and s5.anmFiles.enemies2 ~= nil, "Stage 5 ene
 H.check(s5.anmFiles.effects ~= nil and s5.anmFiles.effects.source == "eff05.anm", "Stage 5 uses eff05")
 H.eq(s5.anmFiles.effects.width, 256, "eff05 width")
 H.eq(s5.anmFiles.effects.height, 256, "eff05 height")
-H.eq(countKeys(s5.anmFiles), 17, "Stage 5 merged ANM count")
-H.eq(countKeys(s5.sheets), 19, "Stage 5 merged sheet count (13 shared + 6 own)")
+H.eq(countKeys(s5.anmFiles), 18, "Stage 5 merged ANM count")
+H.eq(countKeys(s5.sheets), 20, "Stage 5 merged sheet count (14 shared + 6 own)")
 H.eq(s5.timelineOpCounts["0"], 133, "Stage 5 normal timeline waves")
 H.eq(s5.timelineOpCounts["2"], 96, "Stage 5 mirrored timeline waves")
 H.eq(s5.timelineOpCounts["8"], 3, "Stage 5 dialogue cues")
@@ -351,8 +351,8 @@ H.check(s6.anmFiles.enemies ~= nil and s6.anmFiles.enemies2 ~= nil, "Stage 6 ene
 H.check(s6.anmFiles.effects ~= nil and s6.anmFiles.effects.source == "eff05.anm", "Stage 6 uses eff05")
 H.eq(s6.anmFiles.effects.width, 256, "Stage 6 eff05 width")
 H.eq(s6.anmFiles.effects.height, 256, "Stage 6 eff05 height")
-H.eq(countKeys(s6.anmFiles), 18, "Stage 6 merged ANM count")
-H.eq(countKeys(s6.sheets), 20, "Stage 6 merged sheet count (13 shared + 7 own)")
+H.eq(countKeys(s6.anmFiles), 19, "Stage 6 merged ANM count")
+H.eq(countKeys(s6.sheets), 21, "Stage 6 merged sheet count (14 shared + 7 own)")
 H.eq(s6.timelineOpCounts["0"], 67, "Stage 6 normal timeline waves")
 H.eq(s6.timelineOpCounts["2"], 59, "Stage 6 mirrored timeline waves")
 H.eq(s6.timelineOpCounts["8"], 3, "Stage 6 dialogue cues")
@@ -363,7 +363,7 @@ local stage6Tex = 0
 for _, sheet in pairs(s6.sheets) do
 	stage6Tex = stage6Tex + 1
 end
-H.eq(stage6Tex, 20, "Stage 6 sheet table complete")
+H.eq(stage6Tex, 21, "Stage 6 sheet table complete")
 
 -- Stage 7 / Extra data (ECL/STD/msg7/stage-specific assets/BGM; 3rd text page,
 -- face12c/eff07 msg 0/10 reload assets, EX ids 13/14/15/16).
@@ -430,8 +430,8 @@ H.eq(s7.anmFiles.effects.height, 512, "Stage 7 eff04 padded height")
 H.check(s7.anmFiles.effects_alt ~= nil and s7.anmFiles.effects_alt.source == "eff07.anm", "Stage 7 eff07 reload ANM present")
 H.eq(s7.anmFiles.effects_alt.width, 256, "Stage 7 eff07 width")
 H.eq(s7.anmFiles.effects_alt.height, 256, "Stage 7 eff07 height")
-H.eq(countKeys(s7.anmFiles), 20, "Stage 7 merged ANM count (11 shared + 9 own)")
-H.eq(countKeys(s7.sheets), 22, "Stage 7 merged sheet count (13 shared + 9 own)")
+H.eq(countKeys(s7.anmFiles), 21, "Stage 7 merged ANM count (12 shared + 9 own)")
+H.eq(countKeys(s7.sheets), 23, "Stage 7 merged sheet count (14 shared + 9 own)")
 H.eq(s7.timelineOpCounts["0"], 186, "Stage 7 normal timeline waves")
 H.eq(s7.timelineOpCounts["2"], 123, "Stage 7 mirrored timeline waves")
 H.eq(s7.timelineOpCounts["4"], 31, "Stage 7 random timeline waves")
@@ -451,7 +451,7 @@ local function countKeys(t)
 	for _ in pairs(t) do n = n + 1 end
 	return n
 end
-H.eq(countKeys(af), 17, "seventeen decoded ANM files")
+H.eq(countKeys(af), 18, "eighteen decoded ANM files")
 local expectAnm = {
 	player = { 28, 24, "player" }, player_marisa = { 27, 27, "player_marisa" },
 	bullets = { 154, 28, "bullets" },
@@ -464,6 +464,7 @@ local expectAnm = {
 	face_chara_m_c = { 2, 0, "face_chara_m_c" },
 	face_stage_a = { 2, 0, "face_stage_a" },
 	face_stage_b = { 2, 0, "face_stage_b" },
+	front = { 24, 25, "front" },
 }
 for key, e in pairs(expectAnm) do
 	local file = assert(af[key], "missing ANM file " .. key)
@@ -491,6 +492,26 @@ H.eq(af.effects.scripts[0][6].o, 28, "spellcard cloud script UV-scrolls vertical
 H.eq(s.anm.player.scripts, 24, "player summary script count")
 H.eq(af.face_chara_a.scripts[0][1].o, 1, "face portrait script 0 sets a sprite")
 H.eq(af.text.scripts[7][1].a[1], 7, "spellcard name script 7 uses text sprite 7")
+-- Front ANM (0.8.3): 24 sprites / 25 scripts; scripts 23/24 select the two
+-- 14x16 declaration name-bar sprites (21 bomb, 22 enemy spellcard) and halt
+-- statically (op 15 = ANM_STATIC) so the engine draws them at pos/scaleX.
+H.eq(countKeys(af.front.sprites), 24, "front ANM sprite count")
+H.eq(countKeys(af.front.scripts), 25, "front ANM script count")
+H.eq(af.front.scripts[23][1].o, 1, "front bomb bar script sets sprite")
+H.eq(af.front.scripts[23][1].a[1], 21, "front bomb bar uses sprite 21")
+H.eq(af.front.scripts[23][2].o, 15, "front bomb bar script ends static")
+H.eq(af.front.scripts[24][1].o, 1, "front spellcard bar script sets sprite")
+H.eq(af.front.scripts[24][1].a[1], 22, "front spellcard bar uses sprite 22")
+H.eq(af.front.scripts[24][2].o, 15, "front spellcard bar script ends static")
+H.eq(af.front.sprites[21].w, 14, "front bomb bar sprite width 14")
+H.eq(af.front.sprites[21].h, 16, "front bomb bar sprite height 16")
+H.eq(af.front.sprites[22].w, 14, "front spellcard bar sprite width 14")
+H.eq(af.front.sprites[22].h, 16, "front spellcard bar sprite height 16")
+H.eq(af.front.sprites[21].x, 81, "front bomb bar sprite atlas x")
+H.eq(af.front.sprites[22].x, 97, "front spellcard bar sprite atlas x")
+H.check(s.sheets.front ~= nil and s.sheets.front.width == 256 and s.sheets.front.height == 256,
+	"front sheet registered (stage 1 shared)")
+H.check(data.stages[7].sheets.front == s.sheets.front, "front sheet shared into stage 7")
 
 -- Texture sheets: all registered files exist, 32-bit uncompressed TGAs.
 local count = 0
@@ -531,7 +552,7 @@ for id, sheet in pairs(data.sheets) do
 	H.eq(bpp, 32, id .. " 32-bit TGA")
 	H.check(type(sheet.caption) == "string" and #sheet.caption > 0, id .. " caption")
 end
-H.eq(count, 19, "nineteen RGBA sheets in Stage 1 (10 shared sprites + 3 text pages + 6 own/face)")
+H.eq(count, 20, "twenty RGBA sheets in Stage 1 (11 shared sprites + 3 text pages + 6 own/face)")
 
 -- Music: stage and boss themes converted to Ogg Vorbis from the loose WAVs.
 H.check(type(data.audio) == "table", "audio table present")
@@ -594,7 +615,7 @@ mf:close()
 H.contains(manifest, '"subCount": 24', "manifest sub count")
 H.contains(manifest, '"instructionCount": 644', "manifest instruction count")
 H.contains(manifest, '"timelineCount": 231', "manifest timeline count")
-H.contains(manifest, '"packVersion": "0.8.2"', "manifest pack version")
+H.contains(manifest, '"packVersion": "0.8.3"', "manifest pack version")
 H.contains(manifest, '"textCells": 571', "manifest text cell count")
 H.contains(manifest, '"bombNames": 4', "manifest bomb name count")
 H.contains(manifest, '"spellcardNames": 3', "manifest stage1 spellcard name count")

@@ -53,7 +53,7 @@ DAT_NAMES = [
     "紅魔郷TL.DAT",
 ]
 PACK_NAME = "FlightpathTouhou_Data"
-PACK_VERSION = "0.8.2"
+PACK_VERSION = "0.8.3"
 PACK_SCHEMA = 2
 
 # Stage n uses bgm/th06_(2n).wav (stage) and bgm/th06_(2n+1).wav (boss) as
@@ -125,6 +125,7 @@ SHARED_SHEETS = [
     ("face_chara_m_a", "CM", "face01a.png", "face01a_a.png", "Marisa dialogue portrait A"),
     ("face_chara_m_b", "CM", "face01b.png", "face01b_a.png", "Marisa dialogue portrait B"),
     ("face_chara_m_c", "CM", "face01c.png", "face01c_a.png", "Marisa dialogue portrait C"),
+    ("front", "CM", "front.png", "front_a.png", "UI front sprites (bomb/spellcard name bars)"),
 ]
 
 # Face ANM sheets loaded at ANM_OFFSET_FACE_STAGE_A/B/C for each stage
@@ -920,6 +921,7 @@ def build_pack(args) -> Path:
             ("face_chara_m_a", "CM", "face01a.anm", "face_chara_m_a"),
             ("face_chara_m_b", "CM", "face01b.anm", "face_chara_m_b"),
             ("face_chara_m_c", "CM", "face01c.anm", "face_chara_m_c"),
+            ("front", "CM", "front.anm", "front"),
         ]
         for anm_id, archive_key, filename, sheet_id in shared_anm_specs:
             add_anm(extracted, archive_key, filename, anm_id, sheet_id, shared_anm, shared_anm_full)

@@ -912,6 +912,7 @@ local POOL_PREWARM = {
 	["ui:text"] = 6,
 	["ui:text2"] = 3,
 	["ui:text3"] = 2,
+	["ui:front"] = 4,
 	["ui:face_chara_a"] = 4,
 	["ui:face_chara_b"] = 2,
 	["ui:face_chara_c"] = 2,
@@ -1225,6 +1226,7 @@ local function startSpellcardVisuals(v)
 	local dlg = stageData and stageData.dialogue
 	v.spellNameCell = sc and dlg and dlg.textCells and dlg.textCells[sc.cell] or nil
 	v.spellNameCellId = sc and sc.cell or nil
+	v.spellNameBarLength = (sc and #(sc.bytes or {}) * 15 / 2 + 16) or 0
 	v.spellNameVM = Anm.NewVM("text", 7)
 	v.spellEnded = false
 	local fileKey, localId = stageFaceSprite(sprite, v.faceAKey)
@@ -3658,8 +3660,11 @@ local function ensureVisual()
 		spellVM = nil,
 		spellNameVM = nil,
 		spellNameCell = nil,
+		spellNameBarLength = 0,
 		spellPortraitVM = nil,
 		spellEnded = false,
+		bombBgVM = nil,
+		spellBgVM = nil,
 		faceAKey = "face_stage_a",
 		effectsKey = "effects",
 		fxCloudSheet = "fx_cloud",
@@ -3670,6 +3675,11 @@ local function ensureVisual()
 		rngState = 0x9e3779b9,
 		sfxPlayed = 0,
 	}
+	-- GuiImpl::ActualAddedCallback loads front.anm at ANM_OFFSET_FRONT and
+	-- starts the two static background scripts once: script 23 (bomb name
+	-- bar, sprite 21) and script 24 (enemy spellcard bar, sprite 22).
+	v.bombBgVM = Anm.NewVM("front", 23)
+	v.spellBgVM = Anm.NewVM("front", 24)
 	visual = v
 	return v
 end
@@ -4287,8 +4297,8 @@ function Play.Render()
 		enemyBullets = 0, effects = 0, tailParticles = 0, bgVisible = 0, bgDrawn = 0, bgFogged = 0,
 		bgFogAdd = 0,
 		spellBackground = false, sfxPlayed = v.sfxPlayed or 0,
-		collisions = 0, spellName = false, spellPortrait = false,
-		bombName = false, bombPortrait = false,
+		collisions = 0, spellName = false, spellPortrait = false, spellBar = false,
+		bombName = false, bombPortrait = false, bombBar = false,
 		dialogue = (sim.msgActive and v.dialogue and v.dialogue.active) and true or false,
 	}
 
@@ -4648,48 +4658,39 @@ function Play.Render()
 		end
 	end
 
-	-- Enemy spellcard portrait + declaration name banner.
-	local spellNameDrawn = false
-	if v.spellNameVM and v.spellNameVM.visible and v.spellNameCell then
-		local vm = v.spellNameVM
-		local cell = v.spellNameCell
-		local a = vm.a / 255
-		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
-			local sheets = stageSheets()
-			local sheet, sheetKey = textSheetForCell(sheets, cell)
-			local texW = sheet and sheet.width or SPRITE_SHEET
-			local texH = sheet and sheet.height or SPRITE_SHEET
-			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
-			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
-			if w > 0 and h > 0 then
-				drawRect("ui", sheetKey, cx - w / 2, cy - h / 2, w, h,
-					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
-					1, 1, 1, a)
-				spellNameDrawn = true
-				stats.spellName = true
-				if spellNameBar then
-					spellNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", vm.posX, -vm.posY)
-					spellNameBar:SetSize(max(1, w + 24), max(8, h + 2))
-					spellNameBar:SetAlpha(min(0.85, a * 0.85))
-					spellNameBar:Show()
-				end
-			end
-		end
+	-- Declaration portraits first, then the source front.anm name-bar
+	-- backgrounds + text banners in Gui::DrawStageElements order:
+	-- playerSpellcardPortrait, enemySpellcardPortrait, bomb background+name,
+	-- enemy spellcard background+name.
+	if v.bombPortraitVM and v.bombPortraitVM.visible then
+		drawVM("ui", v.bombPortraitVM, v.bombPortraitVM.posX - PF_X,
+			v.bombPortraitVM.posY - PF_Y, nil)
+		stats.bombPortrait = true
 	end
-	if not spellNameDrawn and spellNameBar then spellNameBar:Hide() end
 	if v.spellPortraitVM and v.spellPortraitVM.visible then
 		drawVM("ui", v.spellPortraitVM, v.spellPortraitVM.posX - PF_X,
 			v.spellPortraitVM.posY - PF_Y, nil)
 		stats.spellPortrait = true
 	end
 
-	-- Player bomb declaration portrait + left-aligned name banner
-	-- (Gui::ShowBombNamePortrait: text.anm script 6 draws the bomb name
-	-- left-aligned in its 256px canvas; face script 1 slides in from the left).
+	-- Player bomb declaration background + left-aligned name
+	-- (Gui::ShowBombNamePortrait; front.anm script 23 sprite 21 with the
+	-- source pos.x/scaleX override, falling back to a solid bar on old packs).
 	local bombNameDrawn = false
 	if v.bombNameVM and v.bombNameVM.visible and v.bombNameCell then
 		local vm = v.bombNameVM
 		local cell = v.bombNameCell
+		local len = v.bombNameBarLength or 0
+		local bgVM = v.bombBgVM
+		local useFront = bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile
+		if useFront then
+			bgVM.posX = vm.posX + len * 16 / 15 / 2 - 128 - 16
+			bgVM.posY = vm.posY
+			bgVM.scaleX = len / 14
+			drawVM("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y, nil)
+			stats.bombBar = true
+			if bombNameBar then bombNameBar:Hide() end
+		end
 		local a = vm.a / 255
 		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
 			local sheets = stageSheets()
@@ -4706,7 +4707,7 @@ function Play.Render()
 					1, 1, 1, a)
 				bombNameDrawn = true
 				stats.bombName = true
-				if bombNameBar then
+				if not useFront and bombNameBar then
 					local barCx = left + w / 2
 					local barCy = top + h / 2
 					bombNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", PF_X + barCx, -(PF_Y + barCy))
@@ -4718,11 +4719,50 @@ function Play.Render()
 		end
 	end
 	if not bombNameDrawn and bombNameBar then bombNameBar:Hide() end
-	if v.bombPortraitVM and v.bombPortraitVM.visible then
-		drawVM("ui", v.bombPortraitVM, v.bombPortraitVM.posX - PF_X,
-			v.bombPortraitVM.posY - PF_Y, nil)
-		stats.bombPortrait = true
+
+	-- Enemy spellcard background + right-aligned name (Gui::ShowSpellcard;
+	-- front.anm script 24 sprite 22 with the source pos.x/scaleX override).
+	local spellNameDrawn = false
+	if v.spellNameVM and v.spellNameVM.visible and v.spellNameCell then
+		local vm = v.spellNameVM
+		local cell = v.spellNameCell
+		local len = v.spellNameBarLength or 0
+		local bgVM = v.spellBgVM
+		local useFront = bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile
+		if useFront then
+			bgVM.posX = vm.posX + 128 - len * 16 / 15 / 2
+			bgVM.posY = vm.posY
+			bgVM.scaleX = len / 14
+			drawVM("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y, nil)
+			stats.spellBar = true
+			if spellNameBar then spellNameBar:Hide() end
+		end
+		local a = vm.a / 255
+		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
+			local sheets = stageSheets()
+			local sheet, sheetKey = textSheetForCell(sheets, cell)
+			local texW = sheet and sheet.width or SPRITE_SHEET
+			local texH = sheet and sheet.height or SPRITE_SHEET
+			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
+			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
+			local left = cx + 128 * vm.scaleX - w
+			local top = cy - h / 2
+			if w > 0 and h > 0 then
+				drawRect("ui", sheetKey, left, top, w, h,
+					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
+					1, 1, 1, a)
+				spellNameDrawn = true
+				stats.spellName = true
+				if not useFront and spellNameBar then
+					spellNameBar:SetPoint("CENTER", uiLayer, "TOPLEFT", vm.posX, -vm.posY)
+					spellNameBar:SetSize(max(1, w + 24), max(8, h + 2))
+					spellNameBar:SetAlpha(min(0.85, a * 0.85))
+					spellNameBar:Show()
+				end
+			end
+		end
 	end
+	if not spellNameDrawn and spellNameBar then spellNameBar:Hide() end
 
 	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
 	drawDialogueState(v)
