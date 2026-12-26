@@ -1701,6 +1701,72 @@ SU.drawSpriteInfoFast = function(pool, info, cx, cy, rot, add, alpha)
 	end
 end
 
+-- Specialized opaque bullet placement (0.55.0): bullets are always alpha 1,
+-- BLEND, and centred; skips the general alpha/add/rot-default guards on the
+-- 400-bullet per-frame hot loop. `angle` is the final texture rotation.
+SU.drawBulletFast = function(pool, info, cx, cy, angle)
+	local x, y = cx - info.hw, cy - info.hh
+	local pid = pool.id
+	local n = drawCounts[pid] + 1
+	drawCounts[pid] = n
+	local tex = pool.items[n]
+	if not tex then tex = poolTake(pool, n) end
+	if not tex then return end
+	local px, py = PF_X + x, PF_Y + y
+	if tex._px ~= px or tex._py ~= py then
+		tex._px, tex._py = px, py
+		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", px, -py)
+		SU.perf.pointUpdates = SU.perf.pointUpdates + 1
+	end
+	if tex._fastInfo ~= info then
+		local w, h = info.w, info.h
+		if tex._w ~= w or tex._h ~= h then
+			tex._w, tex._h = w, h
+			tex:SetSize(w, h)
+			SU.perf.sizeUpdates = SU.perf.sizeUpdates + 1
+		end
+		local u0, v0, u1, v1 = info.u0, info.v0, info.u1, info.v1
+		if tex._u0 ~= u0 or tex._v0 ~= v0 or tex._u1 ~= u1 or tex._v1 ~= v1 then
+			tex._u0, tex._v0, tex._u1, tex._v1 = u0, v0, u1, v1
+			tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+			SU.perf.texcoordUpdates = SU.perf.texcoordUpdates + 1
+		end
+		tex._fastInfo = info
+	end
+	if tex._fastTint ~= 1 then
+		if tex._cr ~= 1 or tex._cg ~= 1 or tex._cb ~= 1 or tex._ca ~= 1 then
+			tex._cr, tex._cg, tex._cb, tex._ca = 1, 1, 1, 1
+			tex:SetVertexColor(1, 1, 1, 1)
+			SU.perf.colorUpdates = SU.perf.colorUpdates + 1
+		end
+		tex._fastTint = 1
+	end
+	if tex._wantBlend ~= "BLEND" then
+		tex._wantBlend = "BLEND"
+		SU.perf.blendUpdates = SU.perf.blendUpdates + 1
+		if tex.SetBlendMode then
+			local ok = pcall(tex.SetBlendMode, tex, "BLEND")
+			if not ok then
+				pcall(tex.SetBlendMode, tex, "BLEND")
+				tex._wantBlend = "BLEND"
+			end
+		end
+	end
+	if tex._rot ~= angle then
+		tex._rot = angle
+		SU.perf.rotationUpdates = SU.perf.rotationUpdates + 1
+		if rotationSupported and tex.SetRotation then
+			local ok = pcall(tex.SetRotation, tex, angle)
+			if not ok then rotationSupported = false end
+		end
+	end
+	if not tex._shown then
+		tex._shown = true
+		tex:Show()
+		SU.perf.showUpdates = SU.perf.showUpdates + 1
+	end
+end
+
 -- Allocation-free lookup path for per-sprite callers: resolves file, sprite
 -- info and the epoch-cached pool, then places through drawSpriteInfoFast.
 SU.drawSpriteFast = function(layerKey, sheetKey, spriteId, cx, cy, rot, add, alpha)
@@ -5421,20 +5487,35 @@ SU.bgSortScratch = nil
 SU.sortBackgroundCells = function(quads)
 	local n = #quads
 	if n < 1 then return quads end
-	-- Background cells are emitted as a small number of contiguous equal-z
-	-- runs (one per layered object/instance). Sort the runs rather than the
-	-- cells: a near-linear scan + tiny run insertion avoids both table.sort's
-	-- per-comparison Lua calls and O(n^2) insertion over equal-z blocks.
 	local sc = SU.bgSortScratch
 	if not sc then
 		sc = { cells = {}, rs = {}, rn = {}, rz = {}, rl = {}, cap = 0 }
 		SU.bgSortScratch = sc
 	end
+	-- Fast sorted check (0.55.0): background cells are usually already in
+	-- layer/z order; one cheap scalar pass avoids building run tables and
+	-- the run scan entirely on sorted frames.
+	local q1 = quads[1]
+	local pz = q1.z
+	local pl = q1.zLevel or 0
+	local unsorted = false
+	for i = 2, n do
+		local qi = quads[i]
+		local z = qi.z
+		local l = qi.zLevel or 0
+		if z < pz or (z == pz and l < pl) then
+			unsorted = true
+			break
+		end
+		pz, pl = z, l
+	end
+	if not unsorted then return quads end
+	-- Unsorted: sort the small number of contiguous equal-(z,zLevel) runs
+	-- with a near-linear scan + tiny run insertion (0.51.0). Reorders the
+	-- shared quads array in place and returns it.
 	local rs, rn, rz, rl = sc.rs, sc.rn, sc.rz, sc.rl
 	local r = 0
-	local sorted = true
 	local i = 1
-	local prevZ, prevL
 	while i <= n do
 		local qi = quads[i]
 		local z = qi.z
@@ -5447,9 +5528,6 @@ SU.sortBackgroundCells = function(quads)
 			if qz ~= z or ql ~= zl then break end
 			j = j + 1
 		end
-		if prevZ ~= nil and (z < prevZ or (z == prevZ and zl < prevL)) then
-			sorted = false
-		end
 		r = r + 1
 		if r > sc.cap then
 			local nc = r * 2
@@ -5459,37 +5537,34 @@ SU.sortBackgroundCells = function(quads)
 			sc.cap = nc
 		end
 		rs[r], rn[r], rz[r], rl[r] = i, j - i, z, zl
-		prevZ, prevL = z, zl
 		i = j
 	end
-	if not sorted then
-		local cells = sc.cells
-		if #cells < n then
-			for k = #cells + 1, n do cells[k] = false end
-		end
-		for k = 1, n do cells[k] = quads[k] end
-		for ri = 2, r do
-			local s0, n0, z0, l0 = rs[ri], rn[ri], rz[ri], rl[ri]
-			local j = ri - 1
-			while j >= 1 do
-				local zj, lj = rz[j], rl[j]
-				if zj > z0 or (zj == z0 and lj > l0) then
-					local sj, nj = rs[j], rn[j]
-					rs[j + 1], rn[j + 1], rz[j + 1], rl[j + 1] = sj, nj, zj, lj
-					j = j - 1
-				else
-					break
-				end
+	local cells = sc.cells
+	if #cells < n then
+		for k = #cells + 1, n do cells[k] = false end
+	end
+	for k = 1, n do cells[k] = quads[k] end
+	for ri = 2, r do
+		local s0, n0, z0, l0 = rs[ri], rn[ri], rz[ri], rl[ri]
+		local j = ri - 1
+		while j >= 1 do
+			local zj, lj = rz[j], rl[j]
+			if zj > z0 or (zj == z0 and lj > l0) then
+				local sj, nj = rs[j], rn[j]
+				rs[j + 1], rn[j + 1], rz[j + 1], rl[j + 1] = sj, nj, zj, lj
+				j = j - 1
+			else
+				break
 			end
-			rs[j + 1], rn[j + 1], rz[j + 1], rl[j + 1] = s0, n0, z0, l0
 		end
-		local outIdx = 1
-		for ri = 1, r do
-			local s0, n0 = rs[ri], rn[ri]
-			for k = s0, s0 + n0 - 1 do
-				quads[outIdx] = cells[k]
-				outIdx = outIdx + 1
-			end
+		rs[j + 1], rn[j + 1], rz[j + 1], rl[j + 1] = s0, n0, z0, l0
+	end
+	local outIdx = 1
+	for ri = 1, r do
+		local s0, n0 = rs[ri], rn[ri]
+		for k = s0, s0 + n0 - 1 do
+			quads[outIdx] = cells[k]
+			outIdx = outIdx + 1
 		end
 	end
 	return quads
@@ -5517,37 +5592,41 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 	local poolItems = pool and pool.items
 	local poolLayer = pool and pool.layer
 	local bgN = 0
+	local bgDrawnN = stats.bgDrawn or 0
+	local bgFoggedN = stats.bgFogged or 0
+	local bgFogAddN = stats.bgFogAdd or 0
 	local fogPool, fogN = nil, 0
+	local PFW, PFH, PFX, PFY = PF_W, PF_H, PF_X, PF_Y
+	local fogRn, fogGn, fogBn = fogR or 0, fogG or 0, fogB or 0
 	for i = 1, n do
 		local q = quads[i]
 		local qx, qy, qw, qh = q.x, q.y, q.w, q.h
 		local qxw, qyh = qx + qw, qy + qh
-		if qx < PF_W and qxw > 0 and qy < PF_H and qyh > 0 then
+		if qx < PFW and qxw > 0 and qy < PFH and qyh > 0 then
+			local qa = q.a
+			local qr0, qg0, qb0 = q.r, q.g, q.b
 			local fog = q.fog
-			if fog == nil then fog = 0 end
 			local qr, qg, qb, ar, ag, ab
 			if fog > 0.001 then
 				if fog > 1 then fog = 1 end
 				local keep = 1 - fog
-				local alpha = q.a
-				if alpha == nil then alpha = 1 end
+				local alpha = qa
 				if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
 				local scale = fog * alpha
-				qr, qg, qb = q.r * keep, q.g * keep, q.b * keep
-				ar, ag, ab = (fogR or 0) * scale, (fogG or 0) * scale, (fogB or 0) * scale
-				stats.bgFogged = stats.bgFogged + 1
+				qr, qg, qb = qr0 * keep, qg0 * keep, qb0 * keep
+				ar, ag, ab = fogRn * scale, fogGn * scale, fogBn * scale
+				bgFoggedN = bgFoggedN + 1
 			else
-				qr, qg, qb = q.r, q.g, q.b
+				qr, qg, qb = qr0, qg0, qb0
 				ar, ag, ab = 0, 0, 0
 			end
-			local drew = false
-			if pool and q.a > 0 and qw > 0 and qh > 0 then
+			if pool and qa > 0 and qw > 0 and qh > 0 then
 				ix0, iy0 = qx, qy
 				if ix0 < 0 then ix0 = 0 end
 				if iy0 < 0 then iy0 = 0 end
 				ix1, iy1 = qxw, qyh
-				if ix1 > PF_W then ix1 = PF_W end
-				if iy1 > PF_H then iy1 = PF_H end
+				if ix1 > PFW then ix1 = PFW end
+				if iy1 > PFH then iy1 = PFH end
 				if ix1 > ix0 and iy1 > iy0 then
 					local w, h = ix1 - ix0, iy1 - iy0
 					local u0, v0, u1, v1 = q.u0, q.v0, q.u1, q.v1
@@ -5561,8 +5640,7 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 					local tex = poolItems[bgN]
 					if not tex then tex = poolTake(pool, bgN) end
 					if tex then
-						drew = true
-						local px, py = PF_X + ix0, PF_Y + iy0
+						local px, py = PFX + ix0, PFY + iy0
 						if tex._px ~= px or tex._py ~= py then
 							tex._px, tex._py = px, py
 							tex:SetPoint("TOPLEFT", poolLayer, "TOPLEFT", px, -py)
@@ -5580,10 +5658,10 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 							tex:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
 							perf.texcoordUpdates = perf.texcoordUpdates + 1
 						end
-						if tex._cr ~= qr or tex._cg ~= qg or tex._cb ~= qb or tex._ca ~= q.a then
-							tex._cr, tex._cg, tex._cb, tex._ca = qr, qg, qb, q.a
+						if tex._cr ~= qr or tex._cg ~= qg or tex._cb ~= qb or tex._ca ~= qa then
+							tex._cr, tex._cg, tex._cb, tex._ca = qr, qg, qb, qa
 							tex._fastTint = nil
-							tex:SetVertexColor(qr, qg, qb, q.a)
+							tex:SetVertexColor(qr, qg, qb, qa)
 							perf.colorUpdates = perf.colorUpdates + 1
 						end
 						local wantBlend = q.blendAdd and "ADD" or "BLEND"
@@ -5614,14 +5692,14 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 					end
 				end
 			end
-			stats.bgDrawn = stats.bgDrawn + 1
+			bgDrawnN = bgDrawnN + 1
 			if (ar + ag + ab) > 1e-5 then
 				local ix0f, iy0f = qx, qy
 				if ix0f < 0 then ix0f = 0 end
 				if iy0f < 0 then iy0f = 0 end
 				local ix1f, iy1f = qxw, qyh
-				if ix1f > PF_W then ix1f = PF_W end
-				if iy1f > PF_H then iy1f = PF_H end
+				if ix1f > PFW then ix1f = PFW end
+				if iy1f > PFH then iy1f = PFH end
 				if qw > 0 and qh > 0 and ix1f > ix0f and iy1f > iy0f
 					and not (ar <= 0 and ag <= 0 and ab <= 0) then
 					if not fogPool then
@@ -5632,7 +5710,7 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 					local tex = fogPool.items[fogN]
 					if not tex then tex = poolTake(fogPool, fogN) end
 					if tex then
-						local px, py = PF_X + ix0f, PF_Y + iy0f
+						local px, py = PFX + ix0f, PFY + iy0f
 						if tex._px ~= px or tex._py ~= py then
 							tex._px, tex._py = px, py
 							tex:SetPoint("TOPLEFT", fogPool.layer, "TOPLEFT", px, -py)
@@ -5682,11 +5760,14 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 							perf.showUpdates = perf.showUpdates + 1
 						end
 					end
-					stats.bgFogAdd = stats.bgFogAdd + 1
+					bgFogAddN = bgFogAddN + 1
 				end
 			end
 		end
 	end
+	stats.bgDrawn = bgDrawnN
+	stats.bgFogged = bgFoggedN
+	stats.bgFogAdd = bgFogAddN
 	if poolId and bgN > 0 then drawCounts[poolId] = drawCounts[poolId] + bgN end
 	if fogPool and fogN > 0 then drawCounts[fogPool.id] = fogN end
 end
@@ -5982,11 +6063,29 @@ function Play.Render()
 	local defaultTemplate = templates[0]
 	local sheetValid = SU.drawSheetValid
 	local sheetEpoch = SU.sheetEpoch
-	local placeInfoFast = SU.drawSpriteInfoFast
+	local placeBulletFast = SU.drawBulletFast
+	local halfPiMinus = PI * 0.5
+	local maxX, maxY = PF_W + 64, PF_H + 64
+	-- Resolve all bullet template sheet pools once per sheet epoch (0.55.0):
+	-- removes per-bullet pool/epoch checks from the dense bullet loop.
+	-- Pools are still lazy texture-wise (no textures until drawn).
+	if v.bulletPoolEpoch ~= sheetEpoch then
+		v.bulletPoolEpoch = sheetEpoch
+		for ti = 0, 9 do
+			local tpl = templates[ti]
+			if tpl then
+				if sheetValid[tpl.fileKey] then
+					tpl.pool = getPool("bullet", tpl.fileKey)
+				else
+					tpl.pool = nil
+				end
+			end
+		end
+	end
 	for i = 1, #pool do
 		local b = pool[i]
 		if b and b.active then
-			if b.x > -64 and b.x < PF_W + 64 and b.y > -64 and b.y < PF_H + 64 then
+			if b.x > -64 and b.x < maxX and b.y > -64 and b.y < maxY then
 				if b.state == 1 then
 					local tpl = templates[b.sprite] or defaultTemplate
 					-- Effective sprite offset: ECL color at spawn plus EX
@@ -5994,13 +6093,7 @@ function Play.Render()
 					local color = b.spriteOffset
 					if color == nil then color = b.color or 0 end
 					if color % 1 ~= 0 then color = floor(color) end
-					local f = tpl.file
-					if not f then
-						f = Anm.GetFile(tpl.fileKey)
-						tpl.file = f
-						tpl.sprites = f and f.sprites
-					end
-					local sprites = tpl.sprites or f.sprites
+					local sprites = tpl.sprites
 					local spriteId
 					if b.sprite == 7 then
 						if (b.age or 0) < 5 and color > 0 and sprites[tpl.baseSprite + color] then
@@ -6012,32 +6105,18 @@ function Play.Render()
 						spriteId = tpl.baseSprite + color
 						if not sprites[spriteId] then spriteId = tpl.baseSprite end
 					end
-					-- Template-level pool + sprite-info cache (0.52.0): the pool is
-					-- rebound on stage sheet-epoch changes, sprite info once per
-					-- template sprite id.
 					local tplPool = tpl.pool
-					if not tplPool then
-						if sheetValid[tpl.fileKey] then
-							tplPool = getPool("bullet", tpl.fileKey)
-							tpl.pool = tplPool
-							SU.fileCacheKey, SU.fileCacheFile = tpl.fileKey, f
-						end
-					elseif tplPool.epoch ~= sheetEpoch then
-						tplPool = getPool("bullet", tpl.fileKey)
-						tpl.pool = tplPool
-						SU.fileCacheKey, SU.fileCacheFile = tpl.fileKey, f
-					end
 					if tplPool then
 						local infos = tpl.infos
 						local info = infos[spriteId]
 						if info == nil then
-							info = SU.spriteLookup(f, spriteId) or false
+							info = SU.spriteLookup(tpl.file, spriteId) or false
 							infos[spriteId] = info
 						end
 						if info then
-							local rot = 0
-							if tpl.autoRotate ~= 0 then rot = PI / 2 - (b.angle or 0) end
-							placeInfoFast(tplPool, info, b.x, b.y, rot, false, 1)
+							local angle = 0
+							if tpl.autoRotate ~= 0 then angle = (b.angle or 0) - halfPiMinus end
+							placeBulletFast(tplPool, info, b.x, b.y, angle)
 						end
 					end
 				else

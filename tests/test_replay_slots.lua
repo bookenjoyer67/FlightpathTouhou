@@ -14,7 +14,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Replay = env.M, env.T, env.T.Play, env.T.Replay
-H.eq(T.VERSION, "0.54.0", "addon version")
+H.eq(T.VERSION, "0.55.0", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 H.check(type(Replay.NormalizeName) == "function", "Replay.NormalizeName exists")
 H.check(type(Replay.Rename) == "function", "Replay.Rename exists")
