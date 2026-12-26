@@ -13,6 +13,9 @@ function H.boot(opts)
 	if opts.cvars then
 		for k, v in pairs(opts.cvars) do M.cvars[k] = v end
 	end
+	if opts.graphicsQualityPresets then
+		M.graphicsQualityPresets = opts.graphicsQualityPresets
+	end
 	if opts.seed then FlightpathTouhouDB = opts.seed end
 	if opts.dataPack then M.addonPaths["FlightpathTouhou_Data"] = H.DATA_DIR end
 

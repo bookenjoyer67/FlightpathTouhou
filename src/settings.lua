@@ -43,11 +43,15 @@ Settings.TOGGLE_NAMES = TOGGLE_NAMES
 local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps", "autoLowGfx" }
 Settings.FLAG_NAMES = FLAG_NAMES
 
--- Safe visual-only WoW CVars temporarily lowered while the play window is
--- visible with play.autoLowGfx enabled. Only CVars that exist on the client
--- (GetCVar returns non-nil) are touched; audio/UI scale/display/refresh/VSync
--- settings are deliberately absent. Originals are restored exactly.
+-- Base System graphics quality preset (leftmost slider value is 1 on this
+-- client) plus safe visual-only WoW CVars temporarily lowered while the play
+-- window is visible with play.autoLowGfx enabled. Only CVars that exist on the
+-- client (GetCVar returns non-nil) are touched; audio/UI scale/display/refresh/
+-- VSync settings are deliberately absent. Originals are restored exactly.
+Settings.GRAPHICS_QUALITY_CVAR = "graphicsQuality"
+Settings.GRAPHICS_QUALITY_LOW = "1"
 Settings.LOW_GFX_TARGETS = {
+	{ "graphicsQuality", "1" },
 	{ "viewDistance", "1" },
 	{ "environmentDetail", "0" },
 	{ "groundEffectDensity", "0" },
@@ -284,27 +288,63 @@ local function persistLowGfx(originals)
 	play.lowGfx = { active = true, originals = copy }
 end
 
+local function sameCVarValue(a, b)
+	return a == b and type(a) == type(b)
+end
+
 local function restoreOriginals(originals)
 	if type(originals) ~= "table" then return 0 end
+	local presetName = Settings.GRAPHICS_QUALITY_CVAR
+	local saved = {}
+	local order = {}
 	local seen = {}
-	local count = 0
-	local function restoreOne(name)
-		if seen[name] then return end
+	local function add(name)
+		if seen[name] or name == presetName then return end
 		seen[name] = true
 		local value = originals[name]
 		if value ~= nil and validCVarValue(value) then
-			if writeCVar(name, value) then count = count + 1 end
+			saved[name] = value
+			order[#order + 1] = name
 		end
 	end
 	for i = 1, #Settings.LOW_GFX_TARGETS do
-		restoreOne(Settings.LOW_GFX_TARGETS[i][1])
+		add(Settings.LOW_GFX_TARGETS[i][1])
 	end
 	local extras = {}
 	for name in pairs(originals) do
-		if not seen[name] and LOW_GFX_NAMES[name] then extras[#extras + 1] = name end
+		if not seen[name] and LOW_GFX_NAMES[name] and name ~= presetName then
+			extras[#extras + 1] = name
+		end
 	end
 	table.sort(extras)
-	for i = 1, #extras do restoreOne(extras[i]) end
+	for i = 1, #extras do add(extras[i]) end
+	local presetValue = originals[presetName]
+	local hasPreset = presetValue ~= nil and validCVarValue(presetValue)
+	local count = 0
+	local function write(name, value)
+		if writeCVar(name, value) then count = count + 1 end
+	end
+	-- Restore the individual saved CVars first, then the saved base-quality
+	-- preset (which may cascade and rewrite dependent CVars), and finally
+	-- re-assert every saved original that the preset cascade disturbed so the
+	-- exact preset and all individual originals are present at the end.
+	for i = 1, #order do write(order[i], saved[order[i]]) end
+	if hasPreset then write(presetName, presetValue) end
+	for i = 1, #order do
+		local name = order[i]
+		if not sameCVarValue(readCVar(name), saved[name]) then
+			write(name, saved[name])
+		end
+	end
+	if hasPreset and not sameCVarValue(readCVar(presetName), presetValue) then
+		write(presetName, presetValue)
+		for i = 1, #order do
+			local name = order[i]
+			if not sameCVarValue(readCVar(name), saved[name]) then
+				write(name, saved[name])
+			end
+		end
+	end
 	return count
 end
 
@@ -329,11 +369,14 @@ end
 -- snapshot. Repeated calls while active are no-ops (no per-frame SetCVar).
 function Settings.ApplyLowGraphics()
 	if lowGfxActive then return false end
+	-- Snapshot every original BEFORE changing anything: setting the
+	-- graphicsQuality preset can cascade and rewrite dependent CVars, while
+	-- the explicit individual targets below still lower them as fallback.
 	local originals = {}
 	for i = 1, #Settings.LOW_GFX_TARGETS do
 		local name = Settings.LOW_GFX_TARGETS[i][1]
 		local current = readCVar(name)
-		if current ~= nil then originals[name] = current end
+		if current ~= nil and validCVarValue(current) then originals[name] = current end
 	end
 	lowGfxOriginals = originals
 	lowGfxActive = true

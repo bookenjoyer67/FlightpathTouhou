@@ -14,6 +14,7 @@ end
 probe:close()
 
 local TARGETS = {
+	graphicsQuality = "1",
 	viewDistance = "1", environmentDetail = "0", groundEffectDensity = "0",
 	groundEffectDist = "0", shadowQuality = "0", particleDensity = "0",
 	textureResolution = "0", texRes = "0", projectedTextures = "0",
@@ -40,6 +41,7 @@ end
 
 -- ---------------------------------------------------------------- default off
 local originals = {
+	graphicsQuality = "5",
 	viewDistance = "7",
 	environmentDetail = "3",
 	groundEffectDensity = "8",
@@ -61,7 +63,7 @@ local originals = {
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005, cvars = originals })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings = T.Settings
-H.eq(T.VERSION, "0.66.0", "addon version")
+H.eq(T.VERSION, "0.67.0", "addon version")
 H.eq(Settings.GetAutoLowGfx(), false, "autoLowGfx defaults off")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.autoLowGfx, false, "autoLowGfx persisted plain false")
 H.contains(table.concat(Settings.SummaryLines(), "\n"), "autoLowGfx: off", "summary includes autoLowGfx off")
@@ -88,7 +90,7 @@ H.eq(rawget(_G, "FlightpathTouhouDB").play.autoLowGfx, true, "panel toggle persi
 H.eq(sb.autoLowGfx.label:GetText(), "Auto-low graphics: On", "toggle label on")
 local state = Settings.GetLowGraphicsState()
 H.eq(state.active, true, "graphics lowering active while window visible")
-H.eq(state.count, 14, "14 existing target CVars recorded (texRes missing)")
+H.eq(state.count, 15, "15 existing target CVars incl. graphicsQuality recorded (texRes missing)")
 local pending = rawget(_G, "FlightpathTouhouDB").play.lowGfx
 H.check(type(pending) == "table" and pending.active == true, "pending snapshot persisted active")
 H.check(type(pending.originals) == "table", "pending snapshot stores originals")
@@ -123,7 +125,7 @@ env.frames(120)
 local same, diffName = sameCalls(M.cvarSetCalls, callsSnapshot)
 H.check(same, "no repeated SetCVar across steady frames (changed " .. tostring(diffName) .. ")")
 H.eq(Settings.GetLowGraphicsState().active, true, "still active after steady frames")
-H.eq(Settings.GetLowGraphicsState().count, 14, "same originals after steady frames")
+H.eq(Settings.GetLowGraphicsState().count, 15, "same originals after steady frames")
 for name, low in pairs(TARGETS) do
 	if originals[name] ~= nil then H.eq(M.cvars[name], low, "still lowered " .. name) end
 end
@@ -196,6 +198,7 @@ end
 H.eq(M.cvarSetCalls.viewDistance, beforeCloseCalls.viewDistance + 1, "close restored viewDistance once")
 env.frames(60)
 H.check(sameCalls(M.cvarSetCalls, {
+	graphicsQuality = beforeCloseCalls.graphicsQuality + 1,
 	viewDistance = beforeCloseCalls.viewDistance + 1,
 	environmentDetail = beforeCloseCalls.environmentDetail + 1,
 	groundEffectDensity = beforeCloseCalls.groundEffectDensity + 1,
@@ -247,14 +250,15 @@ end
 local envReload = H.boot({
 	dataPack = true,
 	apiCostMs = 0.00005,
-	cvars = { viewDistance = "1", shadowQuality = "0", ssao = "0", maxFPS = "120" },
+	cvars = { graphicsQuality = "1", viewDistance = "1", shadowQuality = "0", ssao = "0", maxFPS = "120" },
+	graphicsQualityPresets = { ["5"] = { viewDistance = "6", shadowQuality = 4, ssao = "2" } },
 	seed = {
 		play = {
 			autoLowGfx = true,
 			openOnLogin = false,
 			lowGfx = {
 				active = true,
-				originals = { viewDistance = "7", shadowQuality = 3, ssao = "1" },
+				originals = { graphicsQuality = "5", viewDistance = "7", shadowQuality = 3, ssao = "1" },
 			},
 		},
 	},
@@ -262,26 +266,33 @@ local envReload = H.boot({
 local MR, TR, PlayR = envReload.M, envReload.T, envReload.T.Play
 local SR = TR.Settings
 H.eq(SR.GetAutoLowGfx(), true, "reload seed keeps autoLowGfx on")
+expectRestored(MR.cvars.graphicsQuality, "5", "reload restored graphicsQuality preset")
 expectRestored(MR.cvars.viewDistance, "7", "reload restored viewDistance")
 expectRestored(MR.cvars.shadowQuality, 3, "reload restored numeric shadowQuality")
 expectRestored(MR.cvars.ssao, "1", "reload restored ssao")
 H.eq(MR.cvars.maxFPS, "120", "reload did not touch maxFPS")
 H.eq(MR.cvarSetCalls.maxFPS, nil, "reload no maxFPS SetCVar")
-H.eq(MR.cvarSetCalls.viewDistance, 1, "reload restored viewDistance once before any apply")
+H.eq(MR.cvarSetCalls.viewDistance, 2, "reload restored viewDistance then re-asserted after preset cascade")
+H.eq(MR.cvarSetCalls.shadowQuality, 2, "reload restored shadowQuality then re-asserted after preset cascade")
+H.eq(MR.cvarSetCalls.ssao, 2, "reload restored ssao then re-asserted after preset cascade")
+H.eq(MR.cvarSetCalls.graphicsQuality, 1, "reload restored graphicsQuality once before any apply")
 H.eq(SR.GetLowGraphicsState().active, false, "reload pending restored then cleared")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "reload pending snapshot cleared")
 H.check(not PlayR.IsShown(), "openOnLogin off leaves window closed after restore")
 envReload.frames(60)
-H.eq(MR.cvarSetCalls.viewDistance, 1, "closed reload window does not reapply")
+H.eq(MR.cvarSetCalls.viewDistance, 2, "closed reload window does not reapply")
 expectRestored(MR.cvars.viewDistance, "7", "closed reload viewDistance stays restored")
 -- Manual open now lowers again and saves the restored originals (not lowered).
 envReload.command("/fpttouhou play")
 H.check(PlayR.IsShown(), "manual open after reload")
+H.eq(MR.cvars.graphicsQuality, "1", "manual open lowered graphicsQuality")
 H.eq(MR.cvars.viewDistance, "1", "manual open lowered viewDistance")
 H.eq(MR.cvars.shadowQuality, "0", "manual open lowered shadowQuality")
+H.eq(SR.GetLowGraphicsState().originals.graphicsQuality, "5", "fresh preset original from restored values")
 H.eq(SR.GetLowGraphicsState().originals.viewDistance, "7", "fresh originals from restored values")
 H.eq(SR.GetLowGraphicsState().originals.shadowQuality, 3, "fresh numeric originals from restored values")
 PlayR.Close()
+expectRestored(MR.cvars.graphicsQuality, "5", "manual close restored graphicsQuality")
 expectRestored(MR.cvars.viewDistance, "7", "manual close restored viewDistance")
 expectRestored(MR.cvars.shadowQuality, 3, "manual close restored numeric shadowQuality")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "manual close cleared pending")
@@ -291,13 +302,14 @@ H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "manual close cleared pe
 local envBad = H.boot({
 	dataPack = true,
 	apiCostMs = 0.00005,
-	cvars = { viewDistance = "1", shadowQuality = "0", maxFPS = "120" },
+	cvars = { graphicsQuality = "1", viewDistance = "1", shadowQuality = "0", maxFPS = "120" },
 	seed = {
 		play = {
 			openOnLogin = false,
 			lowGfx = {
 				active = true,
 				originals = {
+					graphicsQuality = "4",
 					viewDistance = "6",
 					shadowQuality = { bad = true },
 					maxFPS = "60",
@@ -307,11 +319,119 @@ local envBad = H.boot({
 		},
 	},
 })
+H.eq(envBad.M.cvars.graphicsQuality, "4", "valid pending preset original restored")
 H.eq(envBad.M.cvars.viewDistance, "6", "valid pending original restored")
 H.eq(envBad.M.cvars.shadowQuality, "0", "non-scalar pending original dropped")
 H.eq(envBad.M.cvars.maxFPS, "120", "non-target pending cvar dropped")
 H.eq(envBad.M.cvarSetCalls.maxFPS, nil, "non-target pending cvar never restored")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "corrupt pending snapshot cleared")
+
+-- -------------------- graphicsQuality preset cascade (apply + exact restore)
+-- The client rewrites dependent CVars internally when the preset slider
+-- changes. Apply snapshots every original before SetCVar("graphicsQuality"),
+-- and restore re-asserts the saved individual originals after the saved
+-- preset cascades back so neither the preset nor dependent CVars are lost.
+local cascadePresets = {
+	["1"] = {
+		viewDistance = "1", environmentDetail = "0", groundEffectDensity = "0",
+		groundEffectDist = "0", shadowQuality = "0", particleDensity = "0",
+		textureResolution = "0", projectedTextures = "0", waterDetail = "0",
+		sunshafts = "0", ssao = "0", specular = "0", trilinear = "0",
+		multisampling = "0",
+	},
+	["5"] = {
+		viewDistance = "6", environmentDetail = "2", groundEffectDensity = "6",
+		groundEffectDist = "90", shadowQuality = 4, particleDensity = "4",
+		textureResolution = "1", projectedTextures = "1", waterDetail = "1",
+		sunshafts = "1", ssao = "2", specular = "2", trilinear = "1",
+		multisampling = "2",
+	},
+}
+local cascadeOriginals = {
+	graphicsQuality = "5",
+	viewDistance = "7", environmentDetail = "3", groundEffectDensity = "8",
+	groundEffectDist = 0, shadowQuality = 3, particleDensity = "5",
+	textureResolution = "1", projectedTextures = "1", waterDetail = "2",
+	sunshafts = "1", ssao = "1", specular = "2", trilinear = "1",
+	multisampling = "2", maxFPS = "120", Sound_EnableSFX = "0",
+}
+local envCascade = H.boot({
+	dataPack = true,
+	apiCostMs = 0.00005,
+	cvars = cascadeOriginals,
+	graphicsQualityPresets = cascadePresets,
+	seed = { play = { autoLowGfx = false, openOnLogin = true } },
+})
+local MC, TC, PlayC = envCascade.M, envCascade.T, envCascade.T.Play
+local SC = TC.Settings
+H.eq(MC.cvars.graphicsQuality, "5", "cascade test starts at preset 5")
+MC.cvarSetCalls = {}
+MC.cvarCascadeCalls = {}
+H.check(PlayC.OpenSettings(), "cascade settings opens")
+local sbC = PlayC._GetSettingsButtons()
+sbC.autoLowGfx:Click()
+H.eq(SC.GetLowGraphicsState().active, true, "cascade apply active")
+H.eq(MC.cvars.graphicsQuality, "1", "apply sets base preset all the way left (1)")
+H.eq(MC.cvarSetCalls.graphicsQuality, 1, "preset SetCVar called once on apply")
+H.check((MC.cvarCascadeCalls.viewDistance or 0) >= 1, "preset cascade rewrote viewDistance")
+H.check((MC.cvarCascadeCalls.shadowQuality or 0) >= 1, "preset cascade rewrote shadowQuality")
+local stC = SC.GetLowGraphicsState()
+H.eq(stC.count, 15, "saved originals include graphicsQuality + 14 existing individuals")
+for name, original in pairs(cascadeOriginals) do
+	if name ~= "maxFPS" and name ~= "Sound_EnableSFX" then
+		expectRestored(stC.originals[name], original, "cascade saved original " .. name)
+		expectRestored(rawget(_G, "FlightpathTouhouDB").play.lowGfx.originals[name], original, "cascade pending original " .. name)
+	end
+end
+for name, low in pairs(TARGETS) do
+	if cascadeOriginals[name] ~= nil then
+		expectRestored(MC.cvars[name], low, "cascade lowered " .. name)
+	end
+end
+for name in pairs(TARGETS) do
+	if cascadeOriginals[name] ~= nil and name ~= "graphicsQuality" then
+		H.eq(MC.cvarSetCalls[name], 1, "individual fallback SetCVar once on apply: " .. name)
+	end
+end
+H.eq(MC.cvars.maxFPS, "120", "cascade untouched maxFPS")
+H.eq(MC.cvars.Sound_EnableSFX, "0", "cascade untouched audio")
+H.eq(MC.cvarSetCalls.maxFPS, nil, "cascade never SetCVar maxFPS")
+local cascadeApplyCalls = copyMap(MC.cvarSetCalls)
+envCascade.frames(60)
+H.check(sameCalls(MC.cvarSetCalls, cascadeApplyCalls), "cascade steady frames no SetCVar churn")
+local cascadeBeforeRestore = copyMap(MC.cvarSetCalls)
+sbC.autoLowGfx:Click()
+H.eq(SC.GetLowGraphicsState().active, false, "cascade panel toggle-off restores")
+for name, original in pairs(cascadeOriginals) do
+	expectRestored(MC.cvars[name], original, "cascade restored exact " .. name)
+end
+H.eq(rawget(_G, "FlightpathTouhouDB").play.lowGfx, nil, "cascade pending cleared")
+H.eq(MC.cvarSetCalls.graphicsQuality, cascadeBeforeRestore.graphicsQuality + 1, "saved preset restored once")
+H.check(MC.cvarSetCalls.viewDistance >= cascadeBeforeRestore.viewDistance + 2,
+	"individual original re-asserted after saved preset cascade (viewDistance)")
+H.check(MC.cvarSetCalls.shadowQuality >= cascadeBeforeRestore.shadowQuality + 2,
+	"individual original re-asserted after saved preset cascade (shadowQuality)")
+H.check(MC.cvarSetCalls.groundEffectDist >= cascadeBeforeRestore.groundEffectDist + 2,
+	"individual original re-asserted after saved preset cascade (groundEffectDist)")
+H.eq(MC.cvarSetCalls.maxFPS, nil, "cascade restore never touches maxFPS")
+H.assertSerializable(rawget(_G, "FlightpathTouhouDB"), "cascade DB plain")
+
+-- Non-numeric graphicsQuality original is preserved and restored exactly
+-- while still forcing the preset to leftmost 1 while active.
+local envNonNumeric = H.boot({
+	dataPack = true,
+	apiCostMs = 0.00005,
+	cvars = { graphicsQuality = "custom", viewDistance = "7", shadowQuality = 2, maxFPS = "120" },
+	seed = { play = { autoLowGfx = true, openOnLogin = true } },
+})
+H.eq(envNonNumeric.M.cvars.graphicsQuality, "1", "non-numeric preset lowered to leftmost 1")
+H.eq(envNonNumeric.T.Settings.GetLowGraphicsState().originals.graphicsQuality, "custom",
+	"non-numeric preset original preserved as string")
+envNonNumeric.T.Play.Close()
+expectRestored(envNonNumeric.M.cvars.graphicsQuality, "custom", "non-numeric preset restored exactly")
+expectRestored(envNonNumeric.M.cvars.viewDistance, "7", "non-numeric env viewDistance restored")
+expectRestored(envNonNumeric.M.cvars.shadowQuality, 2, "non-numeric env numeric shadowQuality restored")
+H.eq(envNonNumeric.M.cvars.maxFPS, "120", "non-numeric env maxFPS untouched")
 
 local envSmall = H.boot({
 	dataPack = true,

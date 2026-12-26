@@ -282,12 +282,28 @@ function GetFramerate() return M.framerate end
 -- counts so tests can assert lowering/restoring and no steady-frame churn.
 M.cvars = { maxFPS = "120", maxFPSForeground = "120", vsync = "0" }
 M.cvarSetCalls = {}
+M.cvarCascadeCalls = {}
+-- Optional preset map for tests: M.graphicsQualityPresets[tostring(value)]
+-- lists the dependent CVars the client rewrites internally when
+-- SetCVar("graphicsQuality", value) applies a graphics preset.
+M.graphicsQualityPresets = nil
 function GetCVar(name)
 	return M.cvars[name]
 end
 function SetCVar(name, value)
 	M.cvarSetCalls[name] = (M.cvarSetCalls[name] or 0) + 1
 	M.cvars[name] = value
+	if name == "graphicsQuality" and type(M.graphicsQualityPresets) == "table" then
+		local preset = M.graphicsQualityPresets[tostring(value)]
+		if type(preset) == "table" then
+			for dep, depValue in pairs(preset) do
+				if dep ~= "graphicsQuality" then
+					M.cvars[dep] = depValue
+					M.cvarCascadeCalls[dep] = (M.cvarCascadeCalls[dep] or 0) + 1
+				end
+			end
+		end
+	end
 	return true
 end
 
