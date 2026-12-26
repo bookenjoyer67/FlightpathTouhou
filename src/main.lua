@@ -472,7 +472,7 @@ local function stage1Command(message)
 		end
 		if Stage1.IsShown() then Stage1.Hide() end
 		if closedPlay then
-			T.Print("Play window closed; SavedVariables updated and idle GC scheduled.")
+			T.Print("Play window closed; SavedVariables updated; pooled textures released and GC run.")
 		end
 	elseif cmd == "status" then
 		T.Print(Stage1.StatusLine())
@@ -1079,6 +1079,14 @@ local function stage1Command(message)
 		elseif T.Play.GetPerfSummary then
 			T.Print(T.Play.GetPerfSummary())
 		end
+	elseif cmd == "mem" then
+		if not T.Play then T.Print("Play window module is not loaded.") return end
+		if T.Play.GetMemSummary then
+			local collect = arg == "collect" or (T.Play.IsShown and not T.Play.IsShown())
+			T.Print(T.Play.GetMemSummary(collect))
+		else
+			T.Print(T.Play.GetGCSummary())
+		end
 	elseif cmd == "gc" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if arg == "" or arg == "status" then
@@ -1126,7 +1134,8 @@ local function stage1Command(message)
 		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
 		T.Print("/fpttouhou replay [list|play [N]|info [N]|rename N [name]|delete N|stop|clear] - inspect, name, delete or play recorded replays (also /fpttouhou replays for the panel)")
 		T.Print("/fpttouhou perf [reset] - print or reset deterministic render performance counters")
-		T.Print("/fpttouhou gc [status|now|<seconds>] - closed-window idle GC delay (default 60s), run now or print freed pool/texture counters")
+		T.Print("/fpttouhou mem - print retained memory/Lua KB/frame/region/pool counters (closed window also forces GC)")
+		T.Print("/fpttouhou gc [status|now|<seconds>] - closed-window release counters (release is immediate on close; <seconds> sets optional follow-up collect grace, default 0s)")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")

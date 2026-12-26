@@ -74,7 +74,7 @@ local SU = {}
 SU.perf = {
 	pointUpdates = 0, sizeUpdates = 0, texcoordUpdates = 0, colorUpdates = 0,
 	blendUpdates = 0, rotationUpdates = 0, showUpdates = 0, hideUpdates = 0,
-	textUpdates = 0, poolCreated = 0, drawCalls = 0, frames = 0,
+	textUpdates = 0, poolCreated = 0, poolCapped = 0, drawCalls = 0, frames = 0,
 	bgCellsTotal = 0, bgDrawnTotal = 0, bgCoarsenedTotal = 0, bgDroppedTotal = 0,
 	bgRefinedTotal = 0, bgFogAddTotal = 0,
 	bgCulledTotal = 0, bgInstCulledTotal = 0,
@@ -84,25 +84,56 @@ SU.perf = {
 -- SetColorTexture quad per fogged bg cell adds fogColor*fog on top of the
 -- base cell's c*(1-fog) tint. Kept in SU so no top-level locals are added.
 SU.FOG_POOL_KEY = "bg:fogSolid"
-SU.FOG_POOL_PREWARM = 256
+SU.FOG_POOL_PREWARM = 0
+-- Pools grow lazily on demand (no menu prewarm): only textures actually
+-- drawn in a frame are created, and each layer:sheet pool is capped at a
+-- sensible maximum so a pathological frame cannot allocate unbounded WoW
+-- texture regions. Caps exceed the maximum simultaneously visible objects
+-- for their sheet (640 enemy bullets, 256 bg cells/fog overlays, etc.).
+SU.POOL_CAP_DEFAULT = 128
+SU.POOL_CAPS = {
+	[SU.FOG_POOL_KEY] = 256,
+	["bg:bg_objects"] = 256,
+	["bg:fx_cloud"] = 32,
+	["bg:effects"] = 32,
+	["bg:fx_cloud_alt"] = 16,
+	["bg:effects_alt"] = 16,
+	["entity:enemies"] = 192,
+	["entity:enemies2"] = 64,
+	["entity:player"] = 16,
+	["entity:player_marisa"] = 16,
+	["bullet:bullets"] = 640,
+	["bullet:bullet_fx"] = 128,
+	["fx:player"] = 32,
+	["fx:player_marisa"] = 32,
+	["fx:bullet_fx"] = 256,
+	["fx:effects"] = 128,
+	["fx:fx_cloud"] = 64,
+	["ui:text"] = 32,
+	["ui:text2"] = 16,
+	["ui:text3"] = 8,
+	["ui:front"] = 8,
+}
 SU.hudCache = {}
 SU.footerCache = {}
 SU.spriteCache = {}
 SU.emptyOpts = {}
 SU.enemyOpts = {}
 SU.laserOpts = {}
--- Closed-window delayed GC state/counters (0.48.0): after the play window has
--- been hidden for play.gcDelay seconds (default 60), release pooled textures,
--- warm sheet textures, sprite/ANM/background/audio caches and HUD/footer caches.
-Play.DEFAULT_GC_DELAY = 60
+-- Closed-window memory release state/counters (0.50.0): closing the play
+-- window releases every pooled texture/region, warm sheet texture, cache,
+-- stage/ANM/background reference immediately and forces a Lua GC pass;
+-- play.gcDelay (default 0) is only an optional follow-up idle collect grace.
+Play.DEFAULT_GC_DELAY = 0
 SU.gc = {
-	delay = 60, pending = false, elapsed = 0, runs = 0,
+	delay = 0, pending = false, elapsed = 0, runs = 0,
 	freedPools = 0, freedTextures = 0, freedWarm = 0,
 	freedSpriteFiles = 0, freedBgJobs = 0,
 	freedSheetEntries = 0, freedHudKeys = 0, freedFooterKeys = 0,
 	last = nil,
 }
 SU.gcFrame = nil
+SU.mem = { luaKB = 0, baselineKB = 0, addonKB = 0, lastClosedKB = 0 }
 -- Music room and ending panel widgets/state (tables keep the module within
 -- Lua 5.1's 200-local limit).
 SU.musicUI = { panel = nil, buttons = {}, tracks = {}, index = 1, playing = false, currentPath = nil }
@@ -735,6 +766,28 @@ SU.refreshDrawSheetCache = function()
 	SU.sheetEpoch = (SU.sheetEpoch or 0) + 1
 	SU.drawSheetValid = valid
 	SU.drawSheetPath = paths
+	-- Rebind existing (hidden) pools immediately on a stage switch so they do
+	-- not keep the previous stage's TGA file referenced until their next draw.
+	for _, pool in pairs(pools) do
+		if type(pool) == "table" and pool.sheet and not pool.solid then
+			local path = paths[pool.sheet]
+			if path and pool.path ~= path then
+				pool.path = path
+				local items = pool.items
+				if type(items) == "table" then
+					for i = 1, #items do
+						local t = items[i]
+						if t then
+							if t.SetTexture then t:SetTexture(path) end
+							if t._shown then t:Hide(); t._shown = false end
+						end
+					end
+				end
+				pool.shown = 0
+			end
+			if path then pool.epoch = SU.sheetEpoch end
+		end
+	end
 end
 
 -- Both enemy ANM files are loaded at the same source offset (ANM_OFFSET_ENEMY),
@@ -753,6 +806,17 @@ end
 -- WoW loads TGA textures asynchronously on first request. Request every sheet
 -- needed by the active stage while the menu/open frame is shown so gameplay
 -- never draws an unloaded white sprite or hitches on the first wave/boss.
+SU.detachTexture = function(t)
+	if not t then return end
+	if t._shown ~= nil then t._shown = false end
+	if t.SetTexture then pcall(t.SetTexture, t, nil) end
+	if t.Hide then pcall(t.Hide, t) end
+	if t.ClearAllPoints then pcall(t.ClearAllPoints, t) end
+	-- Detach the region from its parent layer so WoW can free the region
+	-- itself (not just the texture file binding) once no Lua reference remains.
+	if t.SetParent then pcall(t.SetParent, t, nil) end
+end
+
 local function preloadStageTextures()
 	if not view then return 0 end
 	if not warmFrame then
@@ -761,11 +825,26 @@ local function preloadStageTextures()
 		warmFrame:SetFrameLevel(view:GetFrameLevel())
 		warmFrame:EnableMouse(false)
 	end
+	if warmFrame.Show then warmFrame:Show() end
 	local sheets = stageSheets()
 	if not sheets then return 0 end
 	local keys = {}
-	for k in pairs(sheets) do keys[#keys + 1] = k end
+	local wanted = {}
+	for k, sh in pairs(sheets) do
+		keys[#keys + 1] = k
+		if sh and sh.path then wanted[sh.path] = true end
+	end
 	table.sort(keys)
+	-- Drop warm textures from previously selected stages so switching stages
+	-- does not accumulate one small texture region per sheet across all 7 stages.
+	local stale = {}
+	for path in pairs(warmTextures) do
+		if not wanted[path] then stale[#stale + 1] = path end
+	end
+	for i = 1, #stale do
+		SU.detachTexture(warmTextures[stale[i]])
+		warmTextures[stale[i]] = nil
+	end
 	local added = 0
 	for i = 1, #keys do
 		local sh = sheets[keys[i]]
@@ -837,9 +916,17 @@ local function newPool(layer, path)
 	return { layer = layer, path = path, items = {}, shown = 0 }
 end
 
+local function poolCap(pool)
+	return (pool and SU.POOL_CAPS[pool.key]) or SU.POOL_CAP_DEFAULT
+end
+
 local function poolTake(pool, index)
 	local t = pool.items[index]
 	if not t then
+		if index > poolCap(pool) then
+			SU.perf.poolCapped = (SU.perf.poolCapped or 0) + 1
+			return nil
+		end
 		t = pool.layer:CreateTexture(nil, "ARTWORK")
 		if pool.solid then
 			t:SetColorTexture(1, 1, 1, 1)
@@ -972,66 +1059,14 @@ local function getPool(layerKey, sheetKey)
 	return pool
 end
 
--- Pre-create the common pool capacities for the active stage while the menu
--- is shown so the first waves/boss don't grow pools (CreateTexture +
--- SetTexture) mid-gameplay. New textures still reuse the warmed sheet file.
-local POOL_PREWARM = {
-	["bg:bg_objects"] = 256,
-	["bg:fx_cloud"] = 8,
-	["bg:effects"] = 8,
-	["entity:enemies"] = 48,
-	["entity:enemies2"] = 12,
-	["entity:player"] = 48,
-	["entity:player_marisa"] = 48,
-	["fx:player"] = 16,
-	["fx:player_marisa"] = 16,
-	["bullet:bullets"] = 256,
-	["bullet:bullet_fx"] = 32,
-	["fx:bullet_fx"] = 64,
-	["fx:effects"] = 8,
-	["fx:fx_cloud"] = 8,
-	["ui:text"] = 6,
-	["ui:text2"] = 3,
-	["ui:text3"] = 2,
-	["ui:front"] = 4,
-	["ui:face_chara_a"] = 4,
-	["ui:face_chara_b"] = 2,
-	["ui:face_chara_c"] = 2,
-	["ui:face_chara_m_a"] = 4,
-	["ui:face_chara_m_b"] = 2,
-	["ui:face_chara_m_c"] = 2,
-	["ui:face_stage_a"] = 4,
-	["ui:face_stage_b"] = 2,
-	["ui:face_stage_c"] = 2,
-	["ui:face_stage_alt_a"] = 2,
-	["ui:effects_alt"] = 2,
-	["ui:fx_cloud_alt"] = 2,
-}
-
+-- Pooled textures are created lazily by the draw path (no menu prewarm):
+-- opening the menu allocates only the tiny warm sheet textures used to load
+-- the active stage's TGAs asynchronously, and gameplay creates only the
+-- textures its visible sprites/background cells actually draw (bounded by
+-- SU.POOL_CAPS). This cuts the old 1,105-region menu prewarm to 0 pooled
+-- regions and keeps the closed-window footprint small.
 local function prewarmPools()
-	local sheets = stageSheets()
-	if not sheets or not view then return end
-	for key, count in pairs(POOL_PREWARM) do
-		local layerKey, sheetKey = key:match("^([^:]+):(.+)$")
-		if layerKey and sheets[sheetKey] then
-			local pool = getPool(layerKey, sheetKey)
-			for i = 1, count do
-				if not pool.items[i] then
-					local t = poolTake(pool, i)
-					t:Hide()
-					t._shown = false
-				end
-			end
-		end
-	end
-	local fogPool = SU.getFogPool()
-	for i = 1, SU.FOG_POOL_PREWARM do
-		if not fogPool.items[i] then
-			local t = poolTake(fogPool, i)
-			t:Hide()
-			t._shown = false
-		end
-	end
+	return 0
 end
 
 ------------------------------------------------------------------------ closed-window delayed GC
@@ -1067,6 +1102,64 @@ function Play.SetGCDelay(seconds)
 	return seconds
 end
 
+SU.frameTreeCounts = function()
+	local frames, regions = 0, 0
+	local seen = {}
+	local stack = {}
+	if frame then stack[#stack + 1] = frame end
+	if SU.gcFrame and SU.gcFrame ~= frame then stack[#stack + 1] = SU.gcFrame end
+	while #stack > 0 do
+		local f = table.remove(stack)
+		if f and not seen[f] then
+			seen[f] = true
+			frames = frames + 1
+			if f.GetRegions then
+				local ok, regs = pcall(f.GetRegions, f)
+				if ok and type(regs) == "table" then
+					regions = regions + #regs
+				end
+			end
+			if f.GetChildren then
+				local ok, kids = pcall(f.GetChildren, f)
+				if ok and type(kids) == "table" then
+					for i = 1, #kids do stack[#stack + 1] = kids[i] end
+				end
+			end
+		end
+	end
+	return frames, regions
+end
+
+SU.luaKB = function()
+	if type(collectgarbage) ~= "function" then return 0 end
+	local ok, kb = pcall(collectgarbage, "count")
+	kb = ok and tonumber(kb) or 0
+	return kb or 0
+end
+
+SU.addonKB = function()
+	if type(GetAddOnMemoryUsage) == "function" and T.ADDON_NAME then
+		local ok, kb = pcall(GetAddOnMemoryUsage, T.ADDON_NAME)
+		if ok then return tonumber(kb) or 0 end
+	end
+	return 0
+end
+
+SU.collectNow = function()
+	if type(collectgarbage) == "function" then pcall(collectgarbage, "collect") end
+end
+
+SU.refreshMem = function(closed)
+	local m = SU.mem
+	m.luaKB = SU.luaKB()
+	m.addonKB = SU.addonKB()
+	if closed then
+		m.lastClosedKB = m.luaKB
+		m.baselineKB = m.luaKB
+	end
+	return m
+end
+
 SU.countLiveResources = function()
 	local livePools, liveTextures = 0, 0
 	for _, pool in pairs(pools) do
@@ -1082,10 +1175,12 @@ SU.countLiveResources = function()
 	local hudKeys, footerKeys = 0, 0
 	for _ in pairs(SU.hudCache) do hudKeys = hudKeys + 1 end
 	for _ in pairs(SU.footerCache) do footerKeys = footerKeys + 1 end
+	local liveFrames, liveRegions = SU.frameTreeCounts()
 	return {
 		livePools = livePools, liveTextures = liveTextures,
 		warmTextures = warm, spriteFiles = spriteFiles,
 		sheetEntries = sheetEntries, hudKeys = hudKeys, footerKeys = footerKeys,
+		liveFrames = liveFrames, liveRegions = liveRegions,
 		bgJobs = Bg and Bg.PooledCount and Bg.PooledCount() or 0,
 		anmLoaded = Anm and Anm.IsLoaded and Anm.IsLoaded() or false,
 	}
@@ -1104,14 +1199,13 @@ SU.releasePoolResources = function()
 				local t = items[i]
 				if t then
 					freedTextures = freedTextures + 1
-					t._shown = false
-					if t.SetTexture then pcall(t.SetTexture, t, nil) end
-					if t.Hide then pcall(t.Hide, t) end
+					SU.detachTexture(t)
 				end
 			end
 			pool.items = {}
 		end
 		pool.shown = 0
+		pool.epoch = nil
 	end
 	for _, pool in pairs(pools) do releasePool(pool) end
 	for i = 1, (SU.allPoolCount or 0) do
@@ -1132,22 +1226,22 @@ SU.releaseWarmTextures = function()
 	for _, tex in pairs(warmTextures) do
 		if tex then
 			freed = freed + 1
-			if tex.SetTexture then pcall(tex.SetTexture, tex, nil) end
-			if tex.Hide then pcall(tex.Hide, tex) end
+			SU.detachTexture(tex)
 		end
 	end
 	warmTextures = {}
 	if warmFrame then
-		warmFrame:Hide()
+		if warmFrame.Hide then pcall(warmFrame.Hide, warmFrame) end
+		if warmFrame.SetParent then pcall(warmFrame.SetParent, warmFrame, nil) end
 		warmFrame = nil
 	end
 	return freed
 end
 
-SU.runGC = function(reason)
-	if frame and frame:IsShown() then
-		return false, "Close the play window before running GC."
-	end
+-- Release every play-window resource immediately, then force a Lua GC pass
+-- so the reclaim happens right away instead of waiting for WoW's automatic
+-- GC threshold or an idle delay. Also called by Play.Close.
+SU.releaseAll = function(reason)
 	local elapsed = SU.gc.elapsed or 0
 	if SU.gc.pending and phase ~= "hidden" then SU.cancelGC() end
 	SU.gc.pending = false
@@ -1186,6 +1280,7 @@ SU.runGC = function(reason)
 	stageData = nil
 	visual = nil
 	lastRenderStats = {}
+	saveState.lastScoreResult = nil
 	preloadStats.stage = nil
 	preloadStats.sheets = 0
 	preloadStats.added = 0
@@ -1206,9 +1301,22 @@ SU.runGC = function(reason)
 		sheetEntries = freedSheetEntries, hudKeys = freedHudKeys,
 		footerKeys = freedFooterKeys,
 	}
+	-- Force Lua GC right after dropping the references so the memory drop
+	-- is immediate rather than waiting on automatic GC thresholds.
+	SU.collectNow()
+	local m = SU.refreshMem(true)
+	last.luaKB = m.luaKB
+	last.baselineKB = m.baselineKB
 	g.last = last
 	g.delay = Play.GetGCDelay()
 	return true, last
+end
+
+SU.runGC = function(reason)
+	if frame and frame:IsShown() then
+		return false, "Close the play window before running GC."
+	end
+	return SU.releaseAll(reason or "command")
 end
 
 SU.cancelGC = function()
@@ -1217,12 +1325,15 @@ SU.cancelGC = function()
 	if SU.gcFrame then SU.gcFrame:Hide() end
 end
 
+-- Optional follow-up idle collect grace (play.gcDelay, default 0): core
+-- release already happened immediately on close; this only schedules one
+-- extra forced collect pass when a non-zero delay is configured.
 SU.scheduleGC = function()
 	SU.gc.delay = Play.GetGCDelay()
 	SU.gc.elapsed = 0
 	if SU.gc.delay <= 0 then
-		SU.gc.pending = true
-		SU.runGC("immediate")
+		SU.gc.pending = false
+		if SU.gcFrame then SU.gcFrame:Hide() end
 		return
 	end
 	SU.gc.pending = true
@@ -1248,13 +1359,27 @@ SU.gcTick = function(elapsed)
 	local delay = Play.GetGCDelay()
 	SU.gc.delay = delay
 	if SU.gc.elapsed >= delay then
-		SU.runGC("idle")
+		SU.gc.pending = false
+		SU.gc.elapsed = 0
+		if SU.gcFrame then SU.gcFrame:Hide() end
+		SU.collectNow()
+		local m = SU.refreshMem(true)
+		local g = SU.gc
+		g.runs = g.runs + 1
+		g.last = {
+			reason = "idle", elapsed = delay,
+			pools = 0, textures = 0, warm = 0,
+			spriteFiles = 0, bgJobs = 0,
+			sheetEntries = 0, hudKeys = 0, footerKeys = 0,
+			luaKB = m.luaKB, baselineKB = m.baselineKB,
+		}
 	end
 end
 
 function Play.GetGCState()
 	local live = SU.countLiveResources()
 	local g = SU.gc
+	local m = SU.refreshMem(false)
 	local last = nil
 	if g.last then
 		last = {
@@ -1263,6 +1388,7 @@ function Play.GetGCState()
 			spriteFiles = g.last.spriteFiles, bgJobs = g.last.bgJobs,
 			sheetEntries = g.last.sheetEntries, hudKeys = g.last.hudKeys,
 			footerKeys = g.last.footerKeys,
+			luaKB = g.last.luaKB, baselineKB = g.last.baselineKB,
 		}
 	end
 	return {
@@ -1271,8 +1397,11 @@ function Play.GetGCState()
 		freedWarm = g.freedWarm, freedSpriteFiles = g.freedSpriteFiles,
 		freedBgJobs = g.freedBgJobs, freedSheetEntries = g.freedSheetEntries,
 		freedHudKeys = g.freedHudKeys, freedFooterKeys = g.freedFooterKeys,
+		luaKB = m.luaKB, baselineKB = m.baselineKB, addonKB = m.addonKB,
+		lastClosedKB = m.lastClosedKB,
 		last = last,
 		livePools = live.livePools, liveTextures = live.liveTextures,
+		liveFrames = live.liveFrames, liveRegions = live.liveRegions,
 		warmTextures = live.warmTextures, spriteFiles = live.spriteFiles,
 		sheetEntries = live.sheetEntries, hudKeys = live.hudKeys,
 		footerKeys = live.footerKeys, bgJobs = live.bgJobs,
@@ -1291,16 +1420,33 @@ end
 function Play.GetGCSummary()
 	local s = Play.GetGCState()
 	return string.format(
-		"GC: delay=%gs pending=%s elapsed=%.2fs runs=%d freedPools=%d freedTextures=%d freedWarm=%d freedSpriteFiles=%d freedBgJobs=%d freedSheetEntries=%d freedHudKeys=%d freedFooterKeys=%d livePools=%d liveTextures=%d warmTextures=%d bgJobs=%d",
+		"GC: delay=%gs pending=%s elapsed=%.2fs runs=%d freedPools=%d freedTextures=%d freedWarm=%d freedSpriteFiles=%d freedBgJobs=%d freedSheetEntries=%d freedHudKeys=%d freedFooterKeys=%d livePools=%d liveTextures=%d liveFrames=%d liveRegions=%d warmTextures=%d bgJobs=%d luaKB=%.0f baselineKB=%.0f",
 		s.delay, tostring(s.pending), s.elapsed or 0, s.runs,
 		s.freedPools, s.freedTextures, s.freedWarm, s.freedSpriteFiles,
 		s.freedBgJobs, s.freedSheetEntries, s.freedHudKeys, s.freedFooterKeys,
-		s.livePools, s.liveTextures, s.warmTextures, s.bgJobs)
+		s.livePools, s.liveTextures, s.liveFrames, s.liveRegions,
+		s.warmTextures, s.bgJobs, s.luaKB, s.baselineKB)
+end
+
+function Play.GetMemSummary(forceCollect)
+	if forceCollect and not (frame and frame:IsShown()) then
+		SU.collectNow()
+		SU.refreshMem(true)
+	end
+	local s = Play.GetGCState()
+	return string.format(
+		"Mem: luaKB=%.0f baselineKB=%.0f addonKB=%.0f liveFrames=%d liveRegions=%d livePools=%d liveTextures=%d warmTextures=%d bgJobs=%d spriteFiles=%d sheetEntries=%d hudKeys=%d footerKeys=%d anmLoaded=%s sim=%s stage=%s",
+		s.luaKB or 0, s.baselineKB or 0, s.addonKB or 0,
+		s.liveFrames or 0, s.liveRegions or 0, s.livePools or 0, s.liveTextures or 0,
+		s.warmTextures or 0, s.bgJobs or 0, s.spriteFiles or 0,
+		s.sheetEntries or 0, s.hudKeys or 0, s.footerKeys or 0,
+		tostring(s.anmLoaded), tostring(sim ~= nil), tostring(stageData ~= nil))
 end
 
 local function placeOnPool(pool, index, x, y, w, h, u0, v0, u1, v1, r, g, b, a, rot, add)
 	local tex = pool.items[index]
 	if not tex then tex = poolTake(pool, index) end
+	if not tex then return end
 	if tex._px ~= x or tex._py ~= y then
 		tex._px, tex._py = x, y
 		tex:SetPoint("TOPLEFT", pool.layer, "TOPLEFT", x, -y)
@@ -1501,6 +1647,7 @@ SU.drawSpriteFast = function(layerKey, sheetKey, spriteId, cx, cy, rot, add, alp
 	perf.drawCalls = perf.drawCalls + 1
 	local tex = pool.items[n]
 	if not tex then tex = poolTake(pool, n) end
+	if not tex then return end
 	local px, py = PF_X + x, PF_Y + y
 	if tex._px ~= px or tex._py ~= py then
 		tex._px, tex._py = px, py
@@ -4323,6 +4470,10 @@ function Play.Close(saveReason)
 	SU.endingUI.availableKind = nil
 	stopMusicNow()
 	if persist then
+		-- Release every pooled texture/region, warm texture, cache and stage
+		-- reference immediately on close and force a Lua GC pass right away.
+		SU.releaseAll("close")
+		-- Optional follow-up idle collect grace (play.gcDelay, default 0).
 		SU.scheduleGC()
 	else
 		SU.cancelGC()
@@ -5132,6 +5283,35 @@ local function stepVisualTick(v, t)
 	processSounds(v, t)
 end
 
+-- Drop already-consumed presentation log entries so long runs do not grow
+-- sim.sfx/sounds/anms/particles/orbitEffects/collisionCues without bound in the
+-- live play window. Returns the new cursor (1 when compacted).
+SU.compactConsumedLog = function(list, cursor)
+	if not list or not cursor or cursor <= 129 then return cursor or 1 end
+	local n = #list
+	local shift = cursor - 1
+	local j = 1
+	for i = cursor, n do
+		list[j] = list[i]
+		j = j + 1
+	end
+	for i = j, n do list[i] = nil end
+	return 1
+end
+
+SU.compactVisualLogs = function(v)
+	v.sfxCursor = SU.compactConsumedLog(sim.sfx, v.sfxCursor)
+	v.soundCursor = SU.compactConsumedLog(sim.sounds, v.soundCursor)
+	v.anmCursor = SU.compactConsumedLog(sim.anms, v.anmCursor)
+	v.intCursor = SU.compactConsumedLog(sim.anmInterrupts, v.intCursor)
+	v.particleCursor = SU.compactConsumedLog(sim.particles, v.particleCursor)
+	v.orbitCursor = SU.compactConsumedLog(sim.orbitEffects, v.orbitCursor)
+	v.orbitResetCursor = SU.compactConsumedLog(sim.orbitResets, v.orbitResetCursor)
+	if combat and combat.collisionCues then
+		v.collisionCursor = SU.compactConsumedLog(combat.collisionCues, v.collisionCursor)
+	end
+end
+
 local function advanceVisuals()
 	local v = ensureVisual()
 	if not v then return nil end
@@ -5151,6 +5331,7 @@ local function advanceVisuals()
 		guard = guard + 1
 	end
 	if guard >= 2000 then v.tick = target end
+	SU.compactVisualLogs(v)
 	return v
 end
 
@@ -6126,23 +6307,27 @@ function Play.GetPerfSummary()
 	local p = SU.perf
 	local f = p.frames > 0 and p.frames or 1
 	local g = SU.gc
+	local s = Play.GetGCState()
 	return string.format(
 		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
 		"bgCulled=%.1f/f bgInstCulled=%.1f/f " ..
 		"bgCoarsened=%d bgDropped=%d bgRefined=%d " ..
 		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
-		"blend=%.1f/f rotate=%.1f/f show=%.1f/f hide=%.1f/f text=%.2f/f poolCreated=%d " ..
+		"blend=%.1f/f rotate=%.1f/f show=%.1f/f hide=%.1f/f text=%.2f/f poolCreated=%d poolCapped=%d " ..
 		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d " ..
-		"gcRuns=%d gcFreedPools=%d gcFreedTextures=%d gcFreedWarm=%d gcFreedBgJobs=%d",
+		"gcRuns=%d gcFreedPools=%d gcFreedTextures=%d gcFreedWarm=%d gcFreedBgJobs=%d " ..
+		"livePools=%d liveTextures=%d liveFrames=%d liveRegions=%d luaKB=%.0f baselineKB=%.0f",
 		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f,
 		(p.bgFogAddTotal or 0) / f, (p.bgCulledTotal or 0) / f,
 		(p.bgInstCulledTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,
 		(p.bgRefinedTotal or 0),
 		p.drawCalls / f, p.pointUpdates / f, p.sizeUpdates / f, p.texcoordUpdates / f,
 		p.colorUpdates / f, p.blendUpdates / f, p.rotationUpdates / f, p.showUpdates / f,
-		p.hideUpdates / f, p.textUpdates / f, p.poolCreated, p.hudFormats / f,
-		p.footerFormats, p.footerSkips,
-		g.runs, g.freedPools, g.freedTextures, g.freedWarm, g.freedBgJobs)
+		p.hideUpdates / f, p.textUpdates / f, p.poolCreated, p.poolCapped or 0,
+		p.hudFormats / f, p.footerFormats, p.footerSkips,
+		g.runs, g.freedPools, g.freedTextures, g.freedWarm, g.freedBgJobs,
+		s.livePools or 0, s.liveTextures or 0, s.liveFrames or 0, s.liveRegions or 0,
+		s.luaKB or 0, s.baselineKB or 0)
 end
 function Play._GetGCState() return Play.GetGCState() end
 function Play._GetTexturePools() return pools end
@@ -6164,6 +6349,25 @@ function Play._GetRenderCaches()
 end
 function Play._GetPreloadStats() return preloadStats end
 function Play._GetWarmTextures() return warmTextures end
+function Play._GetMemStats(collect)
+	if collect then
+		SU.collectNow()
+		SU.refreshMem(true)
+	end
+	local live = SU.countLiveResources()
+	local m = SU.mem
+	return {
+		luaKB = m.luaKB, baselineKB = m.baselineKB, addonKB = m.addonKB,
+		liveFrames = live.liveFrames, liveRegions = live.liveRegions,
+		livePools = live.livePools, liveTextures = live.liveTextures,
+		warmTextures = live.warmTextures, bgJobs = live.bgJobs,
+		spriteFiles = live.spriteFiles, sheetEntries = live.sheetEntries,
+		hudKeys = live.hudKeys, footerKeys = live.footerKeys,
+		anmLoaded = live.anmLoaded, simLoaded = sim ~= nil,
+		stageLoaded = stageData ~= nil,
+	}
+end
+function Play._GetPoolCaps() return SU.POOL_CAPS, SU.POOL_CAP_DEFAULT end
 function Play._GetPlayerVM() return visual and visual.playerVM or nil end
 
 return Play

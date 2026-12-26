@@ -46,8 +46,10 @@ Settings.FLAG_NAMES = FLAG_NAMES
 -- Music room: one persisted track selection (1..14) under play.musicRoom.
 Settings.MUSIC_ROOM_MAX = 14
 
--- Closed play-window idle GC delay in seconds (0 runs GC immediately on close).
-Settings.DEFAULT_GC_DELAY = 60
+-- Optional follow-up closed-window idle collect grace in seconds. Core
+-- release happens immediately on every close; default 0 schedules no extra
+-- timer (a positive value only adds one delayed forced GC pass).
+Settings.DEFAULT_GC_DELAY = 0
 Settings.MAX_GC_DELAY = 86400
 
 local KEY_ALIASES = {

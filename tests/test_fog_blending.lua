@@ -12,7 +12,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00001 })
 local T = env.T
 local Play, Bg = T.Play, T.StageBg
-H.eq(T.VERSION, "0.49.0", "addon version")
+H.eq(T.VERSION, "0.50.0", "addon version")
 
 -- ------------------------------------------------------------ pure math
 -- No fog: base unchanged, no additive term.
@@ -115,7 +115,8 @@ if hasPack then
 		local pool = Play._GetTexturePools()["bg:fogSolid"]
 		H.check(pool ~= nil, "stage " .. sid .. " fog overlay pool exists")
 		H.check(pool.solid == true and pool.path == nil, "stage " .. sid .. " fog pool is a solid-colour pool")
-		H.check(#pool.items >= 256, "stage " .. sid .. " fog overlay pool prewarmed")
+		H.check(#pool.items >= st.bgFogAdd, "stage " .. sid .. " fog overlay pool grows lazily to drawn overlays")
+		H.check(#pool.items <= 256, "stage " .. sid .. " fog overlay pool respects its 256 cap")
 		H.eq(pool.shown, st.bgFogAdd, "stage " .. sid .. " fog pool shown count matches bgFogAdd")
 		local visible, add = fogPoolVisible()
 		H.eq(visible, st.bgFogAdd, "stage " .. sid .. " visible fog overlay textures match bgFogAdd")
@@ -177,8 +178,11 @@ if hasPack then
 		H.check((st.bgFogged or 0) > 0, "stage " .. sid .. " has fogged cells")
 		H.eq(st.bgFogAdd, 0, "black fog stage " .. sid .. " draws no additive overlay")
 		local pool = Play._GetTexturePools()["bg:fogSolid"]
-		H.check(pool ~= nil, "stage " .. sid .. " fog pool exists")
-		H.eq(pool.shown, 0, "stage " .. sid .. " fog pool hides all overlays for black fog")
+		if pool then
+			H.eq(pool.shown, 0, "stage " .. sid .. " fog pool hides all overlays for black fog")
+		else
+			H.check(true, "stage " .. sid .. " no lazy fog pool created for black fog")
+		end
 		local visible = fogPoolVisible()
 		H.eq(visible, 0, "stage " .. sid .. " no visible additive overlay for black fog")
 		Play.Close()

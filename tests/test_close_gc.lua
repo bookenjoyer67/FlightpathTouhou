@@ -1,9 +1,9 @@
--- 0.49.0 closed-window persistence + delayed GC slice: every close path
--- (menu, gameplay, pause, /fpttouhou close, practice) saves the same state a
--- pause/close does; pooled textures/warm textures/sprite/ANM/background/HUD
--- caches are released only after the configured idle delay while the window
--- is closed; reopening before or after GC rebuilds cleanly and renders the
--- same frame.
+-- 0.50.0 closed-window memory release: every close path persists the same
+-- state as before (v2 checkpoint save, replay commit, settings + selection),
+-- releases all pooled texture regions, warm sheet textures, caches, stage/ANM
+-- references immediately and forces a Lua GC pass on close; play.gcDelay
+-- (default 0) is only an optional follow-up idle collect grace. Reopening
+-- rebuilds cleanly and renders the same frame/state.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -17,16 +17,20 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings, Save, Replay, Anm, Bg = T.Settings, T.Save, T.Replay, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.49.0", "addon version")
+H.eq(T.VERSION, "0.50.0", "addon version")
 H.check(Play ~= nil and Settings ~= nil and Replay ~= nil, "modules loaded")
-H.eq(Play.DEFAULT_GC_DELAY, 60, "default closed-window GC delay constant 60s")
-H.eq(Settings.DEFAULT_GC_DELAY, 60, "settings default GC delay 60s")
-H.eq(Play.GetGCDelay(), 60, "fresh boot GC delay 60")
+H.eq(Play.DEFAULT_GC_DELAY, 0, "default closed-window release is immediate (delay 0)")
+H.eq(Settings.DEFAULT_GC_DELAY, 0, "settings default GC delay 0")
+H.eq(Play.GetGCDelay(), 0, "fresh boot GC delay 0")
 local db = rawget(_G, "FlightpathTouhouDB")
-H.eq(db.play.gcDelay, 60, "gcDelay persisted default 60")
+H.eq(db.play.gcDelay, 0, "gcDelay persisted default 0")
 H.eq(type(Play.GetGCSummary()), "string", "GC summary available")
 H.check(Play.GetGCSummary():find("GC:", 1, true) == 1, "GC summary prefix")
 H.check(Play.GetPerfSummary():find("gcRuns=0", 1, true) ~= nil, "perf summary exposes GC counters")
+H.check(Play.GetPerfSummary():find("liveFrames=", 1, true) ~= nil, "perf summary exposes liveFrames")
+H.check(Play.GetPerfSummary():find("liveTextures=", 1, true) ~= nil, "perf summary exposes liveTextures")
+H.check(Play.GetPerfSummary():find("luaKB=", 1, true) ~= nil, "perf summary exposes luaKB")
+H.check(Play.GetPerfSummary():find("baselineKB=", 1, true) ~= nil, "perf summary exposes baselineKB")
 H.check(type(Play._GetGCState()) == "table", "_GetGCState exposed")
 H.eq(Play.GetGCState().runs, 0, "no GC runs at boot")
 
@@ -146,9 +150,49 @@ local function assertStatsEqual(a, b, keys, label)
 	end
 end
 
+local function captureStats()
+	local out = {}
+	for k, v in pairs(Play._GetRenderStats()) do
+		if type(v) == "number" or type(v) == "boolean" then out[k] = v end
+	end
+	return out
+end
+
+local function assertClosed(label)
+	M.ResetCounters()
+	Play.Render() -- menu Render must not create pooled textures after close/reopen
+	H.eq(select(1, poolStats()), 0, label .. ": no live pools after close")
+	H.eq(select(2, poolStats()), 0, label .. ": no live pooled textures after close")
+	local g = Play.GetGCState()
+	H.eq(g.livePools, 0, label .. ": livePools 0")
+	H.eq(g.liveTextures, 0, label .. ": liveTextures 0")
+	H.eq(g.warmTextures, 0, label .. ": warmTextures 0")
+	H.eq(g.spriteFiles, 0, label .. ": spriteFiles 0")
+	H.eq(g.bgJobs, 0, label .. ": bgJobs 0")
+	H.eq(g.sheetEntries, 0, label .. ": sheetEntries 0")
+	H.eq(g.hudKeys, 0, label .. ": hudKeys 0")
+	H.eq(g.footerKeys, 0, label .. ": footerKeys 0")
+	H.eq(g.anmLoaded, false, label .. ": ANM cache released")
+	H.eq(g.pending, false, label .. ": no pending GC with default delay 0")
+	H.eq(Play._GetStage(), nil, label .. ": stage cache released")
+	H.eq(Play._GetSim(), nil, label .. ": sim released")
+	H.eq(Play._GetVisual(), nil, label .. ": visual released")
+	H.eq(next(Play._GetTexturePools()), nil, label .. ": pools map drained")
+	H.eq(next(Play._GetWarmTextures()), nil, label .. ": warm textures drained")
+	local c = Play._GetRenderCaches()
+	H.eq(next(c.spriteCache), nil, label .. ": sprite cache drained")
+	H.eq(next(c.hudCache), nil, label .. ": HUD cache drained")
+	H.eq(next(c.footerCache), nil, label .. ": footer cache drained")
+	H.eq(next(c.drawSheetValid), nil, label .. ": sheet cache drained")
+	H.eq(Bg.PooledCount(), 0, label .. ": bg job pool empty")
+	local mem = Play._GetMemStats()
+	H.check(mem.baselineKB > 0, label .. ": baseline lua KB recorded")
+	H.check(mem.luaKB > 0, label .. ": lua KB recorded")
+end
+
 -- ---------------------------------------------------------- command/config
 env.command("/fpttouhou gc")
-H.check(H.findMessage(env, "GC: delay=60s pending=false") ~= nil, "gc status prints delay/pending")
+H.check(H.findMessage(env, "GC: delay=0s pending=false") ~= nil, "gc status prints default delay 0/pending")
 env.command("/fpttouhou gc bogus")
 H.check(H.findMessage(env, "usage: /fpttouhou gc") ~= nil, "gc invalid usage")
 env.command("/fpttouhou gc -5")
@@ -159,6 +203,15 @@ H.eq(Play.GetGCDelay(), 0.5, "GC delay updated in runtime")
 H.eq(db.play.gcDelay, 0.5, "GC delay persisted in SavedVariables")
 env.command("/fpttouhou gc now")
 H.check(H.findMessage(env, "Close the play window") ~= nil, "gc now refused while window open")
+env.command("/fpttouhou mem")
+local memMsg = H.findMessage(env, "Mem: luaKB=")
+H.check(memMsg ~= nil, "/fpttouhou mem prints memory summary")
+H.contains(memMsg, "baselineKB=", "mem summary has baselineKB")
+H.contains(memMsg, "liveFrames=", "mem summary has liveFrames")
+H.contains(memMsg, "liveRegions=", "mem summary has liveRegions")
+H.contains(memMsg, "liveTextures=", "mem summary has liveTextures")
+env.command("/fpttouhou gc 0")
+H.check(H.findMessage(env, "GC delay set to 0s") ~= nil, "reset delay to 0")
 H.assertSerializable(db, "DB after gc config")
 
 -- ---------------------------------------------------------- menu close path
@@ -171,26 +224,28 @@ Play.RefreshMenu()
 H.eq(Play.GetStage(), 2, "stage 2 selected")
 local menuBefore = menuSnapshot()
 H.contains(menuBefore.title, "STAGE 2", "menu title before close")
-local poolTableBefore = Play._GetTexturePools()
-local np0, nt0, npaths0 = poolStats()
-H.check(np0 > 0 and nt0 > 0, "pools prewarmed on menu open")
-local warmTableBefore = Play._GetWarmTextures()
-local warmCount0 = countKeys(warmTableBefore)
-H.check(warmCount0 > 0, "warm textures created on menu open")
+H.eq(next(Play._GetTexturePools()), nil, "menu open prewarms no pools")
+local np0, nt0 = poolStats()
+H.eq(np0, 0, "no pools on menu open")
+H.eq(nt0, 0, "no pooled textures on menu open")
+local warmCount0 = countKeys(Play._GetWarmTextures())
+H.check(warmCount0 > 0, "warm stage sheet textures created on menu open")
 local warmSamplePath
-for _, tex in pairs(warmTableBefore) do warmSamplePath = tex; break end
+for _, tex in pairs(Play._GetWarmTextures()) do warmSamplePath = tex; break end
 H.check(warmSamplePath ~= nil and warmSamplePath.path ~= nil, "warm texture bound")
 Replay.Clear(db)
 T.Save.Clear(db)
-local g0 = Play._GetGCState()
-H.eq(g0.runs, 0, "no GC yet")
+local runs0 = Play.GetGCState().runs
 
--- Menu card Close button closes without a run save and schedules delayed GC.
+-- Menu card Close button releases immediately and persists selection/settings.
 Play._GetButtons().close:Click()
 H.check(not Play.IsShown(), "card Close hides play window")
 H.eq(Play._GetPhase(), "hidden", "phase hidden after card Close")
-H.check(Play.IsGCPending(), "menu close schedules GC")
-H.eq(Play.GetGCState().elapsed, 0, "GC elapsed starts at 0")
+H.eq(Play.GetGCState().runs, runs0 + 1, "immediate release/GC ran on close")
+H.check(Play.GetGCState().last ~= nil and Play.GetGCState().last.reason == "close", "last GC reason close")
+H.check(Play.GetGCState().last.warm > 0, "menu close freed warm textures")
+H.eq(warmSamplePath.path, nil, "released warm texture SetTexture(nil)")
+H.eq(warmSamplePath.parent, nil, "released warm texture detached from parent")
 H.eq(db.play.stage, 2, "stage selection persisted on close")
 H.eq(db.play.difficulty, 2, "difficulty persisted on close")
 H.eq(db.play.character, 1, "character persisted on close")
@@ -199,114 +254,19 @@ H.eq(db.play.music, false, "music setting persisted on close")
 H.eq(db.play.sfx, false, "sfx setting persisted on close")
 H.eq(db.play.save, nil, "menu close writes no run save")
 H.eq(#Replay.List(db), 0, "menu close writes no replay")
+assertClosed("menu close")
 H.assertSerializable(db, "DB after menu close")
 
--- No GC before the configured delay; pools/textures stay bound.
-env.step(0.1); env.step(0.1); env.step(0.1); env.step(0.1)
-local gp = Play._GetGCState()
-H.eq(gp.runs, 0, "no GC before delay")
-H.check(gp.pending, "GC still pending before delay")
-H.near(gp.elapsed, 0.4, 1e-6, "GC elapsed tracks closed time")
-local np1, nt1, npaths1 = poolStats()
-H.eq(np1, np0, "pool count unchanged before delay")
-H.eq(nt1, nt0, "pool texture count unchanged before delay")
-H.eq(npaths1, npaths0, "pool texture bindings unchanged before delay")
-H.eq(Play._GetTexturePools(), poolTableBefore, "same pools table before delay")
-H.check(warmSamplePath.path ~= nil, "warm texture still bound before delay")
-H.check(Bg.PooledCount() == 0, "no bg jobs in menu")
-
--- Reopen before the delay cancels GC and reuses everything as-is.
-H.check(Play.Open(), "reopen before delay")
+-- Reopen after immediate release rebuilds identical menu state.
+H.check(Play.Open(), "reopen after menu close")
 H.eq(Play._GetPhase(), "menu", "reopens into menu")
-local gr = Play._GetGCState()
-H.eq(gr.runs, 0, "reopen before delay runs no GC")
-H.eq(gr.pending, false, "reopen clears pending GC")
-H.eq(Play._GetTexturePools(), poolTableBefore, "reopen before delay reuses pools table")
-H.eq(poolStats(), np0, "reopen keeps pool count")
-H.eq(select(2, poolStats()), nt0, "reopen keeps pooled texture count")
-H.eq(countKeys(Play._GetWarmTextures()), warmCount0, "reopen keeps warm textures")
-assertMenuEqual(menuBefore, menuSnapshot(), "menu reopen before delay")
-hoverCheck(Play._GetButtons().resume, "menu before-delay")
+H.eq(select(1, poolStats()), 0, "reopen menu still prewarms no pools")
+H.check(countKeys(Play._GetWarmTextures()) > 0, "warm textures rebuilt after release")
+assertMenuEqual(menuBefore, menuSnapshot(), "menu reopen after close")
+hoverCheck(Play._GetButtons().resume, "menu after reopen")
 H.assertSerializable(db, "DB after before-delay reopen")
 
--- Closing again restarts the idle timer; after the full delay GC drains.
-Play._GetButtons().closeFooter:Click()
-H.check(not Play.IsShown(), "footer Close hides play window")
-H.eq(Play.GetGCState().elapsed, 0, "re-close resets GC timer")
-H.check(Play.IsGCPending(), "re-close schedules GC")
-local poolFirstKey, poolFirstTex
-for key, pool in pairs(Play._GetTexturePools()) do
-	poolFirstKey = key
-	poolFirstTex = pool.items[1]
-	break
-end
-H.check(poolFirstKey ~= nil and poolFirstTex ~= nil, "captured pooled texture reference")
-for i = 1, 4 do env.step(0.1) end
-H.eq(Play.GetGCState().runs, 0, "timer reset means no GC at old deadline")
-env.step(0.11)
-local gm = Play._GetGCState()
-H.eq(gm.runs, 1, "GC ran after full delay while closed")
-H.eq(gm.pending, false, "pending cleared after GC")
-H.check(gm.last ~= nil and gm.last.reason == "idle", "last GC reason idle")
-H.check(gm.last.pools > 0, "freed pools reported")
-H.check(gm.last.textures > 0, "freed textures reported")
-H.check(gm.last.warm > 0, "freed warm textures reported")
-H.eq(gm.livePools, 0, "no live pools after menu GC")
-H.eq(gm.liveTextures, 0, "no live pooled textures after menu GC")
-H.eq(gm.warmTextures, 0, "no live warm textures after menu GC")
-H.eq(gm.freedPools, gm.last.pools, "cumulative freedPools")
-H.eq(gm.freedTextures, gm.last.textures, "cumulative freedTextures")
-H.eq(gm.freedWarm, gm.last.warm, "cumulative freedWarm")
-H.eq(next(Play._GetTexturePools()), nil, "pools map drained")
-local cAfter = Play._GetRenderCaches()
-H.eq(cAfter.allPoolCount, 0, "allPoolCount drained")
-H.eq(next(cAfter.allPools), nil, "allPools drained")
-H.eq(next(cAfter.poolLookup), nil, "poolLookup drained")
-H.eq(next(Play._GetWarmTextures()), nil, "warmTextures drained")
-H.eq(poolFirstTex.path, nil, "old pooled texture SetTexture(nil)")
-H.check(not poolFirstTex._shown, "old pooled texture unshown")
-H.eq(warmSamplePath.path, nil, "old warm texture SetTexture(nil)")
-H.eq(Play._GetStage(), nil, "cached stage data released")
-H.eq(Anm.IsLoaded(), false, "ANM file cache released")
-H.eq(Bg.PooledCount(), 0, "BG job pool empty")
-H.eq(gm.spriteFiles, 0, "sprite cache drained")
-H.eq(gm.sheetEntries, 0, "sheet cache drained")
-H.eq(gm.hudKeys, 0, "HUD cache drained")
-H.eq(gm.footerKeys, 0, "footer cache drained")
-H.eq(next(cAfter.spriteCache), nil, "sprite cache table empty")
-H.eq(next(cAfter.hudCache), nil, "hud cache table empty")
-H.eq(next(cAfter.footerCache), nil, "footer cache table empty")
-
-env.command("/fpttouhou gc status")
-local gcMsg = H.findMessage(env, "GC: delay=")
-H.check(gcMsg ~= nil, "gc status command after GC")
-H.contains(gcMsg, "runs=1", "gc status reports runs")
-H.contains(gcMsg, "freedPools=", "gc status reports freed pools")
-H.contains(gcMsg, "freedTextures=", "gc status reports freed textures")
-H.contains(Play.GetPerfSummary(), "gcRuns=1", "perf summary reports gcRuns")
-H.contains(Play.GetPerfSummary(), "gcFreedPools=", "perf summary reports freed pools")
-
--- Reopen after GC rebuilds pools/warm textures and the exact menu state.
-H.check(Play.Open(), "reopen after GC")
-H.eq(Play._GetPhase(), "menu", "menu after GC reopen")
-local gAgain = Play._GetGCState()
-H.eq(gAgain.runs, 1, "reopen after GC does not run GC again")
-H.eq(gAgain.pending, false, "reopen after GC leaves no pending timer")
-local np2, nt2, npaths2 = poolStats()
-H.check(np2 > 0 and nt2 > 0, "pools rebuilt after GC")
-H.check(npaths2 > 0, "rebuilt pools bound to textures")
-H.check(countKeys(Play._GetWarmTextures()) > 0, "warm textures rebuilt after GC")
-H.check(Play._GetTexturePools() ~= poolTableBefore, "rebuilt pool table is new")
-H.check(cAfter ~= nil, "render caches table still accessible")
-H.check(countKeys(Play._GetRenderCaches().drawSheetValid) > 0, "sheet cache rebuilt")
-H.check(Play._GetRenderCaches().allPoolCount > 0, "allPools rebuilt")
-H.check(next(Play._GetRenderCaches().poolLookup) ~= nil, "poolLookup rebuilt")
-assertMenuEqual(menuBefore, menuSnapshot(), "menu reopen after GC")
-hoverCheck(Play._GetButtons().resume, "menu after-GC")
-hoverCheck(Play._GetButtons().continue, "menu after-GC continue")
-H.assertSerializable(db, "DB after menu GC reopen")
-
--- ------------------------------------------------- gameplay close + GC parity
+-- ------------------------------------------------- gameplay close + parity
 Settings.SetBool("music", true)
 Settings.SetBool("sfx", true)
 Play.SetStage(1)
@@ -324,9 +284,7 @@ local sim, combat = Play._GetSim(), Play._GetCombat()
 combat.godMode = true
 sim.autoAdvanceDialogue = true
 env.keyDown(frame, "Z")
-for i = 1, 1000 do
-	env.step(1 / 60)
-end
+for i = 1, 1000 do env.step(1 / 60) end
 env.keyUp(frame, "Z")
 H.eq(Play._GetPhase(), "playing", "still playing after 1000 ticks")
 H.check(combat.activeEnemyBullets > 0, "gameplay has active enemy bullets")
@@ -340,7 +298,6 @@ sim.player.bombs = 1
 sim.power = 96
 sim.playerPower = 96
 sim.graze = 77
--- Settle one frame, then capture deterministic steady render stats/draws.
 Play.Render()
 Play.Render()
 local beforeState = {
@@ -348,23 +305,17 @@ local beforeState = {
 	score = sim.score, lives = sim.player.lives, bombs = sim.player.bombs,
 	power = sim.power, playerX = sim.player.x, playerY = sim.player.y,
 }
-local preStats = {}
-for k, v in pairs(Play._GetRenderStats()) do
-	if type(v) == "number" or type(v) == "boolean" then preStats[k] = v end
-end
-local preDraws = drawDescriptors()
-H.check(#preDraws > 0, "gameplay frame has drawn textures")
+local baselineDraws = drawDescriptors()
+H.check(#baselineDraws > 0, "gameplay frame has drawn textures")
+local baselineStats = captureStats()
 M.ResetCounters()
 Play.Render()
-local preMock = {
+local baselineMock = {
 	texture = M.textureCalls, texcoord = M.texcoordCalls, point = M.pointCalls,
 	text = M.textCalls, blend = M.blendCalls, rotate = M.rotationCalls,
 }
-local preSteadyStats = {}
-for k, v in pairs(Play._GetRenderStats()) do
-	if type(v) == "number" or type(v) == "boolean" then preSteadyStats[k] = v end
-end
-H.eq(preSteadyStats.apiPoint or 0, 0, "pre-close steady frame no point churn")
+local baselineSteadyStats = captureStats()
+H.eq(baselineSteadyStats.apiPoint or 0, 0, "steady frame no point churn")
 local preSpriteFiles = Play._GetGCState().spriteFiles
 H.check(preSpriteFiles > 0, "sprite cache populated during gameplay")
 local preBgJobs = Bg.PooledCount()
@@ -372,15 +323,23 @@ H.check(preBgJobs > 0, "background job pool populated during gameplay")
 local preHud = Play._GetGCState().hudKeys
 H.check(preHud > 0, "HUD cache populated during gameplay")
 local liveBeforeClose = Play._GetGCState().livePools
-H.check(liveBeforeClose > 0, "live pools before gameplay close")
-local poolsBeforeGameplayClose = Play._GetTexturePools()
+H.check(liveBeforeClose > 0, "lazy pools exist during gameplay")
+local texBeforeClose = Play._GetGCState().liveTextures
+H.check(texBeforeClose > 0 and texBeforeClose < 1100, "lazy pool texture count bounded, got " .. tostring(texBeforeClose))
+local oldPoolKey, oldPoolTex
+for key, pool in pairs(Play._GetTexturePools()) do
+	oldPoolKey = key
+	oldPoolTex = pool.items[1]
+	break
+end
+H.check(oldPoolKey ~= nil and oldPoolTex ~= nil, "captured pooled texture reference")
+local runsBeforeGameplayClose = Play.GetGCState().runs
 
--- Gameplay footer Close button: saves checkpoint + replay + settings.
+-- Gameplay footer Close: saves checkpoint + replay + settings, releases at once.
 Play._GetButtons().closeFooter:Click()
 H.check(not Play.IsShown(), "gameplay close hides window")
 H.eq(Play._GetPhase(), "hidden", "gameplay close phase hidden")
-H.check(Play.IsGCPending(), "gameplay close schedules GC")
-H.eq(Play.GetGCState().elapsed, 0, "gameplay close starts GC timer at 0")
+H.eq(Play.GetGCState().runs, runsBeforeGameplayClose + 1, "immediate release/GC ran on gameplay close")
 local saved = db.play.save
 H.check(saved ~= nil, "gameplay close wrote run save")
 H.eq(saved.version, 2, "gameplay close save v2")
@@ -402,171 +361,82 @@ H.eq(db.play.character, 0, "gameplay close persisted character")
 H.eq(db.play.shot, 0, "gameplay close persisted shot")
 H.eq(db.play.music, true, "gameplay close persisted music setting")
 H.eq(db.play.sfx, true, "gameplay close persisted sfx setting")
+local gGame = Play.GetGCState()
+H.check(gGame.freedPools >= liveBeforeClose, "gameplay close freed pools")
+H.check(gGame.freedTextures >= texBeforeClose, "gameplay close freed pooled textures")
+H.check(gGame.freedWarm > 0, "gameplay close freed warm textures")
+H.check(gGame.freedSpriteFiles > 0, "gameplay close freed sprite cache files")
+H.check(gGame.freedBgJobs > 0, "gameplay close freed background job tables")
+H.check(gGame.freedSheetEntries > 0, "gameplay close freed sheet cache entries")
+H.check(gGame.freedHudKeys > 0, "gameplay close freed HUD cache keys")
+H.eq(oldPoolTex.path, nil, "old pooled texture SetTexture(nil)")
+H.eq(oldPoolTex.parent, nil, "old pooled texture detached from layer frame")
+H.check(not oldPoolTex._shown, "old pooled texture unshown")
+assertClosed("gameplay close")
 H.assertSerializable(db, "DB after gameplay close")
 
--- No GC before delay; caches still alive.
-env.step(0.1); env.step(0.1); env.step(0.1); env.step(0.1)
-H.eq(Play.GetGCState().runs, 1, "no gameplay GC before delay")
-local livePoolsDuring = Play._GetGCState().livePools
-H.eq(livePoolsDuring, liveBeforeClose, "pools retained before gameplay GC delay")
-H.eq(Play._GetTexturePools(), poolsBeforeGameplayClose, "same pools table before gameplay GC delay")
-H.eq(Play._GetGCState().spriteFiles, preSpriteFiles, "sprite cache retained before delay")
-H.eq(Bg.PooledCount(), preBgJobs, "bg jobs retained before delay")
-
--- Reopen before the delay (no GC): cancel timer, reuse caches, Resume Run
--- baseline frame for the post-GC parity comparison.
-H.check(Play.Open(), "reopen before delay after gameplay close")
-H.eq(Play._GetPhase(), "menu", "menu after gameplay close reopen before delay")
-H.eq(Play.GetGCState().pending, false, "reopen before delay cancels gameplay GC")
-H.eq(Play.GetGCState().runs, 1, "no GC on gameplay reopen before delay")
-H.eq(Play._GetTexturePools(), poolsBeforeGameplayClose, "reopen before delay reuses gameplay pools")
-H.contains(Play._GetOverlayDesc(), "Saved run: Stage 1  -  Normal  -  ReimuA", "menu saved run before GC")
-H.contains(Play._GetOverlayDesc(), "Tick " .. tostring(beforeState.tick), "menu saved tick before GC")
+-- Reopen after immediate release: Resume Run restores exact tick/state and
+-- renders the identical frame as the pre-close baseline.
+H.check(Play.Open(), "reopen Stage 1 after gameplay close")
+H.eq(Play._GetPhase(), "menu", "menu after gameplay reopen")
+local menuAfterGame = menuSnapshot()
+H.contains(menuAfterGame.desc, "Saved run: Stage 1  -  Normal  -  ReimuA", "menu saved run summary after release")
+H.contains(menuAfterGame.desc, "Tick " .. tostring(beforeState.tick), "menu saved tick after release")
+H.eq(menuAfterGame.continueShown, true, "Resume Run shown after release")
+H.check(countKeys(Play._GetWarmTextures()) > 0, "warm textures rebuilt after gameplay release")
 Play._GetButtons().continue:Click()
-H.eq(Play._GetPhase(), "playing", "Resume Run before GC playing")
-local bsim, bcombat = Play._GetSim(), Play._GetCombat()
-H.eq(bsim.tick, beforeState.tick, "before-GC resumed tick matches")
-H.eq(bsim.timelineTime, beforeState.timelineTime, "before-GC resumed timeline matches")
-H.eq(bsim.rngSeed, beforeState.rngSeed, "before-GC resumed RNG seed matches")
-H.eq(bsim.score, beforeState.score, "before-GC resumed score matches")
-H.eq(bsim.player.lives, beforeState.lives, "before-GC resumed lives matches")
-H.eq(bsim.player.bombs, beforeState.bombs, "before-GC resumed bombs matches")
-H.eq(bsim.power, beforeState.power, "before-GC resumed power matches")
-H.near(bsim.player.x, beforeState.playerX, 1e-9, "before-GC resumed player x")
-H.near(bsim.player.y, beforeState.playerY, 1e-9, "before-GC resumed player y")
-H.check(Play._GetVisual() ~= nil, "before-GC resumed visual exists")
-H.check(Anm.IsLoaded(), true, "ANM cache loaded on before-GC resume")
-H.check(bcombat ~= nil, "combat present on resume")
-bsim = Play._GetSim()
-local baselineState = {
-	tick = bsim.tick, timelineTime = bsim.timelineTime, rngSeed = bsim.rngSeed,
-	score = bsim.score, lives = bsim.player.lives, bombs = bsim.player.bombs,
-	power = bsim.power, playerX = bsim.player.x, playerY = bsim.player.y,
-}
-H.eq(baselineState.tick, beforeState.tick, "baseline resume at same tick")
+H.eq(Play._GetPhase(), "playing", "Resume Run after release playing")
+local rsim, rcombat = Play._GetSim(), Play._GetCombat()
+H.eq(rsim.tick, beforeState.tick, "resumed tick matches")
+H.eq(rsim.timelineTime, beforeState.timelineTime, "resumed timeline matches")
+H.eq(rsim.rngSeed, beforeState.rngSeed, "resumed RNG seed matches")
+H.eq(rsim.score, beforeState.score, "resumed score matches")
+H.eq(rsim.player.lives, beforeState.lives, "resumed lives matches")
+H.eq(rsim.player.bombs, beforeState.bombs, "resumed bombs matches")
+H.eq(rsim.power, beforeState.power, "resumed power matches")
+H.near(rsim.player.x, beforeState.playerX, 1e-9, "resumed player x")
+H.near(rsim.player.y, beforeState.playerY, 1e-9, "resumed player y")
+H.check(Play._GetVisual() ~= nil, "resumed visual rebuilt")
+H.check(Anm.IsLoaded(), true, "ANM cache reloaded on resume")
 Play.Render()
 Play.Render()
 local baselineDraws = drawDescriptors()
-H.check(#baselineDraws > 0, "baseline resume frame has drawn textures")
-local baselineStats = {}
-for k, v in pairs(Play._GetRenderStats()) do
-	if type(v) == "number" or type(v) == "boolean" then baselineStats[k] = v end
-end
+H.check(#baselineDraws > 0, "resumed frame has drawn textures")
+local baselineStats = captureStats()
 M.ResetCounters()
 Play.Render()
 local baselineMock = {
 	texture = M.textureCalls, texcoord = M.texcoordCalls, point = M.pointCalls,
 	text = M.textCalls, blend = M.blendCalls, rotate = M.rotationCalls,
 }
-local baselineSteadyStats = {}
-for k, v in pairs(Play._GetRenderStats()) do
-	if type(v) == "number" or type(v) == "boolean" then baselineSteadyStats[k] = v end
-end
-H.eq(baselineSteadyStats.apiPoint or 0, 0, "baseline resume steady frame no point churn")
+local baselineSteadyStats = captureStats()
+H.eq(baselineSteadyStats.apiPoint or 0, 0, "resumed baseline steady frame no point churn")
 
--- Close #2 at the new tick, check timer/no-GC, then reopen before delay to
--- capture the saved menu snapshot at this exact tick.
+-- Close the resumed run immediately (releases every texture/cache again),
+-- reopen, resume the same checkpoint and compare the rendered frame/calls.
 Play._GetButtons().closeFooter:Click()
 H.check(not Play.IsShown(), "second gameplay close hides window")
-H.check(Play.IsGCPending(), "second gameplay close schedules GC")
-H.eq(Play.GetGCState().elapsed, 0, "second gameplay close resets GC timer")
-saved = db.play.save
-H.check(saved ~= nil, "second close save exists")
-H.eq(saved.reason, "close", "second close save reason")
-H.eq(saved.tick, baselineState.tick, "second close saves baseline tick")
-H.eq(saved.score, baselineState.score, "second close saves baseline score")
-H.eq(#Replay.List(db), 1, "zero-step resumed close writes no duplicate replay")
-H.eq(Replay.List(db)[1].reason, "closed", "original replay preserved")
-for i = 1, 4 do env.step(0.1) end
-H.eq(Play.GetGCState().runs, 1, "no GC before delay after second gameplay close")
-H.check(Play._GetGCState().livePools > 0, "pools retained before second delay expiry")
-H.check(Play._GetGCState().spriteFiles > 0, "sprite cache retained before second delay expiry")
-H.check(Bg.PooledCount() > 0, "bg jobs retained before second delay expiry")
-H.check(Play._GetGCState().hudKeys > 0, "HUD cache retained before second delay expiry")
-H.check(Play.Open(), "reopen before delay after second gameplay close")
-H.eq(Play.GetGCState().pending, false, "reopen cancels second-close GC timer")
-H.eq(Play.GetGCState().runs, 1, "reopen before delay runs no GC")
-H.eq(Play._GetTexturePools(), poolsBeforeGameplayClose, "pools still reused on second reopen")
-local menuFinalBeforeGC = menuSnapshot()
-H.contains(menuFinalBeforeGC.desc, "Tick " .. tostring(baselineState.tick), "menu shows baseline saved tick")
-H.eq(menuFinalBeforeGC.continueShown, true, "Resume Run shown at baseline tick")
-
--- Menu close schedules a fresh idle timer without touching save/replays.
-Play._GetButtons().closeFooter:Click()
-H.check(not Play.IsShown(), "menu close after baseline hides window")
-H.check(Play.IsGCPending(), "menu close schedules GC")
-H.eq(Play.GetGCState().elapsed, 0, "menu close resets timer")
-H.eq(db.play.save.tick, baselineState.tick, "menu close keeps saved tick")
-H.eq(#Replay.List(db), 1, "menu close writes no extra replay")
-for i = 1, 4 do env.step(0.1) end
-H.eq(Play.GetGCState().runs, 1, "no GC before menu-close delay expiry")
-env.step(0.11)
-
--- After delay, GC frees full gameplay caches.
-local gGame = Play._GetGCState()
-H.eq(gGame.runs, 2, "gameplay GC ran after delay")
-H.check(gGame.last.pools > 0, "gameplay GC freed pools")
-H.check(gGame.last.textures > 0, "gameplay GC freed textures")
-H.check(gGame.last.warm > 0, "gameplay GC freed warm textures")
-H.check(gGame.last.spriteFiles > 0, "gameplay GC freed sprite cache files")
-H.check(gGame.last.bgJobs > 0, "gameplay GC freed background job tables")
-H.check(gGame.last.hudKeys > 0, "gameplay GC freed HUD cache keys")
-H.check(gGame.last.sheetEntries > 0, "gameplay GC freed sheet cache entries")
-H.eq(gGame.livePools, 0, "gameplay GC drained pools")
-H.eq(gGame.liveTextures, 0, "gameplay GC drained pooled textures")
-H.eq(gGame.warmTextures, 0, "gameplay GC drained warm textures")
-H.eq(gGame.spriteFiles, 0, "gameplay GC drained sprite cache")
-H.eq(gGame.bgJobs, 0, "gameplay GC drained background jobs")
-H.eq(gGame.hudKeys, 0, "gameplay GC drained HUD cache")
-H.eq(gGame.footerKeys, 0, "gameplay GC drained footer cache")
-H.eq(gGame.sheetEntries, 0, "gameplay GC drained sheet cache")
-H.eq(Anm.IsLoaded(), false, "gameplay GC released ANM cache")
-H.eq(Play._GetStage(), nil, "gameplay GC released stage cache")
-H.eq(Play._GetVisual(), nil, "gameplay GC visual cleared")
-H.eq(Play._GetSim(), nil, "gameplay GC sim cleared")
-
--- Reopen after GC: rebuilt menu matches the before-GC menu snapshot.
-H.check(Play.Open(), "reopen Stage 1 after gameplay GC")
-H.eq(Play._GetPhase(), "menu", "menu after gameplay GC")
-local menuAfterGame = menuSnapshot()
-assertMenuEqual(menuFinalBeforeGC, menuAfterGame, "menu after gameplay GC")
-H.contains(menuAfterGame.title, "STAGE 1", "menu title after gameplay GC")
-H.contains(menuAfterGame.desc, "Saved run: Stage 1  -  Normal  -  ReimuA", "menu saved run summary after GC")
-H.contains(menuAfterGame.desc, "Tick " .. tostring(baselineState.tick), "menu saved tick after GC")
-H.eq(menuAfterGame.continueShown, true, "Resume Run shown after GC")
-H.eq(menuAfterGame.continueLabel, "Resume Run", "Resume Run label after GC")
-H.contains(menuAfterGame.status, "Resume Run", "footer mentions Resume Run after GC")
-H.check(poolStats() > 0, "pools rebuilt after gameplay GC")
-H.check(countKeys(Play._GetWarmTextures()) > 0, "warm textures rebuilt after gameplay GC")
-H.check(countKeys(Play._GetRenderCaches().drawSheetValid) > 0, "sheet cache rebuilt after gameplay GC")
-hoverCheck(Play._GetButtons().continue, "post-GC Resume Run")
-hoverCheck(Play._GetButtons().resume, "post-GC Start")
-H.assertSerializable(db, "DB after gameplay GC reopen")
-
--- Resume Run after GC restores the exact tick/state and renders the same
--- frame as the before-GC Resume Run baseline (stats + mock draw properties).
+assertClosed("second gameplay close")
+H.assertSerializable(db, "DB after second gameplay close")
+H.check(Play.Open(), "reopen after second gameplay close")
+H.eq(Play._GetPhase(), "menu", "menu after second gameplay reopen")
 Play._GetButtons().continue:Click()
-H.eq(Play._GetPhase(), "playing", "Resume Run after GC playing")
-local rsim, rcombat = Play._GetSim(), Play._GetCombat()
-H.eq(rsim.tick, baselineState.tick, "resumed tick matches")
-H.eq(rsim.timelineTime, baselineState.timelineTime, "resumed timeline matches")
-H.eq(rsim.rngSeed, baselineState.rngSeed, "resumed RNG seed matches")
-H.eq(rsim.score, baselineState.score, "resumed score matches")
-H.eq(rsim.player.lives, baselineState.lives, "resumed lives matches")
-H.eq(rsim.player.bombs, baselineState.bombs, "resumed bombs matches")
-H.eq(rsim.power, baselineState.power, "resumed power matches")
-H.near(rsim.player.x, baselineState.playerX, 1e-9, "resumed player x")
-H.near(rsim.player.y, baselineState.playerY, 1e-9, "resumed player y")
-H.check(Play._GetVisual() ~= nil, "resumed visual rebuilt")
-H.check(Anm.IsLoaded(), true, "ANM cache reloaded on resume")
+H.eq(Play._GetPhase(), "playing", "second Resume Run playing")
+local rsim2 = Play._GetSim()
+H.eq(rsim2.tick, beforeState.tick, "second resumed tick matches")
+H.eq(rsim2.timelineTime, beforeState.timelineTime, "second resumed timeline matches")
+H.eq(rsim2.rngSeed, beforeState.rngSeed, "second resumed RNG seed matches")
+H.eq(rsim2.score, beforeState.score, "second resumed score matches")
+H.eq(rsim2.player.lives, beforeState.lives, "second resumed lives matches")
+H.eq(rsim2.player.bombs, beforeState.bombs, "second resumed bombs matches")
+H.eq(rsim2.power, beforeState.power, "second resumed power matches")
+H.near(rsim2.player.x, beforeState.playerX, 1e-9, "second resumed player x")
+H.near(rsim2.player.y, beforeState.playerY, 1e-9, "second resumed player y")
 Play.Render()
 Play.Render()
 local postDraws = drawDescriptors()
-assertDescriptorsEqual(baselineDraws, postDraws, "post-GC resume")
-local postSteadyStats = {}
-for k, v in pairs(Play._GetRenderStats()) do
-	if type(v) == "number" or type(v) == "boolean" then postSteadyStats[k] = v end
-end
+assertDescriptorsEqual(baselineDraws, postDraws, "post-release resume")
+local postStats = captureStats()
 local statKeys = {
 	"drawCalls", "bgCells", "bgDrawn", "bgFogAdd", "bgVisible", "bgCoarsened", "bgDropped",
 	"bgRefined", "bgCulled", "bgInstCulled", "enemyBullets", "items", "enemies",
@@ -577,48 +447,46 @@ local statKeys = {
 	"apiPoint", "apiSize", "apiTexCoord", "apiColor", "apiBlend", "apiRotate",
 	"apiShow", "apiHide",
 }
-assertStatsEqual(baselineStats, postSteadyStats, statKeys, "post-GC resume stats")
-assertStatsEqual(baselineSteadyStats, postSteadyStats,
+assertStatsEqual(baselineStats, postStats, statKeys, "post-release resume stats")
+assertStatsEqual(baselineSteadyStats, postStats,
 	{ "drawCalls", "bgCells", "bgDrawn", "enemyBullets", "items", "enemies",
 		"player", "playerBullets", "lasers", "effects", "apiPoint", "apiSize",
 		"apiTexCoord", "apiColor", "apiBlend", "apiRotate", "apiShow", "apiHide",
 		"textUpdates", "hudFormats" },
-	"post-GC steady stats")
+	"post-release steady stats")
 M.ResetCounters()
 Play.Render()
-H.eq(M.textureCalls, baselineMock.texture, "post-GC steady mock texture calls")
-H.eq(M.texcoordCalls, baselineMock.texcoord, "post-GC steady mock texcoord calls")
-H.eq(M.pointCalls, baselineMock.point, "post-GC steady mock point calls")
-H.eq(M.textCalls, baselineMock.text, "post-GC steady mock text calls")
-H.eq(M.blendCalls, baselineMock.blend, "post-GC steady mock blend calls")
-H.eq(M.rotationCalls, baselineMock.rotate, "post-GC steady mock rotation calls")
-H.assertSerializable(db, "DB after resume post-GC")
+H.eq(M.textureCalls, baselineMock.texture, "post-release steady mock texture calls")
+H.eq(M.texcoordCalls, baselineMock.texcoord, "post-release steady mock texcoord calls")
+H.eq(M.pointCalls, baselineMock.point, "post-release steady mock point calls")
+H.eq(M.textCalls, baselineMock.text, "post-release steady mock text calls")
+H.eq(M.blendCalls, baselineMock.blend, "post-release steady mock blend calls")
+H.eq(M.rotationCalls, baselineMock.rotate, "post-release steady mock rotation calls")
+H.assertSerializable(db, "DB after resume post-release")
 
 -- ------------------------------------------------------- pause close path
--- Pause, then close via /fpttouhou close: same close persistence/timer.
 for i = 1, 10 do env.step(1 / 60) end
 H.eq(Play._GetPhase(), "playing", "still playing before pause")
-rsim.score = 222222
-rsim.guiScore = 222222
-rsim.player.lives = 2
-rsim.player.bombs = 2
-rsim.power = 80
-rsim.playerPower = 80
-local pausedTick = rsim.tick
+local pauseSim = Play._GetSim()
+pauseSim.score = 222222
+pauseSim.guiScore = 222222
+pauseSim.player.lives = 2
+pauseSim.player.bombs = 2
+pauseSim.power = 80
+pauseSim.playerPower = 80
+local pausedTick = pauseSim.tick
 Play._GetButtons().pause:Click()
 H.eq(Play._GetPhase(), "paused", "paused via footer Pause")
 H.check(not Play._IsCapturing(), "pause releases keyboard")
 H.eq(db.play.save.reason, "pause", "pause save reason")
 H.eq(db.play.save.tick, pausedTick, "pause save tick")
-local poolsBeforePauseClose = Play._GetTexturePools()
-local livePausePools = Play._GetGCState().livePools
 local replayCountBeforePauseClose = #Replay.List(db)
+local runsBeforePauseClose = Play.GetGCState().runs
 env.command("/fpttouhou close")
 H.check(not Play.IsShown(), "/fpttouhou close closes play window")
 H.eq(Play._GetPhase(), "hidden", "/fpttouhou close hides phase")
 H.check(H.findMessage(env, "Play window closed; SavedVariables updated") ~= nil, "close command message")
-H.check(Play.IsGCPending(), "pause close schedules GC")
-H.eq(Play.GetGCState().elapsed, 0, "pause close resets GC timer")
+H.eq(Play.GetGCState().runs, runsBeforePauseClose + 1, "pause close immediate release ran")
 saved = db.play.save
 H.check(saved ~= nil, "pause close leaves save")
 H.eq(saved.reason, "close", "pause close updates reason close")
@@ -630,37 +498,16 @@ H.eq(saved.power, 80, "pause close keeps power")
 H.eq(replayCountBeforePauseClose, 1, "one replay before pause close")
 H.eq(#Replay.List(db), 2, "pause close committed replay")
 H.eq(Replay.List(db)[2].reason, "closed", "pause close replay reason closed")
+assertClosed("pause close")
 H.assertSerializable(db, "DB after pause close")
-
--- No GC before the delay; pools stay alive; after delay GC runs and the
--- paused close save/menu still reopen cleanly.
-env.step(0.1); env.step(0.1)
-H.eq(Play.GetGCState().runs, 2, "no GC before delay on pause close")
-H.eq(Play._GetTexturePools(), poolsBeforePauseClose, "pause close keeps same pools before delay")
-H.eq(Play._GetGCState().livePools, livePausePools, "live pools unchanged before pause GC delay")
-env.step(0.31)
-local gPause = Play.GetGCState()
-H.eq(gPause.runs, 3, "pause close GC ran after delay")
-H.eq(gPause.pending, false, "pause close GC clears pending")
-H.eq(gPause.livePools, 0, "pause close GC drained pools")
-H.eq(gPause.liveTextures, 0, "pause close GC drained textures")
-H.eq(gPause.warmTextures, 0, "pause close GC drained warm textures")
-H.check(gPause.last.spriteFiles > 0, "pause close GC freed sprite cache files")
-H.check(gPause.last.bgJobs > 0, "pause close GC freed bg job tables")
-H.check(gPause.last.hudKeys > 0, "pause close GC freed HUD cache")
-H.check(Play.Open(), "reopen after pause-close GC")
-H.eq(Play._GetPhase(), "menu", "menu after pause-close GC")
-H.eq(Play.GetGCState().runs, 3, "reopen after pause GC runs no extra GC")
-H.eq(Play._GetTexturePools() ~= poolsBeforePauseClose, true, "pause reopen after GC rebuilds pools")
-H.check(poolStats() > 0, "pools rebuilt after pause-close GC")
+H.check(Play.Open(), "reopen after pause close")
+H.eq(Play._GetPhase(), "menu", "menu after pause close reopen")
 H.contains(Play._GetOverlayDesc(), "Saved run: Stage 1  -  Normal  -  ReimuA", "menu shows paused save")
 H.contains(Play._GetOverlayDesc(), "Tick " .. tostring(pausedTick), "menu shows paused tick")
-H.check(Play._GetButtons().continue:IsShown(), "Resume Run shown after pause-close GC")
+H.check(Play._GetButtons().continue:IsShown(), "Resume Run shown after pause close")
 H.assertSerializable(db, "DB after pause reopen")
 
 -- ------------------------------------------------------ practice close path
--- Start a fresh campaign checkpoint marker, then confirm a practice close
--- does not overwrite or clear it.
 local campaignBefore = T.CopyPlain(db.play.save)
 H.check(campaignBefore ~= nil, "campaign save present before practice")
 Settings.SetPractice(true)
@@ -674,10 +521,10 @@ for i = 1, 30 do env.step(1 / 60) end
 H.assertSerializable(db, "DB during practice")
 Play._GetButtons().closeFooter:Click()
 H.check(not Play.IsShown(), "practice close hides window")
-H.check(Play.IsGCPending(), "practice close schedules GC")
 H.eq(db.play.save.tick, campaignBefore.tick, "practice close preserves campaign save tick")
 H.eq(db.play.save.score, campaignBefore.score, "practice close preserves campaign save score")
 H.eq(db.play.save.reason, campaignBefore.reason, "practice close preserves campaign save reason")
+assertClosed("practice close")
 H.assertSerializable(db, "DB after practice close")
 H.check(Play.Open(), "reopen after practice close")
 H.eq(Play._GetPhase(), "menu", "menu after practice close reopen")
@@ -685,24 +532,37 @@ Settings.SetPractice(false)
 Play.RefreshMenu()
 H.assertSerializable(db, "DB after disabling practice")
 
--- Immediate GC (delay 0) triggers synchronously on close.
-env.command("/fpttouhou gc 0")
-H.check(H.findMessage(env, "GC delay set to 0s") ~= nil, "set immediate GC delay")
-H.assertSerializable(db, "DB after gc 0")
-local runsBeforeZero = Play.GetGCState().runs
+-- ------------------------------------- optional idle follow-up collect grace
+env.command("/fpttouhou gc 2")
+H.check(H.findMessage(env, "GC delay set to 2s") ~= nil, "set optional follow-up delay 2s")
+local runsBeforeGrace = Play.GetGCState().runs
 Play._GetButtons().closeFooter:Click()
-H.check(not Play.IsShown(), "close with zero delay")
-H.eq(Play.GetGCState().pending, false, "zero delay runs GC immediately")
-H.eq(Play.GetGCState().runs, runsBeforeZero + 1, "zero-delay GC increment")
-H.eq(Play.GetGCState().livePools, 0, "zero-delay GC drained pools")
-H.eq(Play.GetGCState().liveTextures, 0, "zero-delay GC drained textures")
+H.check(not Play.IsShown(), "close with follow-up grace")
+H.eq(Play.GetGCState().runs, runsBeforeGrace + 1, "core release runs immediately even with non-zero grace")
+H.eq(Play.GetGCState().livePools, 0, "core release drained pools immediately")
+H.eq(Play.GetGCState().liveTextures, 0, "core release drained textures immediately")
+H.eq(Play._GetPhase(), "hidden", "hidden phase")
+H.check(Play.IsGCPending(), "follow-up collect grace pending")
+for i = 1, 4 do env.step(0.45) end
+H.eq(Play.GetGCState().runs, runsBeforeGrace + 1, "no follow-up collect before grace expires")
+env.step(0.3)
+H.eq(Play.GetGCState().runs, runsBeforeGrace + 2, "follow-up collect ran after grace")
+H.eq(Play.GetGCState().pending, false, "grace pending cleared")
+H.eq(Play.GetGCState().last.reason, "idle", "follow-up reason idle")
+H.check(Play.Open(), "reopen after grace collect")
+H.eq(Play._GetPhase(), "menu", "menu after grace reopen")
+-- Reopen cancels a pending follow-up collect.
+local runsBeforeCancel = Play.GetGCState().runs
+Play._GetButtons().closeFooter:Click()
+H.check(Play.IsGCPending(), "new close schedules optional follow-up grace")
+H.check(Play.Open(), "reopen cancels grace")
+H.eq(Play.GetGCState().pending, false, "reopen clears pending grace")
+H.eq(Play.GetGCState().runs, runsBeforeCancel + 1, "reopen does not run grace collect")
 
--- Explicit /fpttouhou gc now drains before the delay.
+-- Explicit /fpttouhou gc now drains/collects while closed.
 env.command("/fpttouhou gc 5")
-H.check(Play.Open(), "reopen before gc now test")
-H.check(Play.IsShown(), "window open before gc now")
 Play._GetButtons().closeFooter:Click()
-H.check(Play.IsGCPending(), "close with 5s delay pending")
+H.check(Play.IsGCPending(), "close with 5s grace before gc now")
 local runsBeforeNow = Play.GetGCState().runs
 env.command("/fpttouhou gc now")
 H.check(H.findMessage(env, "Closed-window GC ran") ~= nil, "gc now command ran")
@@ -712,12 +572,7 @@ H.eq(Play.GetGCState().livePools, 0, "gc now drained pools")
 H.eq(Play.GetGCState().liveTextures, 0, "gc now drained textures")
 env.command("/fpttouhou gc status")
 H.check(H.findMessage(env, "freedPools=") ~= nil, "gc status after gc now")
-
--- Reopen after gc now still rebuilds and renders (menu + saved run intact).
-H.check(Play.Open(), "reopen after gc now")
-H.eq(Play._GetPhase(), "menu", "menu after gc now")
-H.contains(Play._GetOverlayDesc(), "Saved run: Stage 1  -  Normal  -  ReimuA", "menu saved run survives gc now")
-H.check(poolStats() > 0, "pools rebuilt after gc now")
+env.command("/fpttouhou gc 0")
 H.assertSerializable(db, "DB at end of main env")
 
 -- ------------------------------------------------------ boot sanitization
@@ -732,13 +587,13 @@ do
 		dataPack = false, apiCostMs = 0.00005,
 		seed = { play = { gcDelay = "bad" } },
 	})
-	H.eq(env3.T.Play.GetGCDelay(), 60, "invalid gcDelay resets to default 60")
+	H.eq(env3.T.Play.GetGCDelay(), 0, "invalid gcDelay resets to default 0")
 	H.assertSerializable(rawget(_G, "FlightpathTouhouDB"), "sanitized gcDelay DB plain")
 	local env4 = H.boot({
 		dataPack = false, apiCostMs = 0.00005,
 		seed = { play = { gcDelay = 999999 } },
 	})
-	H.eq(env4.T.Play.GetGCDelay(), 60, "over-max gcDelay resets to default 60")
+	H.eq(env4.T.Play.GetGCDelay(), 0, "over-max gcDelay resets to default 0")
 end
 
 H.finish("close_gc")

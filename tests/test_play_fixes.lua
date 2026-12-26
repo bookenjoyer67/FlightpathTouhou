@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Anm = T.Anm
-H.eq(T.VERSION, "0.49.0", "addon version")
+H.eq(T.VERSION, "0.50.0", "addon version")
 
 local function sheetList(stageId)
 	local pack = T.Stage1.LoadPack()
@@ -27,8 +27,8 @@ local function sheetList(stageId)
 	return pack, list
 end
 
--- 1. All active-stage sheets are warmed while the menu is shown, and the
--- common texture pools are pre-created with the active stage paths.
+-- 1. All active-stage sheets are warmed while the menu is shown, but
+-- texture pools are created lazily by the draw path (no menu prewarm).
 local pack, sheets1 = sheetList(1)
 H.eq(Play._GetPhase(), "menu", "play window opens at menu")
 local warm = Play._GetWarmTextures()
@@ -41,14 +41,8 @@ end
 H.eq(Play._GetPreloadStats().stage, 1, "preload stats stage")
 H.eq(Play._GetPreloadStats().sheets, #sheets1, "preload stats sheet count")
 local pools = Play._GetTexturePools()
-H.check(pools["entity:enemies"] ~= nil and #pools["entity:enemies"].items >= 48,
-	"enemy pool prewarmed")
-H.check(pools["entity:player"] ~= nil and #pools["entity:player"].items >= 48,
-	"player pool prewarmed")
-H.check(pools["bullet:bullets"] ~= nil and #pools["bullet:bullets"].items >= 128,
-	"bullet pool prewarmed")
-H.contains(pools["entity:enemies"].path, "stage1_enemies.tga", "prewarmed enemy stage 1 path")
-H.contains(pools["entity:enemies"].items[1].path, "stage1_enemies.tga", "prewarmed texture path")
+H.eq(next(pools), nil, "no texture pools prewarmed on menu open")
+H.eq(Play._GetGCState().liveTextures, 0, "no pooled texture regions allocated on menu open")
 
 -- 2. Start Stage 1: the player texture anchor follows the logical player
 -- position on every movement tick.
@@ -66,7 +60,11 @@ sim.player.stateTimer = 0
 sim.player.bulletGracePeriod = 0
 env.step(1 / 60)
 local visual = Play._GetVisual()
-local ptex = Play._GetTexturePools()["entity:player"].items[1]
+pools = Play._GetTexturePools()
+H.check(pools["entity:player"] ~= nil and #pools["entity:player"].items >= 1,
+	"player pool created lazily on first draw")
+H.contains(pools["entity:player"].path, "player.tga", "lazy player pool uses shared player path")
+local ptex = pools["entity:player"].items[1]
 H.check(ptex ~= nil and ptex.visible, "player texture is drawn")
 
 local function checkPlayerAnchor(label)
@@ -83,14 +81,16 @@ local function checkPlayerAnchor(label)
 end
 checkPlayerAnchor("idle")
 local startX = sim.player.x
-local pointsBefore = #ptex.points
+local anchorBefore = ptex.points[#ptex.points]
+local anchorXBefore = anchorBefore.x
 env.keyDown(frame, "RIGHT")
 for tick = 1, 10 do
 	env.step(1 / 60)
 	checkPlayerAnchor("moving right tick " .. tick)
 end
 H.check(sim.player.x > startX + 30, "player moved right across ticks")
-H.check(#ptex.points > pointsBefore, "player texture SetPoint updated across ticks")
+H.check(ptex.points[#ptex.points].x > anchorXBefore, "player texture SetPoint updated across ticks")
+H.check(#ptex.points <= 1, "SetPoint replaces the anchor instead of accumulating history")
 env.keyUp(frame, "RIGHT")
 local xAfterRight = sim.player.x
 local yBeforeUp = sim.player.y

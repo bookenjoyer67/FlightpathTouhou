@@ -53,7 +53,19 @@ local Region = {}
 Region.__index = Region
 function Region:SetPoint(point, rel, relPoint, x, y)
 	self.points = self.points or {}
-	self.points[#self.points + 1] = { point = point, rel = rel, relPoint = relPoint, x = x or 0, y = y or 0 }
+	local rec = { point = point, rel = rel, relPoint = relPoint, x = x or 0, y = y or 0 }
+	-- Like WoW, SetPoint replaces an existing anchor with the same point name
+	-- instead of appending a new anchor every frame (the old append model
+	-- leaked an unbounded point-history table for every moved pooled texture).
+	local replaced = false
+	for i = 1, #self.points do
+		if self.points[i].point == point then
+			self.points[i] = rec
+			replaced = true
+			break
+		end
+	end
+	if not replaced then self.points[#self.points + 1] = rec end
 	self.px, self.py = x or 0, y or 0
 	M.pointCalls = M.pointCalls + 1
 	work()
@@ -72,7 +84,39 @@ function Region:SetShown(v) self.visible = v and true or false end
 function Region:IsShown() return self.visible == true end
 function Region:SetAlpha(a) self.alpha = a end
 function Region:GetAlpha() return self.alpha or 1 end
-function Region:SetParent(parent) self.parent = parent end
+local function removeFromList(list, item)
+	if type(list) ~= "table" then return end
+	for i = #list, 1, -1 do
+		if list[i] == item then table.remove(list, i) end
+	end
+end
+local function appendUnique(list, item)
+	for i = 1, #list do
+		if list[i] == item then return end
+	end
+	list[#list + 1] = item
+end
+function Region:SetParent(parent)
+	local old = self.parent
+	if old and old ~= parent then
+		if old.textures then removeFromList(old.textures, self) end
+		if old.fontStrings then removeFromList(old.fontStrings, self) end
+		if old.children then removeFromList(old.children, self) end
+	end
+	self.parent = parent
+	if parent then
+		if self.isTexture then
+			parent.textures = parent.textures or {}
+			appendUnique(parent.textures, self)
+		elseif self.isFontString then
+			parent.fontStrings = parent.fontStrings or {}
+			appendUnique(parent.fontStrings, self)
+		else
+			parent.children = parent.children or {}
+			appendUnique(parent.children, self)
+		end
+	end
+end
 
 local Texture = setmetatable({}, { __index = Region })
 Texture.__index = Texture
@@ -143,7 +187,7 @@ function Frame:CreateTexture(name, layer)
 	creation = creation + 1
 	local t = setmetatable({
 		parent = self, name = name, layer = layer, order = creation, visible = true,
-		vc = { 1, 1, 1, 1 }, alpha = 1,
+		vc = { 1, 1, 1, 1 }, alpha = 1, isTexture = true,
 	}, Texture)
 	self.textures[#self.textures + 1] = t
 	return t
@@ -152,10 +196,19 @@ function Frame:CreateFontString(name, layer, template)
 	creation = creation + 1
 	local fs = setmetatable({
 		parent = self, name = name, layer = layer, template = template, order = creation,
-		visible = true, text = "", alpha = 1,
+		visible = true, text = "", alpha = 1, isFontString = true,
 	}, FontString)
 	self.fontStrings[#self.fontStrings + 1] = fs
 	return fs
+end
+function Frame:GetChildren() return self.children or {} end
+function Frame:GetRegions()
+	local out = {}
+	local tex = self.textures or {}
+	for i = 1, #tex do out[#out + 1] = tex[i] end
+	local fs = self.fontStrings or {}
+	for i = 1, #fs do out[#out + 1] = fs[i] end
+	return out
 end
 function Frame:SetFrameLevel(level) self.level = level end
 function Frame:GetFrameLevel() return self.level or 0 end
@@ -199,10 +252,14 @@ function CreateFrame(kind, name, parent)
 	local level = parent and ((parent.level or 0) + 1) or 0
 	local f = setmetatable({
 		kind = kind, name = name, parent = parent, order = creation, visible = true,
-		textures = {}, fontStrings = {}, scripts = {}, events = {},
+		textures = {}, fontStrings = {}, children = {}, scripts = {}, events = {},
 		level = level, scale = 1,
 	}, Frame)
 	allFrames[#allFrames + 1] = f
+	if parent then
+		parent.children = parent.children or {}
+		parent.children[#parent.children + 1] = f
+	end
 	if name then _G[name] = f end
 	return f
 end

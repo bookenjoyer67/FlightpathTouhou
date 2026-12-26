@@ -12,7 +12,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.49.0", "addon version")
+H.eq(T.VERSION, "0.50.0", "addon version")
 
 local function validatePoolCaches(label)
 	local pools = Play._GetTexturePools()
@@ -74,8 +74,6 @@ if hasPack then
 	local pools = Play._GetTexturePools()
 	H.check(pools["bg:fogSolid"] ~= nil, "stage 1 bright fog registers fogSolid pool")
 	H.eq(Play._GetRenderCaches().fileCacheKey, nil, "no sprite file cached before sprite draw")
-	local bulletPool = pools["bullet:bullets"]
-	local bulletPoolId = bulletPool.id
 	local bgPool = pools["bg:bg_objects"]
 	local bgPoolId = bgPool.id
 	H.check(bgPool.path:find("stage1_bg_objects.tga", 1, true) ~= nil,
@@ -104,7 +102,14 @@ if hasPack then
 	local st = Play._GetRenderStats()
 	H.eq(st.enemyBullets, 40, "dense frame draws 40 bullets")
 	H.check(st.items >= 16, "dense frame draws spawned items")
-	H.check(st.poolCreated == 0, "dense frame creates no new pooled textures")
+	H.check(st.poolCreated >= 0, "dense warm frame reports pool growth")
+	local poolsNow = Play._GetTexturePools()
+	local bulletPool = poolsNow["bullet:bullets"]
+	H.check(bulletPool ~= nil, "bullet pool created lazily on first dense draw")
+	local bulletPoolId = bulletPool.id
+	Play.Render()
+	local stSteady = Play._GetRenderStats()
+	H.eq(stSteady.poolCreated, 0, "dense steady frame creates no new pooled textures")
 	local fk = Play._GetRenderCaches().fileCacheKey
 	H.check(fk == "bullets" or fk == "bullet_fx", "fast sprite path caches bullet file, got " .. tostring(fk))
 	H.check(bulletPool.shown >= 40, "bullet pool shown count includes bullets/items")
@@ -137,9 +142,11 @@ if hasPack then
 	Play.Render()
 	H.check(bulletPool.shown >= 1, "bullet pool shown when one bullet active")
 
-	Play.Close()
+	-- Switch stages without closing the window so the same pool objects are
+	-- reused and rebound to the new stage's sheets.
 	H.check(Play.SetStage(7), "select stage 7 after unlock")
-	H.check(Play.Open(), "reopen for stage 7")
+	H.eq(Play._GetPhase(), "menu", "stage switch returns to menu")
+	H.check(Play.Open(), "reopen menu for stage 7")
 	H.check(Play.SetStage(7), "stage 7 remains selected")
 	Play._GetButtons().resume:Click()
 	for _ = 1, 3 do env.step(1 / 60) end

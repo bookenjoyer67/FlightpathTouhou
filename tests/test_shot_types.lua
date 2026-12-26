@@ -15,7 +15,7 @@ local M, T, Play = env.M, env.T, env.T.Play
 Play.SetExtraUnlocked(true)
 local Sim, Combat, Ecl = T.StageSim, T.Combat, T.Ecl
 local OP = Ecl.OP
-H.eq(T.VERSION, "0.49.0", "addon version")
+H.eq(T.VERSION, "0.50.0", "addon version")
 
 local NOP = { frame = 1000000, op = OP.NOP, offset = 0, args = {} }
 local staticData = { subs = { { NOP } }, timeline = {} }
@@ -414,7 +414,6 @@ do
 		"player_marisa sheet warmed before play")
 	H.check(Play._GetWarmTextures()[T.Stage1.LoadPack().stages[1].sheets.face_chara_m_a.path] ~= nil,
 		"Marisa face sheet warmed before play")
-	H.check(Play._GetTexturePools()["entity:player_marisa"] ~= nil, "Marisa entity pool prewarmed")
 
 	combat.godMode = true
 	sim.player.state = Combat.PLAYER_STATE_ALIVE

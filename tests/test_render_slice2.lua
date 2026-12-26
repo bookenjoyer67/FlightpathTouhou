@@ -11,7 +11,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.49.0", "addon version")
+H.eq(T.VERSION, "0.50.0", "addon version")
 
 if hasPack then
 	local pack = T.Stage1.LoadPack()
@@ -130,11 +130,12 @@ if hasPack then
 	H.eq(st.poolCreated, 0, "fast steady frame no pool creation")
 	H.check(st.enemyBullets >= 40, "all bullets drawn")
 
-	-- Stage switch increments the epoch and rebinds pools through getPool.
+	-- Stage switch increments the epoch and rebinds pools through getPool
+	-- (switching without closing keeps the same pool objects).
 	local epochBefore = Play._GetRenderCaches().sheetEpoch
-	Play.Close()
 	H.check(Play.SetStage(7), "select stage 7")
-	H.check(Play.Open(), "reopen")
+	H.eq(Play._GetPhase(), "menu", "stage switch returns to menu")
+	H.check(Play.Open(), "reopen menu")
 	H.check(Play.SetStage(7), "stage 7 selected")
 	Play._GetButtons().resume:Click()
 	for _ = 1, 3 do env.step(1 / 60) end
