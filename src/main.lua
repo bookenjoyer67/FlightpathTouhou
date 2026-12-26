@@ -113,6 +113,7 @@ local function ensureDB()
 	if T.Settings and T.Settings.Ensure then T.Settings.Ensure() end
 	if T.Scores and T.Scores.Ensure then T.Scores.Ensure() end
 	if T.Replay and T.Replay.Ensure then T.Replay.Ensure() end
+	if T.Save and T.Save.EnsureSlots then T.Save.EnsureSlots(db) end
 	return db
 end
 
@@ -909,11 +910,133 @@ local function stage1Command(message)
 		else
 			T.Print("Invalid key '" .. key .. "' for " .. action .. ". Use an accepted key name such as Z, X, C, V, B, SPACE, ENTER, TAB, LSHIFT, RSHIFT, LCTRL, UP/DOWN/LEFT/RIGHT or W/A/S/D.")
 		end
+	elseif cmd == "slots" or cmd == "saves" or cmd == "slot" then
+		if not T.Save then T.Print("Save module is not loaded.") return end
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		rest = rest or ""
+		local db = rawget(_G, "FlightpathTouhouDB")
+		local function stageExists(id)
+			if T.Play and T.Play.HasStage then return T.Play.HasStage(id) end
+			return true
+		end
+		local function activeIndex()
+			local list = T.Save.ListSlots(db, stageExists)
+			for i = 1, #list do
+				if list[i].active then return i end
+			end
+			return 1
+		end
+		local function summaryFor(save)
+			if T.Play and T.Play.SummarizeSave then return T.Play.SummarizeSave(save) end
+			return save and "saved run" or "empty"
+		end
+		if sub == "" or sub == "list" or sub == "info" then
+			local list = T.Save.ListSlots(db, stageExists)
+			T.Print("Save slots (" .. #list .. ", max " .. tostring(T.Save.MAX_SLOTS) ..
+				") - /fpttouhou slots select N")
+			for i = 1, #list do
+				local s = list[i]
+				local tag = s.active and "active" or "inactive"
+				local desc = s.hasSave and summaryFor(s.save) or "empty"
+				T.Print(string.format("%d. [%s] %s - %s", i, tag, s.name, desc))
+			end
+		elseif sub == "new" or sub == "create" or sub == "add" then
+			local info, err
+			if T.Play and T.Play.CreateSaveSlot then
+				info, err = T.Play.CreateSaveSlot(rest)
+			else
+				info, err = T.Save.CreateSlot(db, rest, stageExists)
+			end
+			if info then
+				T.Print("Created save slot " .. info.index .. " [" .. info.name .. "] (active).")
+			else
+				T.Print("Could not create save slot: " .. tostring(err or "unknown error") .. ".")
+			end
+		elseif sub == "select" or sub == "use" or sub == "switch" then
+			local n = tonumber(rest:match("^%s*(%S+)"))
+			if not n then T.Print("usage: /fpttouhou slots select N") return end
+			n = math.floor(n)
+			local info, err
+			if T.Play and T.Play.SelectSaveSlot then
+				info, err = T.Play.SelectSaveSlot(n)
+			else
+				info, err = T.Save.SelectSlot(db, n, stageExists)
+			end
+			if info then
+				T.Print("Active save slot: " .. info.index .. " [" .. info.name .. "] - " .. summaryFor(info.save) .. ".")
+			else
+				T.Print("Could not select save slot " .. tostring(n) .. ": " .. tostring(err) .. ".")
+			end
+		elseif sub == "rename" or sub == "name" or sub == "label" then
+			local first, tail = rest:match("^%s*(%S+)%s*(.-)%s*$")
+			local idx, newName
+			local numeric = tonumber(first)
+			if numeric ~= nil then
+				idx = math.floor(numeric)
+				newName = tail or ""
+			else
+				idx = activeIndex()
+				newName = rest or ""
+			end
+			local info, err
+			if T.Play and T.Play.RenameSaveSlot then
+				info, err = T.Play.RenameSaveSlot(idx, newName)
+			else
+				info, err = T.Save.RenameSlot(db, idx, newName, stageExists)
+			end
+			if info then
+				T.Print("Save slot " .. info.index .. " renamed to [" .. info.name .. "].")
+			else
+				T.Print("Could not rename save slot " .. tostring(idx) .. ": " .. tostring(err) .. ".")
+			end
+		elseif sub == "delete" or sub == "remove" or sub == "del" then
+			local n = tonumber(rest:match("^%s*(%S+)")) or activeIndex()
+			n = math.floor(n)
+			local removed, err
+			if T.Play and T.Play.DeleteSaveSlot then
+				removed, err = T.Play.DeleteSaveSlot(n)
+			else
+				removed, err = T.Save.DeleteSlot(db, n, stageExists)
+			end
+			if removed then
+				T.Print("Save slot " .. n .. " [" .. removed.name .. "] deleted" ..
+					(removed.active and " (was active)" or "") .. ".")
+			else
+				T.Print("Could not delete save slot " .. tostring(n) .. ": " .. tostring(err) .. ".")
+			end
+		elseif sub == "clear" then
+			local n = tonumber(rest:match("^%s*(%S+)")) or activeIndex()
+			n = math.floor(n)
+			local before = T.Save.GetSlot(db, n, stageExists)
+			local info, err
+			if T.Play and T.Play.ClearSaveSlot then
+				info, err = T.Play.ClearSaveSlot(n)
+			else
+				local ok
+				ok, err = T.Save.ClearSlot(db, n, stageExists)
+				if ok then info = T.Save.GetSlot(db, n, stageExists) end
+			end
+			if info then
+				T.Print("Save slot " .. n .. " [" .. tostring(before and before.name or info.name) .. "] cleared.")
+			else
+				T.Print("Could not clear save slot " .. tostring(n) .. ": " .. tostring(err) .. ".")
+			end
+		elseif sub == "panel" then
+			if T.Play and T.Play.OpenSaveSlots and T.Play.OpenSaveSlots() then
+				T.Print("Save slots panel opened.")
+			else
+				T.Print("Could not open the save slots panel.")
+			end
+		else
+			T.Print("usage: /fpttouhou slots [list|panel|new [name]|select N|rename N [name]|delete N|clear [N]]")
+		end
 	elseif cmd == "save" then
 		if not T.Save then T.Print("Save module is not loaded.") return end
 		if arg == "clear" or arg == "discard" then
 			T.Save.Clear(rawget(_G, "FlightpathTouhouDB"))
 			if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
+			if T.Play and T.Play.RefreshSaveSlots then T.Play.RefreshSaveSlots() end
 			T.Print("Saved run cleared.")
 		else
 			if T.Play and T.Play.DescribeSave then
@@ -970,8 +1093,9 @@ local function stage1Command(message)
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou settings - open the Settings panel (toggles + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
-		T.Print("/fpttouhou save [clear] - show or clear the saved mid-stage checkpoint run")
-		T.Print("/fpttouhou resume - resume the saved run from its saved point")
+		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")
+		T.Print("/fpttouhou slots [list|new [name]|select N|rename N [name]|delete N|clear [N]|panel] - manage named run-save slots (also /fpttouhou slots panel)")
+		T.Print("/fpttouhou resume - resume the active save slot's saved run from its saved point")
 		T.Print("/fpttouhou scores [shot] [difficulty|clear] - show high scores + practice bests, or clear them")
 		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
 		T.Print("/fpttouhou replay [list|play [N]|info [N]|rename N [name]|delete N|stop|clear] - inspect, name, delete or play recorded replays (also /fpttouhou replays for the panel)")

@@ -101,6 +101,11 @@ local replayUI = {
 	buttons = {}, mode = nil, recorder = nil, player = nil,
 	record = nil, committed = false, lastResult = nil, index = 1,
 }
+-- Manual save-slot panel state (kept in one table for the 200-local limit).
+SU.slotUI = {
+	panel = nil, buttons = {}, index = 1,
+	title = nil, desc = nil, countLabel = nil, nameLabel = nil, nameInput = nil,
+}
 
 local data, stageData, sim, combat, visual
 local activeStageId = 1
@@ -599,9 +604,15 @@ local function menuDescription(sid, shortName)
 	end
 	text = text .. SU.scoreSummaryLines(sid)
 	local save = SU.currentSave()
+	local slotInfo = T.Save and T.Save.SlotSummary and T.Save.SlotSummary(rawget(_G, "FlightpathTouhouDB")) or nil
 	if save then
+		local slotNote = slotInfo and (" (slot: " .. slotInfo.name .. ")") or ""
 		text = text .. "\n" .. SU.saveSummary(save) ..
-			"\nClick Resume Run to continue, or Start Stage " .. sid .. " for a new run."
+			"\nClick Resume Run to continue" .. slotNote .. ", or Start Stage " .. sid .. " for a new run."
+	elseif slotInfo and slotInfo.count > 1 then
+		text = text .. "\nActive save slot: " .. slotInfo.name .. " (" ..
+			tostring(slotInfo.activeIndex or slotInfo.active or 1) .. " of " .. tostring(slotInfo.count) ..
+			") - /fpttouhou slots"
 	end
 	return text
 end
@@ -1612,6 +1623,7 @@ end
 SU.SUBMENU_LAYOUT = {
 	settings = { w = 520, h = 460 },
 	replays = { w = 620, h = 478 },
+	slots = { w = 620, h = 478 },
 	music = { w = 620, h = 456 },
 	ending = { w = 620, h = 468 },
 }
@@ -1643,6 +1655,7 @@ end
 function SU.anySubmenuOpen()
 	return (settingsUI.panel ~= nil and settingsUI.panel:IsShown())
 		or (replayUI.panel ~= nil and replayUI.panel:IsShown())
+		or (SU.slotUI.panel ~= nil and SU.slotUI.panel:IsShown())
 		or (SU.musicUI.panel ~= nil and SU.musicUI.panel:IsShown())
 		or (SU.endingUI.panel ~= nil and SU.endingUI.panel:IsShown())
 end
@@ -2010,6 +2023,159 @@ function SU.buildReplayWidgets(parent)
 	replayUI.panel:Hide()
 end
 
+-- Save-slot panel: list/select/create/rename/delete manual save slots and
+-- their named run snapshots (the active slot's save stays at play.save).
+function SU.refreshSlotPanel()
+	if not SU.slotUI.panel then return end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local list = {}
+	if T.Save and T.Save.ListSlots then
+		list = T.Save.ListSlots(db, SU.saveStageExists)
+	elseif T.Save and T.Save.EnsureSlots then
+		T.Save.EnsureSlots(db, SU.saveStageExists)
+	end
+	local count = #list
+	if count == 0 then
+		SU.slotUI.index = 0
+	else
+		SU.slotUI.index = floor(tonumber(SU.slotUI.index) or 1)
+		if SU.slotUI.index < 1 then SU.slotUI.index = 1 end
+		if SU.slotUI.index > count then SU.slotUI.index = count end
+	end
+	local sel = count > 0 and list[SU.slotUI.index] or nil
+	setText(SU.slotUI.title, "SAVE SLOTS")
+	if sel then
+		local status = sel.active and "active" or "inactive"
+		local saveLine
+		if sel.save then
+			saveLine = SU.saveSummaryLine(sel.save)
+		else
+			saveLine = "Empty slot - no saved run."
+		end
+		setText(SU.slotUI.desc, "Slot " .. SU.slotUI.index .. " of " .. count ..
+			"  -  " .. sel.name .. "  (" .. status .. ")\n" ..
+			saveLine .. "\n" ..
+			"Switch selects the slot used by run saves; New creates and selects one.\n" ..
+			"Rename above or /fpttouhou slots new|select|rename|delete|clear")
+		setText(SU.slotUI.countLabel, "Slot " .. SU.slotUI.index .. " of " .. count)
+		if SU.slotUI.nameInput and SU.slotUI.nameInput.SetText then
+			SU.slotUI.nameInput:SetText(sel.name)
+		end
+	else
+		setText(SU.slotUI.desc, "No save slots.")
+		setText(SU.slotUI.countLabel, "0 slots")
+		if SU.slotUI.nameInput and SU.slotUI.nameInput.SetText then
+			SU.slotUI.nameInput:SetText("")
+		end
+	end
+	local b = SU.slotUI.buttons
+	if b.rename then b.rename:SetEnabled(sel ~= nil) end
+	if b.switch then b.switch:SetEnabled(sel ~= nil and not sel.active) end
+	if b.new then b.new:SetEnabled(count < (T.Save and T.Save.MAX_SLOTS or 8)) end
+	if b.clear then b.clear:SetEnabled(sel ~= nil and sel.hasSave) end
+	if b.delete then b.delete:SetEnabled(count > 1) end
+	if b.prev then b.prev:SetEnabled(count > 1) end
+	if b.next then b.next:SetEnabled(count > 1) end
+end
+
+function SU.buildSlotWidgets(parent)
+	local function renameSlot()
+		if not (T.Save and SU.slotUI.nameInput) then return end
+		local text = SU.slotUI.nameInput.GetText and SU.slotUI.nameInput:GetText() or ""
+		local info = Play.RenameSaveSlot(SU.slotUI.index, text)
+		if info then
+			T.Print("Save slot " .. info.index .. " renamed to [" .. info.name .. "].")
+		end
+	end
+	local function switchSlot()
+		local info = Play.SelectSaveSlot(SU.slotUI.index)
+		if info then
+			T.Print("Active save slot: " .. info.index .. " [" .. info.name .. "]" ..
+				(info.hasSave and " - Resume Run available." or " - empty."))
+		end
+	end
+	local function newSlot()
+		local info, err = Play.CreateSaveSlot("")
+		if info then
+			T.Print("Created save slot " .. info.index .. " (" .. info.name .. ") and made it active.")
+		elseif err then
+			T.Print("Could not create a save slot: " .. tostring(err) .. ".")
+		end
+	end
+	local function clearSlot()
+		local info = Play.ClearSaveSlot(SU.slotUI.index)
+		if info then
+			T.Print("Save slot " .. info.index .. " (" .. info.name .. ") cleared.")
+		end
+	end
+	local function deleteSlot()
+		local removed, err = Play.DeleteSaveSlot(SU.slotUI.index)
+		if removed then
+			T.Print("Save slot " .. removed.index .. " (" .. removed.name .. ") deleted.")
+		elseif err then
+			T.Print("Could not delete save slot: " .. tostring(err) .. ".")
+		end
+	end
+	SU.slotUI.panel = CreateFrame("Frame", nil, parent)
+	local bg = SU.slotUI.panel:CreateTexture(nil, "BACKGROUND")
+	SU.configureSubmenuPanel(SU.slotUI.panel, bg, SU.SUBMENU_LAYOUT.slots.w, SU.SUBMENU_LAYOUT.slots.h, parent)
+	SU.slotUI.title = label(SU.slotUI.panel, "GameFontNormalLarge", "CENTER", 0, 212, "SAVE SLOTS", COLORS.gold)
+	SU.slotUI.nameLabel = label(SU.slotUI.panel, "GameFontNormal", "CENTER", -210, 168, "Slot name", COLORS.dim, 70)
+	local input = CreateFrame("EditBox", nil, SU.slotUI.panel)
+	input:SetSize(200, 26)
+	input:SetPoint("CENTER", SU.slotUI.panel, "CENTER", -35, 168)
+	if input.SetAutoFocus then input:SetAutoFocus(false) end
+	if input.SetMaxLetters then input:SetMaxLetters((T.Save and T.Save.MAX_NAME) or 24) end
+	if input.SetFont then pcall(input.SetFont, input, "GameFontNormal") end
+	if input.SetTextInsets then pcall(input.SetTextInsets, input, 6, 4, 6, 4) end
+	if input.EnableMouse then input:EnableMouse(true) end
+	if input.SetText then input:SetText("") end
+	SU.slotUI.nameInput = input
+	SU.slotUI.desc = label(SU.slotUI.panel, "GameFontNormal", "CENTER", 0, 86, "", COLORS.text, 540)
+	SU.slotUI.desc:SetJustifyH("CENTER")
+	SU.slotUI.countLabel = label(SU.slotUI.panel, "GameFontNormal", "CENTER", 0, -82, "Slot 1 of 1", COLORS.gold)
+
+	local prev = makeButton(SU.slotUI.panel, "<", 40, 24, "secondary", function()
+		local count = T.Save and #T.Save.ListSlots(rawget(_G, "FlightpathTouhouDB"), SU.saveStageExists) or 0
+		if count <= 0 then return end
+		SU.slotUI.index = ((SU.slotUI.index - 2) % count) + 1
+		SU.refreshSlotPanel()
+	end)
+	prev:SetPoint("CENTER", SU.slotUI.panel, "CENTER", -150, -82)
+	local nextBtn = makeButton(SU.slotUI.panel, ">", 40, 24, "secondary", function()
+		local count = T.Save and #T.Save.ListSlots(rawget(_G, "FlightpathTouhouDB"), SU.saveStageExists) or 0
+		if count <= 0 then return end
+		SU.slotUI.index = (SU.slotUI.index % count) + 1
+		SU.refreshSlotPanel()
+	end)
+	nextBtn:SetPoint("CENTER", SU.slotUI.panel, "CENTER", 150, -82)
+
+	local renameBtn = makeButton(SU.slotUI.panel, "Rename", 100, 26, "secondary", renameSlot)
+	renameBtn:SetPoint("CENTER", SU.slotUI.panel, "CENTER", 125, 168)
+	if input.SetScript then
+		input:SetScript("OnEnterPressed", function() renameSlot() end)
+		input:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+	end
+
+	local switchBtn = makeButton(SU.slotUI.panel, "Switch Slot", 160, 30, "primary", switchSlot)
+	switchBtn:SetPoint("CENTER", SU.slotUI.panel, "CENTER", -85, -120)
+	local newBtn = makeButton(SU.slotUI.panel, "New Slot", 130, 30, "secondary", newSlot)
+	newBtn:SetPoint("CENTER", SU.slotUI.panel, "CENTER", 90, -120)
+	local clearBtn = makeButton(SU.slotUI.panel, "Clear Save", 130, 24, "secondary", clearSlot)
+	clearBtn:SetPoint("CENTER", SU.slotUI.panel, "CENTER", -110, -164)
+	local deleteBtn = makeButton(SU.slotUI.panel, "Delete Slot", 130, 24, "secondary", deleteSlot)
+	deleteBtn:SetPoint("CENTER", SU.slotUI.panel, "CENTER", 110, -164)
+	local backBtn = makeButton(SU.slotUI.panel, "Back", 130, 26, "primary", function()
+		Play.CloseSaveSlots()
+	end)
+	backBtn:SetPoint("CENTER", SU.slotUI.panel, "CENTER", 0, -208)
+	SU.slotUI.buttons = {
+		switch = switchBtn, new = newBtn, clear = clearBtn, delete = deleteBtn,
+		rename = renameBtn, prev = prev, next = nextBtn, back = backBtn,
+	}
+	SU.slotUI.panel:Hide()
+end
+
 -- Music room: browse and play the 14 stage/boss themes derived from the
 -- data pack. Labels are marked approximated in the panel.
 function SU.musicTracks()
@@ -2341,12 +2507,13 @@ local function buildUI()
 	buildOverlayWidgets(overlay)
 	SU.buildSettingsWidgets(overlay)
 	SU.buildReplayWidgets(overlay)
+	SU.buildSlotWidgets(overlay)
 	SU.buildMusicWidgets(overlay)
 	SU.buildEndingWidgets(overlay)
 
 	-- Footer.
 	statusText = label(frame, "GameFontNormal", "TOPLEFT", 9, -519, "Ready.", COLORS.text)
-	pauseBtn = makeButton(frame, "Pause", 92, 28, "primary", function()
+	pauseBtn = makeButton(frame, "Pause", 70, 28, "primary", function()
 		if phase == "playing" then
 			Play.Pause("paused")
 		elseif phase == "paused" then
@@ -2354,30 +2521,34 @@ local function buildUI()
 		end
 	end)
 	pauseBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -540)
-	restartBtn = makeButton(frame, "Restart", 86, 28, "secondary", function()
+	restartBtn = makeButton(frame, "Restart", 76, 28, "secondary", function()
 		if phase ~= "menu" and phase ~= "hidden" then Play.Restart() end
 	end)
-	restartBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 107, -540)
-	closeBtn = makeButton(frame, "Close", 78, 28, "secondary", function()
+	restartBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 80, -540)
+	closeBtn = makeButton(frame, "Close", 62, 28, "secondary", function()
 		Play.Close()
 	end)
-	closeBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 200, -540)
-	settingsUI.footerBtn = makeButton(frame, "Settings", 84, 28, "secondary", function()
+	closeBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 158, -540)
+	SU.slotUI.footerBtn = makeButton(frame, "Slots", 62, 28, "secondary", function()
+		if Play.IsSaveSlotsOpen() then Play.CloseSaveSlots() else Play.OpenSaveSlots() end
+	end)
+	SU.slotUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 222, -540)
+	settingsUI.footerBtn = makeButton(frame, "Settings", 76, 28, "secondary", function()
 		if Play.IsSettingsOpen() then Play.CloseSettings() else Play.OpenSettings() end
 	end)
 	settingsUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 286, -540)
-	replayUI.footerBtn = makeButton(frame, "Replays", 78, 28, "secondary", function()
+	replayUI.footerBtn = makeButton(frame, "Replays", 72, 28, "secondary", function()
 		if Play.IsReplaysOpen() then Play.CloseReplays() else Play.OpenReplays() end
 	end)
-	replayUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 378, -540)
-	SU.musicUI.footerBtn = makeButton(frame, "Music", 78, 28, "secondary", function()
+	replayUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 364, -540)
+	SU.musicUI.footerBtn = makeButton(frame, "Music", 64, 28, "secondary", function()
 		if Play.IsMusicRoomOpen() then Play.CloseMusicRoom() else Play.OpenMusicRoom() end
 	end)
-	SU.musicUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 464, -540)
-	SU.endingUI.footerBtn = makeButton(frame, "Ending", 78, 28, "secondary", function()
+	SU.musicUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 438, -540)
+	SU.endingUI.footerBtn = makeButton(frame, "Ending", 64, 28, "secondary", function()
 		if Play.IsEndingOpen() then Play.CloseEnding() else Play.OpenEnding() end
 	end)
-	SU.endingUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 550, -540)
+	SU.endingUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 504, -540)
 
 	-- Texture pools are created lazily per layer/sheet by getPool().
 	pools = {}
@@ -2548,6 +2719,7 @@ function Play.OpenMusicRoom(index)
 	end
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	ui.playing, ui.currentPath = false, nil
 	ui.panel:Show()
@@ -2619,6 +2791,7 @@ function Play.OpenEnding(kind)
 	end
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.musicUI.playing then
 		SU.musicUI.playing, SU.musicUI.currentPath = false, nil
@@ -2744,6 +2917,7 @@ local function refreshFooter()
 		settingsUI.footerBtn:SetLabel("Settings")
 		settingsUI.footerBtn:SetEnabled(phase ~= "hidden")
 	end
+	if SU.slotUI.footerBtn then SU.slotUI.footerBtn:SetEnabled(phase ~= "hidden") end
 	if SU.musicUI.footerBtn then SU.musicUI.footerBtn:SetEnabled(phase ~= "hidden") end
 	if SU.endingUI.footerBtn then SU.endingUI.footerBtn:SetEnabled(phase ~= "hidden") end
 	-- Footer status cache (0.36.0): refreshFooter runs every rendered frame;
@@ -2864,6 +3038,7 @@ local function finishReplay(reason)
 	held = {}
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	stopMusicNow()
@@ -3139,6 +3314,7 @@ function Play.Restart()
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	hideDialogue()
@@ -3181,6 +3357,7 @@ function Play.ResumeSavedRun()
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	hideDialogue()
@@ -3200,9 +3377,212 @@ function Play.GetSavedRun()
 end
 
 function Play.DescribeSave(save)
-	save = save or SU.currentSave()
-	if not save then return "No saved run." end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local summary = T.Save and T.Save.SlotSummary and T.Save.SlotSummary(db) or { name = "Slot 1" }
+	if not save then save = SU.currentSave() end
+	if not save then return "No saved run (slot: " .. tostring(summary.name) .. ")." end
+	return "[" .. tostring(summary.name) .. "] " .. SU.saveSummaryLine(save)
+end
+
+function Play.SummarizeSave(save)
+	if not save then return "empty" end
 	return SU.saveSummaryLine(save)
+end
+
+function Play.DescribeSaveSlot(slot)
+	if type(slot) ~= "table" then return "No save slot." end
+	if not slot.save then return "Empty slot (no saved run)" end
+	return SU.saveSummaryLine(slot.save)
+end
+
+function Play.ListSaveSlots()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if not (T.Save and T.Save.ListSlots) then return {} end
+	return T.Save.ListSlots(db, SU.saveStageExists)
+end
+
+function Play.GetSaveSlot(index)
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if not (T.Save and T.Save.GetSlot) then return nil end
+	return T.Save.GetSlot(db, index, SU.saveStageExists)
+end
+
+function Play.GetActiveSaveSlot()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	if not (T.Save and T.Save.ActiveSlot) then return nil end
+	return T.Save.ActiveSlot(db, SU.saveStageExists)
+end
+
+-- Drop an in-memory run/card when switching, creating or deleting slots.
+-- saveFirst captures the current paused run into the old active slot before
+-- abandoning it (unless the active slot itself is being deleted/cleared).
+SU.abandonRunForSlotChange = function(saveFirst)
+	if phase == "hidden" or phase == "menu" then return false end
+	if sim and (phase == "playing" or phase == "paused") then
+		if saveFirst then
+			if phase == "playing" then
+				Play.Pause("paused")
+			else
+				SU.captureProgress("pause")
+			end
+		end
+		if replayUI.mode == "record" then SU.commitReplay("closed") end
+	end
+	Play.StopCapture()
+	hideDialogue()
+	sim, combat, visual = nil, nil, nil
+	held = {}
+	accumulator, clearTicks = 0, 0
+	replayUI.mode = nil
+	replayUI.recorder = nil
+	replayUI.player = nil
+	replayUI.record = nil
+	replayUI.committed = false
+	saveState.replay = false
+	phase = "menu"
+	return true
+end
+
+SU.refreshMenuAfterSlotChange = function()
+	if frame and overlay and phase == "menu" then
+		refreshStageData()
+		local sid, shortName = stageInfo()
+		overlay:Show()
+		showCard("STAGE " .. sid .. "  -  " .. string.upper(shortName),
+			menuDescription(sid, shortName), SU.startLabel(sid), false, true, SU.currentSave() ~= nil)
+		refreshStageLabels()
+	end
+	if SU.slotUI.panel and SU.slotUI.panel:IsShown() then SU.refreshSlotPanel() end
+	SU.refreshFooterSafe()
+end
+
+function Play.CreateSaveSlot(name)
+	if not (T.Save and T.Save.CreateSlot) then return nil, "Save module is not loaded." end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	SU.abandonRunForSlotChange(true)
+	local info, err = T.Save.CreateSlot(db, name, SU.saveStageExists)
+	if not info then return nil, err end
+	SU.slotUI.index = info.index
+	SU.refreshMenuAfterSlotChange()
+	return info
+end
+
+function Play.SelectSaveSlot(index)
+	if not (T.Save and T.Save.SelectSlot) then return nil, "Save module is not loaded." end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local n = tonumber(index)
+	if not n or n ~= floor(n) then return nil, "slot index out of range" end
+	local list = T.Save.ListSlots(db, SU.saveStageExists)
+	local target = list[n]
+	if not target then return nil, "slot index out of range" end
+	if target.active then
+		SU.slotUI.index = n
+		SU.refreshSlotPanel()
+		return target, false
+	end
+	SU.abandonRunForSlotChange(true)
+	local info, changed = T.Save.SelectSlot(db, n, SU.saveStageExists)
+	if not info then return nil, changed end
+	SU.slotUI.index = n
+	SU.refreshMenuAfterSlotChange()
+	return info, true
+end
+
+function Play.DeleteSaveSlot(index)
+	if not (T.Save and T.Save.DeleteSlot) then return nil, "Save module is not loaded." end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local n = tonumber(index)
+	if not n or n ~= floor(n) then return nil, "slot index out of range" end
+	local list = T.Save.ListSlots(db, SU.saveStageExists)
+	local target = list[n]
+	if not target then return nil, "slot index out of range" end
+	if #list <= 1 then return nil, "cannot delete the last save slot" end
+	if target.active then SU.abandonRunForSlotChange(false) end
+	local removed, err = T.Save.DeleteSlot(db, n, SU.saveStageExists)
+	if not removed then return nil, err end
+	local newList = T.Save.ListSlots(db, SU.saveStageExists)
+	local oldSel = SU.slotUI.index
+	local newSel = oldSel
+	if n < oldSel then newSel = oldSel - 1
+	elseif n == oldSel then newSel = n end
+	if newSel > #newList then newSel = #newList end
+	if newSel < 1 then newSel = 1 end
+	SU.slotUI.index = newSel
+	SU.refreshMenuAfterSlotChange()
+	return removed
+end
+
+function Play.ClearSaveSlot(index)
+	if not (T.Save and T.Save.ClearSlot) then return nil, "Save module is not loaded." end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local n = tonumber(index)
+	if not n or n ~= floor(n) then return nil, "slot index out of range" end
+	local list = T.Save.ListSlots(db, SU.saveStageExists)
+	local target = list[n]
+	if not target then return nil, "slot index out of range" end
+	if target.active then SU.abandonRunForSlotChange(false) end
+	T.Save.ClearSlot(db, n, SU.saveStageExists)
+	SU.slotUI.index = n
+	local info = T.Save.GetSlot(db, n, SU.saveStageExists)
+	SU.refreshMenuAfterSlotChange()
+	return info
+end
+
+function Play.RenameSaveSlot(index, name)
+	if not (T.Save and T.Save.RenameSlot) then return nil, "Save module is not loaded." end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local info, err = T.Save.RenameSlot(db, index, name, SU.saveStageExists)
+	if not info then return nil, err end
+	SU.slotUI.index = info.index
+	SU.refreshMenuAfterSlotChange()
+	return info
+end
+
+function Play.OpenSaveSlots()
+	if not buildUI() then return false end
+	if phase == "hidden" then
+		if not Play.Open() then return false end
+	end
+	if phase == "playing" then Play.Pause("paused") end
+	if not SU.slotUI.panel then return false end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local list = {}
+	if T.Save and T.Save.ListSlots then
+		list = T.Save.ListSlots(db, SU.saveStageExists)
+	end
+	for i = 1, #list do
+		if list[i].active then SU.slotUI.index = i; break end
+	end
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
+	SU.refreshSlotPanel()
+	SU.slotUI.panel:Show()
+	SU.syncMainCardVisibility()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.CloseSaveSlots()
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
+	SU.syncMainCardVisibility()
+	SU.refreshFooterSafe()
+	return true
+end
+
+function Play.IsSaveSlotsOpen()
+	return SU.slotUI.panel ~= nil and SU.slotUI.panel:IsShown()
+end
+
+function Play.RefreshSaveSlots()
+	if Play.IsSaveSlotsOpen() then SU.refreshSlotPanel() end
+end
+
+function Play.ToggleSaveSlots()
+	if Play.IsSaveSlotsOpen() then return Play.CloseSaveSlots() end
+	return Play.OpenSaveSlots()
 end
 
 -- Start deterministic replay playback from a validated plain-data record.
@@ -3234,6 +3614,7 @@ function Play.StartReplay(record)
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	hideDialogue()
@@ -3283,6 +3664,7 @@ function Play.Resume()
 		overlay:Hide()
 		if settingsUI.panel then settingsUI.panel:Hide() end
 		if replayUI.panel then replayUI.panel:Hide() end
+		if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 		if not Play.StartCapture() then
@@ -3311,6 +3693,7 @@ function Play.Open()
 		Play.StopCapture()
 		if settingsUI.panel then settingsUI.panel:Hide() end
 		if replayUI.panel then replayUI.panel:Hide() end
+		if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 		SU.musicUI.playing = false
@@ -3484,6 +3867,7 @@ function Play.Close(saveReason)
 	hideDialogue()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	SU.syncMainCardVisibility()
@@ -5025,6 +5409,7 @@ function Play.OpenSettings()
 	if phase == "playing" then Play.Pause("paused") end
 	if not settingsUI.panel then return false end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
@@ -5059,6 +5444,7 @@ function Play.OpenReplays()
 	if phase == "playing" then Play.Pause("paused") end
 	if not replayUI.panel then return false end
 	if settingsUI.panel then settingsUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
@@ -5105,6 +5491,7 @@ function Play._GetButtons()
 		shotPrev = shotPrevBtn, shotNext = shotNextBtn,
 		diffPrev = diffPrevBtn, diffNext = diffNextBtn,
 		pause = pauseBtn, restartFooter = restartBtn, closeFooter = closeBtn,
+		slotsFooter = SU.slotUI.footerBtn,
 		settingsFooter = settingsUI.footerBtn, replaysFooter = replayUI.footerBtn,
 		musicFooter = SU.musicUI.footerBtn, endingFooter = SU.endingUI.footerBtn,
 		ending = SU.endingUI.cardBtn,
@@ -5158,6 +5545,31 @@ function Play._GetEndingState()
 		pageCount = (data and type(data.pages) == "table") and #data.pages or 0,
 		availableKind = ui.availableKind,
 		title = data and data.title or nil,
+	}
+end
+function Play._GetSaveSlotButtons()
+	return {
+		footer = SU.slotUI.footerBtn,
+		panel = SU.slotUI.panel,
+		title = SU.slotUI.title,
+		desc = SU.slotUI.desc,
+		count = SU.slotUI.countLabel,
+		nameLabel = SU.slotUI.nameLabel,
+		nameInput = SU.slotUI.nameInput,
+		switch = SU.slotUI.buttons.switch,
+		new = SU.slotUI.buttons.new,
+		clear = SU.slotUI.buttons.clear,
+		delete = SU.slotUI.buttons.delete,
+		rename = SU.slotUI.buttons.rename,
+		prev = SU.slotUI.buttons.prev,
+		next = SU.slotUI.buttons.next,
+		back = SU.slotUI.buttons.back,
+	}
+end
+function Play._GetSaveSlotState()
+	return {
+		open = Play.IsSaveSlotsOpen(),
+		index = SU.slotUI.index,
 	}
 end
 function Play._GetReplayButtons()
@@ -5221,6 +5633,7 @@ function Play._GetSubmenuPanels()
 	return {
 		settings = settingsUI.panel,
 		replays = replayUI.panel,
+		slots = SU.slotUI.panel,
 		music = SU.musicUI.panel,
 		ending = SU.endingUI.panel,
 	}

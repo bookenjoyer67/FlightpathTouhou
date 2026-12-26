@@ -1,4 +1,4 @@
--- 0.40.0 optional extra slice: replay naming / slot editor (plain-data slot
+-- 0.41.0 optional extra slice: replay naming / slot editor (plain-data slot
 -- name metadata, rename/delete API, Replays panel edit box + buttons, and
 -- /fpttouhou replay rename|name|slot|delete commands) without changing the
 -- simulation/oracle core or the data pack.
@@ -14,7 +14,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Replay = env.M, env.T, env.T.Play, env.T.Replay
-H.eq(T.VERSION, "0.40.0", "addon version")
+H.eq(T.VERSION, "0.41.0", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 H.check(type(Replay.NormalizeName) == "function", "Replay.NormalizeName exists")
 H.check(type(Replay.Rename) == "function", "Replay.Rename exists")
