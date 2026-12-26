@@ -28,13 +28,13 @@ local function runStage3(difficulty, ticks)
 	for _ = 1, ticks do
 		sim.input = { shoot = true }
 		sim:Step()
-		if clearAt == 0 and c:StageClearReady() then clearAt = sim.timelineTime end
+		if clearAt == 0 and c:StageClearReady() then clearAt = sim.tick end
 	end
 	return sim, c, clearAt
 end
 
 local simN, combatN, clearN = runStage3(1, 19000)
-H.eq(simN.timelineTime, 19000, "Stage 3 Normal runs 19000 ticks")
+H.eq(simN.tick, 19000, "Stage 3 Normal runs 19000 ticks")
 H.eq(#simN.errors, 0, "Stage 3 Normal has no simulation errors")
 H.check(clearN > 0 and clearN <= 19000, "Stage 3 Normal clears by tick 19000")
 H.check(#simN.warnings >= 1, "Stage 3 deferred boss interrupt recorded as a non-fatal warning")
@@ -46,7 +46,7 @@ for _, diff in ipairs({ 0, 2, 3 }) do
 	local sim = runStage3(diff, 6000)
 	H.eq(#sim.errors, 0, "Stage 3 difficulty " .. diff .. " has no errors")
 	H.eq(sim.spawnCount, sim.spawnCount, "spawn count recorded")
-	H.eq(sim.timelineTime, 6000, "Stage 3 difficulty " .. diff .. " reaches tick 6000")
+	H.eq(sim.tick, 6000, "Stage 3 difficulty " .. diff .. " reaches tick 6000")
 end
 
 -- Play window switching to Stage 3.
@@ -109,7 +109,7 @@ env.step(1 / 60)
 -- Slash commands list Stage 3.
 Play.Close()
 env.command("/fpttouhou stage")
-H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5 (current: 3)") ~= nil, "stage list includes 3")
+H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5, 6 (current: 3)") ~= nil, "stage list includes 3")
 env.command("/fptplay 3")
 H.check(Play.IsShown() and Play._GetStageId() == 3, "/fptplay 3 opens Stage 3")
 Play.Close()
@@ -120,28 +120,32 @@ Play.SetStage(2)
 Play.Open()
 local sel = Play._GetButtons()
 H.check(sel.stagePrev ~= nil and sel.stageNext ~= nil, "stage selector buttons exist")
-H.eq(Play._GetStageLabel(), "Stage 2 of 5  -  Water Magus", "selector label for Stage 2")
+H.eq(Play._GetStageLabel(), "Stage 2 of 6  -  Water Magus", "selector label for Stage 2")
 H.eq(Play._GetOverlayTitle(), "STAGE 2  -  WATER MAGUS", "menu title for Stage 2")
 sel.stageNext:Click()
 H.eq(Play.GetStage(), 3, "Next selects Stage 3")
 H.eq(Play._GetOverlayTitle(), "STAGE 3  -  SCARLET LAND", "menu title follows Next")
-H.eq(Play._GetStageLabel(), "Stage 3 of 5  -  Scarlet Land", "selector label for Stage 3")
+H.eq(Play._GetStageLabel(), "Stage 3 of 6  -  Scarlet Land", "selector label for Stage 3")
 H.eq(FlightpathTouhouDB.play.stage, 3, "stage selection saved")
 sel.stageNext:Click()
 H.eq(Play.GetStage(), 4, "Next selects Stage 4")
 H.eq(Play._GetOverlayTitle(), "STAGE 4  -  SAVE THE MIND.", "menu title for Stage 4")
-H.eq(Play._GetStageLabel(), "Stage 4 of 5  -  Save the mind.", "selector label for Stage 4")
+H.eq(Play._GetStageLabel(), "Stage 4 of 6  -  Save the mind.", "selector label for Stage 4")
 sel.stageNext:Click()
 H.eq(Play.GetStage(), 5, "Next selects Stage 5")
 H.eq(Play._GetOverlayTitle(), "STAGE 5  -  紅い月に瀟洒な従者を", "menu title for Stage 5")
-H.eq(Play._GetStageLabel(), "Stage 5 of 5  -  紅い月に瀟洒な従者を", "selector label for Stage 5")
+H.eq(Play._GetStageLabel(), "Stage 5 of 6  -  紅い月に瀟洒な従者を", "selector label for Stage 5")
+sel.stageNext:Click()
+H.eq(Play.GetStage(), 6, "Next selects Stage 6")
+H.eq(Play._GetOverlayTitle(), "STAGE 6  -  エリュシオンに血の雨", "menu title for Stage 6")
+H.eq(Play._GetStageLabel(), "Stage 6 of 6  -  エリュシオンに血の雨", "selector label for Stage 6")
 sel.stageNext:Click()
 H.eq(Play.GetStage(), 1, "Next wraps to Stage 1")
 H.eq(Play._GetOverlayTitle(), "STAGE 1  -  MYSTIC FLIER", "menu title wraps to Stage 1")
-H.eq(Play._GetStageLabel(), "Stage 1 of 5  -  Mystic Flier", "selector label wraps to Stage 1")
+H.eq(Play._GetStageLabel(), "Stage 1 of 6  -  Mystic Flier", "selector label wraps to Stage 1")
 sel.stagePrev:Click()
-H.eq(Play.GetStage(), 5, "Prev wraps back to Stage 5")
-H.eq(Play._GetButtons().resume.label:GetText(), "Start Stage 5", "Start label follows selected stage")
+H.eq(Play.GetStage(), 6, "Prev wraps back to Stage 6")
+H.eq(Play._GetButtons().resume.label:GetText(), "Start Stage 6", "Start label follows selected stage")
 Play.Close()
 
 H.finish("stage3")

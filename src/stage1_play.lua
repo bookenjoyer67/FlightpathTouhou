@@ -437,10 +437,27 @@ local function finishDraws()
 end
 
 ------------------------------------------------------------------------ dialogue / spellcard VM
+-- Gui loads stage-face sheets at ANM sprite offsets A=+0, B=+2, C=+3.
+-- Stage 6's face09b has two sprites (A0/A1), face10a one (B0) and face10b
+-- one (C0); requests beyond loaded sprites fail like SetActiveSprite and
+-- leave the portrait VM's current sprite unchanged.
 local function stageFaceSprite(spriteArg)
 	spriteArg = floor(tonumber(spriteArg) or 0)
+	if spriteArg < 0 then return nil end
 	if spriteArg < 2 then return "face_stage_a", spriteArg end
-	return "face_stage_b", spriteArg - 2
+	if spriteArg == 2 then return "face_stage_b", 0 end
+	local fb = Anm.GetFile("face_stage_b")
+	if spriteArg == 3 and fb and fb.sprites[1] then return "face_stage_b", 1 end
+	local fc = Anm.GetFile("face_stage_c")
+	if fc and fc.sprites[spriteArg - 3] then return "face_stage_c", spriteArg - 3 end
+	return nil
+end
+
+local function resolveFaceSprite(fileKey, localId)
+	if not fileKey or localId == nil then return nil end
+	local f = Anm.GetFile(fileKey)
+	if not (f and f.sprites[localId]) then return nil end
+	return fileKey, localId
 end
 
 local function lookupSpellcardEntry(name, id)
@@ -472,11 +489,13 @@ local function startSpellcardVisuals(v)
 	local sc = lookupSpellcardEntry(name, id)
 	local dlg = stageData and stageData.dialogue
 	v.spellNameCell = sc and dlg and dlg.textCells and dlg.textCells[sc.cell] or nil
+	v.spellNameCellId = sc and sc.cell or nil
 	v.spellNameVM = Anm.NewVM("text", 7)
 	v.spellEnded = false
 	local fileKey, localId = stageFaceSprite(sprite)
 	v.spellPortraitVM = Anm.NewVM("face_chara_a", 3)
-	Anm.SetStaticSprite(v.spellPortraitVM, fileKey, localId)
+	fileKey, localId = resolveFaceSprite(fileKey, localId)
+	if fileKey then Anm.SetStaticSprite(v.spellPortraitVM, fileKey, localId) end
 end
 
 local function setDialoguePortraitScript(d, idx, scriptArg)
@@ -493,15 +512,15 @@ local function setDialoguePortraitSprite(d, idx, spriteArg)
 		elseif spriteArg < 4 then fileKey, localId = "face_chara_b", spriteArg - 2
 		else fileKey, localId = "face_chara_c", spriteArg - 4 end
 	else
-		if spriteArg < 2 then fileKey, localId = "face_stage_a", spriteArg
-		else fileKey, localId = "face_stage_b", spriteArg - 2 end
+		fileKey, localId = stageFaceSprite(spriteArg)
 	end
+	fileKey, localId = resolveFaceSprite(fileKey, localId)
 	local vm = d.portraits[idx + 1]
 	if not vm then
 		vm = Anm.NewVM("face_chara_a", idx == 0 and 0 or 2)
 		d.portraits[idx + 1] = vm
 	end
-	Anm.SetStaticSprite(vm, fileKey, localId)
+	if fileKey then Anm.SetStaticSprite(vm, fileKey, localId) end
 end
 
 local function startDialogueState(v, scriptId)
@@ -602,7 +621,10 @@ local function stepDialogueState(v)
 			d.cursor = d.cursor + 1
 		elseif op == 7 then -- MUSIC (stage BGM is driven by sim.bossPresent)
 			d.cursor = d.cursor + 1
-		elseif op == 9 or op == 11 or op == 12 then -- STAGERESULTS / STAGEEND / MUSICFADEOUT
+		elseif op == 9 then -- STAGERESULTS (stage-clear score bonus)
+			if sim then sim.stageResultsFinished = 1 end
+			d.cursor = d.cursor + 1
+		elseif op == 11 or op == 12 then -- STAGEEND / MUSICFADEOUT
 			d.cursor = d.cursor + 1
 		elseif op == 10 then -- MSGHALT
 			return
@@ -1094,6 +1116,7 @@ local function newSimulation()
 	local startPower = (sid == 2) and 64 or ((sid >= 3) and 128 or 0)
 	sim = Sim.New(stageData.ecl, {
 		difficulty = 1, seed = (now % 65536), autoAdvanceDialogue = false,
+		stageId = sid, dialogue = stageData.dialogue,
 		playerX = Combat.PLAYER_START_X, playerY = Combat.PLAYER_START_Y,
 		anmFiles = stageData.anmFiles,
 		playerPower = startPower,
@@ -1301,6 +1324,7 @@ function Play.OnUpdate(elapsed)
 		end
 	end
 	if steps >= 4 then accumulator = 0 end
+	if sim and sim.stageResultsFinished == 1 then sim:applyStageResultsBonus() end
 	Play.Render()
 	refreshFooter()
 end

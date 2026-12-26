@@ -30,25 +30,26 @@ local function runStage2(difficulty, ticks)
 end
 
 local simN, combatN = runStage2(1, 17000)
-H.eq(simN.timelineTime, 17000, "Stage 2 Normal runs 17000 ticks")
+H.eq(simN.tick, 17000, "Stage 2 Normal runs 17000 ticks")
+H.eq(simN.timelineTime, 8620, "Stage 2 Normal timeline freezes at the boss wait and dialogue waits")
 H.eq(#simN.errors, 0, "Stage 2 Normal simulation errors")
 H.eq(simN.spawnCount, 282, "Stage 2 Normal spawns")
-H.eq(simN.bulletPatternCount, 827, "Stage 2 Normal bullet patterns")
+H.eq(simN.bulletPatternCount, 783, "Stage 2 Normal bullet patterns")
 H.eq(simN.spellcardCount, 3, "Stage 2 Normal spellcards started")
 H.check(combatN:StageClearReady(), "Stage 2 Normal clear-ready by tick 17000")
 H.eq(simN.dialogueReads and #simN.dialogueReads or 0, 2, "Stage 2 dialogue reads")
 
 local expectDiff = {
-	[0] = { spawns = 334, patterns = 757 },
-	[2] = { spawns = 282, patterns = 795 },
-	[3] = { spawns = 331, patterns = 798 },
+	[0] = { spawns = 334, patterns = 702 },
+	[2] = { spawns = 282, patterns = 704 },
+	[3] = { spawns = 331, patterns = 667 },
 }
 for _, diff in ipairs({ 0, 2, 3 }) do
 	local sim = runStage2(diff, 16000)
 	H.eq(#sim.errors, 0, "Stage 2 difficulty " .. diff .. " has no errors")
 	H.eq(sim.spawnCount, expectDiff[diff].spawns, "Stage 2 difficulty " .. diff .. " spawn count")
 	H.eq(sim.bulletPatternCount, expectDiff[diff].patterns, "Stage 2 difficulty " .. diff .. " pattern count")
-	H.eq(sim.timelineTime, 16000, "Stage 2 difficulty " .. diff .. " reaches tick 16000")
+	H.eq(sim.tick, 16000, "Stage 2 difficulty " .. diff .. " reaches tick 16000")
 end
 
 -- Play window switching to Stage 2.
@@ -110,9 +111,9 @@ env.step(1 / 60)
 
 -- Slash commands select stages and list available ones.
 env.command("/fpttouhou stage")
-H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5 (current: 2)") ~= nil, "stage list command")
+H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5, 6 (current: 2)") ~= nil, "stage list command")
 env.command("/fpttouhou stage 99")
-H.check(H.findMessage(env, "Stage 99 is not in the local data pack. Available: 1, 2, 3, 4, 5") ~= nil, "missing stage rejected")
+H.check(H.findMessage(env, "Stage 99 is not in the local data pack. Available: 1, 2, 3, 4, 5, 6") ~= nil, "missing stage rejected")
 H.eq(Play.GetStage(), 2, "rejected stage keeps current stage")
 Play.Close()
 Play.SetStage(1)

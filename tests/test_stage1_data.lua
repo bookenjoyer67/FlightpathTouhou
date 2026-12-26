@@ -22,12 +22,13 @@ end
 H.eq(type(data), "table", "pack table")
 H.eq(data.schema, 2, "pack schema")
 H.eq(data.packVersion, "0.8.0", "pack version")
-H.check(type(data.stages) == "table" and countKeys(data.stages) == 5, "five stages imported (1,2,3,4,5)")
+H.check(type(data.stages) == "table" and countKeys(data.stages) == 6, "six stages imported (1,2,3,4,5,6)")
 H.check(data.stage1 == data.stages[1], "stage1 alias")
 H.check(data.stage2 == data.stages[2], "stage2 alias")
 H.check(data.stage3 == data.stages[3], "stage3 alias")
 H.check(data.stage4 == data.stages[4], "stage4 alias")
 H.check(data.stage5 == data.stages[5], "stage5 alias")
+H.check(data.stage6 == data.stages[6], "stage6 alias")
 H.eq(data.font, "msgothic.ttc", "text font recorded")
 H.eq(data.source.release, "Japanese 1.02h", "source release")
 H.eq(data.source.exeSha256, "9f76483c46256804792399296619c1274363c31cd8f1775fafb55106fb852245", "source exe hash")
@@ -137,18 +138,18 @@ H.eq(textOps, 26, "dialogue script 0 has 26 TEXTDIALOGUE ops")
 H.eq(cellOps, 26, "every dialogue text op has an atlas cell")
 H.eq(dlg.scripts[0][1 + 3].o, 3, "first op at time 60 is dialogue text")
 H.check(dlg.scripts[0][4].text:find("久々", 1, true) ~= nil, "script instruction text keeps UTF-8")
-H.check(type(dlg.textCells) == "table" and countKeys(dlg.textCells) == 297, "297 shared text atlas cells (stages 1-5)")
+H.check(type(dlg.textCells) == "table" and countKeys(dlg.textCells) == 390, "390 shared text atlas cells (stages 1-6)")
 H.check(dlg.font ~= nil and #dlg.font > 0, "text font recorded")
 -- Text-atlas pagination: cells 1..259 live on text.tga, 260..297 on text2.tga.
 H.eq(dlg.textCells[259].page, 1, "page 1 last cell")
 H.eq(dlg.textCells[260].page, 2, "page 2 first cell")
-H.eq(dlg.textCells[297].page, 2, "page 2 last cell")
+H.eq(dlg.textCells[390].page, 2, "page 2 last cell")
 local page1Count, page2Count = 0, 0
 for _, cell in pairs(dlg.textCells) do
 	if (cell.page or 1) == 1 then page1Count = page1Count + 1 else page2Count = page2Count + 1 end
 end
 H.eq(page1Count, 259, "259 cells on text page 1")
-H.eq(page2Count, 38, "38 cells on text page 2")
+H.eq(page2Count, 131, "131 cells on text page 2")
 H.check(s.sheets.text ~= nil and s.sheets.text2 ~= nil, "stage 1 sees both text atlas pages")
 H.eq(s.sheets.text.width, 1024, "text page 1 width")
 H.eq(s.sheets.text.height, 1024, "text page 1 height")
@@ -279,6 +280,67 @@ H.eq(s.spellcardNames[2].id, 1, "spellcard id 1")
 H.check(s.spellcardNames[2].name:find("ナイトバード", 1, true) ~= nil, "spellcard 1 UTF-8 name")
 H.check(#s.spellcardNames[2].bytes > 0, "spellcard raw Shift-JIS bytes stored for lookup")
 H.eq(s.spellcardNames[2].cell, 47, "spellcard 1 text cell")
+
+-- Stage 6 data (ECL/STD/msg6/stage-specific assets/BGM; three face sheets,
+-- page-2 text cells, EX ids 4/6/7/8/9/10/11).
+local s6 = data.stages[6]
+H.check(s6 ~= nil, "stage 6 table")
+H.eq(s6.ecl.subCount, 46, "Stage 6 ECL subroutines")
+H.eq(s6.ecl.instructionCount, 1158, "Stage 6 ECL instruction count")
+H.eq(s6.ecl.timelineCount, 139, "Stage 6 timeline entries")
+H.eq(s6.ecl.distinctOpcodes, 75, "Stage 6 distinct opcodes")
+H.eq(s6.dialogue.entries, 6, "Stage 6 dialogue entries")
+H.eq(s6.dialogue.lineCount, 81, "Stage 6 dialogue lines")
+H.eq(s6.dialogue.entryCount, 13, "Stage 6 raw msg scripts")
+H.eq(countKeys(s6.dialogue.scripts), 13, "Stage 6 all msg scripts decoded")
+H.check(s6.dialogue.lines[1]:find("そろそろ姿", 1, true) ~= nil, "Stage 6 first dialogue line decoded")
+H.eq(countKeys(s6.spellcardNames), 11, "Stage 6 spellcard names")
+H.eq(s6.spellcardNames[1].name, "奇術「エターナルミーク」", "Stage 6 spellcard 1 name")
+H.eq(s6.spellcardNames[11].name, "「紅色の幻想郷」", "Stage 6 spellcard 11 name")
+H.eq(s6.spellcardNames[1].id, 40, "Stage 6 first spellcard id")
+H.eq(s6.spellcardNames[11].id, 50, "Stage 6 last spellcard id")
+for i, entry in ipairs(s6.spellcardNames) do
+	H.eq(s6.dialogue.textCells[entry.cell].page, 2, "Stage 6 spellcard " .. i .. " cell on text page 2")
+end
+local stage6Page2TextOps = 0
+for _, instrs in pairs(s6.dialogue.scripts) do
+	for _, ins in ipairs(instrs) do
+		if ins.cell and s6.dialogue.textCells[ins.cell].page == 2 then
+			stage6Page2TextOps = stage6Page2TextOps + 1
+		end
+	end
+end
+H.eq(stage6Page2TextOps, 343, "Stage 6 dialogue ops using page-2 text cells")
+H.eq(s6.std.objects, 3, "Stage 6 STD object count")
+H.eq(s6.std.quadCount, 18, "Stage 6 STD quad count")
+H.eq(#s6.std.instances, 19, "Stage 6 STD instances")
+H.eq(#s6.std.script, 15, "Stage 6 STD script entries")
+H.eq(s6.std.stageName, "エリュシオンに血の雨", "Stage 6 stage name")
+H.eq(s6.std.songNames[1], "ツェペシュの幼き末裔", "Stage 6 theme")
+H.eq(s6.std.songNames[2], "亡き王女の為のセプテット", "Stage 6 boss theme")
+H.eq(s6.audio.stage.source, "bgm/th06_12.wav", "Stage 6 stage BGM source")
+H.eq(s6.audio.boss.source, "bgm/th06_13.wav", "Stage 6 boss BGM source")
+H.check(s6.sheets.face_stage_a ~= nil and s6.sheets.face_stage_b ~= nil and s6.sheets.face_stage_c ~= nil, "Stage 6 face09b/face10a/face10b sheets")
+H.check(s6.anmFiles.face_stage_a.source == "face09b.anm", "Stage 6 face_stage_a uses face09b")
+H.check(s6.anmFiles.face_stage_b.source == "face10a.anm", "Stage 6 face_stage_b uses face10a")
+H.check(s6.anmFiles.face_stage_c.source == "face10b.anm", "Stage 6 face_stage_c uses face10b")
+H.check(s6.anmFiles.enemies ~= nil and s6.anmFiles.enemies2 ~= nil, "Stage 6 enemy ANMs present")
+H.check(s6.anmFiles.effects ~= nil and s6.anmFiles.effects.source == "eff05.anm", "Stage 6 uses eff05")
+H.eq(s6.anmFiles.effects.width, 256, "Stage 6 eff05 width")
+H.eq(s6.anmFiles.effects.height, 256, "Stage 6 eff05 height")
+H.eq(countKeys(s6.anmFiles), 14, "Stage 6 merged ANM count")
+H.eq(countKeys(s6.sheets), 15, "Stage 6 merged sheet count (8 shared + 7 own)")
+H.eq(s6.timelineOpCounts["0"], 67, "Stage 6 normal timeline waves")
+H.eq(s6.timelineOpCounts["2"], 59, "Stage 6 mirrored timeline waves")
+H.eq(s6.timelineOpCounts["8"], 3, "Stage 6 dialogue cues")
+H.eq(s6.timelineOpCounts["9"], 5, "Stage 6 dialogue waits")
+H.eq(s6.timelineOpCounts["10"], 3, "Stage 6 boss interrupts")
+H.eq(s6.timelineOpCounts["12"], 2, "Stage 6 boss waits")
+local stage6Tex = 0
+for _, sheet in pairs(s6.sheets) do
+	stage6Tex = stage6Tex + 1
+end
+H.eq(stage6Tex, 15, "Stage 6 sheet table complete")
 
 -- ANM metadata and decoded runtime scripts.
 H.check(s.anm.player.sprites >= 5, "player ANM has sprites")
@@ -428,7 +490,7 @@ H.contains(manifest, '"subCount": 24', "manifest sub count")
 H.contains(manifest, '"instructionCount": 644', "manifest instruction count")
 H.contains(manifest, '"timelineCount": 231', "manifest timeline count")
 H.contains(manifest, '"packVersion": "0.8.0"', "manifest pack version")
-H.contains(manifest, '"textCells": 297', "manifest text cell count")
+H.contains(manifest, '"textCells": 390', "manifest text cell count")
 H.contains(manifest, '"spellcardNames": 3', "manifest stage1 spellcard name count")
 H.contains(manifest, '"spellcardNames": 4', "manifest stage2 spellcard name count")
 H.contains(manifest, '"subCount": 33', "manifest stage2 sub count")
@@ -436,6 +498,10 @@ H.contains(manifest, '"subCount": 35', "manifest stage3 sub count")
 H.contains(manifest, '"subCount": 61', "manifest stage4 sub count")
 H.contains(manifest, '"subCount": 52', "manifest stage5 sub count")
 H.contains(manifest, '"dialogueLines": 84', "manifest stage5 dialogue lines")
+H.contains(manifest, '"subCount": 46', "manifest stage6 sub count")
+H.contains(manifest, '"instructionCount": 1158', "manifest stage6 instruction count")
+H.contains(manifest, '"timelineCount": 139', "manifest stage6 timeline count")
+H.contains(manifest, '"dialogueLines": 81', "manifest stage6 dialogue lines")
 H.contains(manifest, '"text2.tga"', "manifest lists the second text atlas page")
 H.contains(manifest, 'snd/sfx/graze.ogg', "manifest lists SFX files")
 H.contains(manifest, "9f76483c46256804792399296619c1274363c31cd8f1775fafb55106fb852245", "manifest exe hash")

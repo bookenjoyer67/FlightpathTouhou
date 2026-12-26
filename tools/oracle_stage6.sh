@@ -67,11 +67,11 @@ for name in idle move fire death; do
 	echo "== compare stage 6 $name =="
 	python3 "$root/tools/oracle_compare.py" "$out/oracle6_$name.jsonl" "$out/lua6_$name.jsonl" || status=1
 done
-# The oracle enters GameManager reinit at tick 1560 after the last-life death
-# and freezes the stage; Lua keeps stepping, so compare through tick 1559.
-echo "== compare stage 6 death_continue (through tick 1559) =="
+# The oracle enters GameManager reinit at tick 1852 after the last-life death
+# and freezes the stage; Lua keeps stepping, so compare through tick 1851.
+echo "== compare stage 6 death_continue (through tick 1851) =="
 python3 "$root/tools/oracle_compare.py" "$out/oracle6_death_continue.jsonl" "$out/lua6_death_continue.jsonl" \
-	--max-tick 1559 || status=1
+	--max-tick 1851 || status=1
 if [ "$status" -ne 0 ]; then
 	echo "stage 6 oracle comparison FAILED" >&2
 	exit 1

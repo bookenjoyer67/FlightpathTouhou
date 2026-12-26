@@ -535,8 +535,9 @@ local reviveSub = {
 	{ frame = 1000000, op = OP.NOP, offset = 48, args = {} },
 }
 local deleteSub = {
-	{ frame = 0, op = OP.ENEMY_DELETE, offset = 0, args = {} },
+	{ frame = 0, op = OP.ENEMY_LIFE_SET, offset = 0, args = { 0 } },
 	waitInstr,
+	{ frame = 1000, op = OP.ENEMY_DELETE, offset = 0, args = {} },
 }
 local reviveData = { subs = { waitSub, reviveSub, deleteSub }, timeline = {} }
 local sbd = Sim.New(reviveData, { difficulty = 1, seed = 0x1234 })
@@ -578,24 +579,30 @@ for _ = 1, 2000 do
 	if boss._deathCount and boss._deathCount >= 2 then break end
 end
 H.eq(boss._deathCount, 2, "revived boss was damaged down and killed a second time")
-H.eq(boss._deathHandled, true, "second death is terminal")
-H.eq(boss._terminalDeath, true, "terminal death flag set")
+H.eq(boss._deathHandled, nil, "mode 3 does not retire the enemy in place")
+H.eq(boss._terminalDeath, nil, "mode 3 leaves the enemy active for its callback")
 H.eq(boss.life, 1, "mode 3 leaves 1 HP and disables damage")
-H.eq(boss.flags.isDamageable, false, "terminal boss no longer damageable")
-H.eq(boss.flags.isInteractable, false, "terminal boss no longer interactable")
-H.eq(boss.flags.deathMode, 0, "mode 3 resets death mode")
-H.eq(sbd.bossPresent, false, "boss presence cleared at true death")
-H.eq(sbd.bosses[0], nil, "boss table cleared at true death")
+H.eq(boss.flags.isDamageable, false, "mode 3 disables damage")
+H.eq(boss.flags.isInteractable, true, "mode 3 leaves interactability for the callback damage pass")
+H.eq(boss.flags.deathMode, 0, "mode 3 resets death mode to 0")
+H.eq(sbd.bossPresent, false, "boss presence cleared at mode 3")
+H.eq(sbd.bosses[0], boss, "bosses[] pointer stays until BOSS_SET(-1)")
 H.eq(boss.currentContext.subId, 2, "true-death callback sub 2 started")
-H.eq(cbd.enemiesKilled, 1, "boss counted as killed exactly once")
-H.check(sbd.score >= 1000 + 3 * 90, "boss score awarded at terminal death, got " .. sbd.score)
-H.eq(cbd.itemsDropped, 1, "first depletion drops items; the terminal SetHpTo1 path does not")
-H.eq(cbd:StageClearReady(), true, "stage clear is ready while the terminal death animation is still present")
+H.eq(cbd.enemiesKilled, 0, "mode 3 alone does not count a terminal kill")
 
 sbd.input = { shoot = false }
 sbd:Run(4)
+-- Sub 2 sets life 0 in the damage pass; death mode 0 awards score, drops the
+-- item, marks the boss terminal and despawns it.
+H.eq(boss._deathHandled, true, "mode 0 death after life 0 is terminal")
+H.eq(boss._terminalDeath, true, "terminal death flag set")
+H.eq(boss.flags.isInteractable, false, "terminal boss no longer interactable")
 H.eq(boss._dead, true, "terminal callback's ENEMY_DELETE despawned the boss")
 H.eq(#sbd.enemies, 0, "no enemies remain after the terminal callback")
+H.eq(cbd.enemiesKilled, 1, "boss counted as killed exactly once")
+H.check(sbd.score >= 1000 + 3 * 90, "boss score awarded at terminal death, got " .. sbd.score)
+H.eq(cbd.itemsDropped, 2, "terminal mode-0 death also falls through to the drop table")
+H.eq(cbd:StageClearReady(), true, "stage clear is ready after the terminal death")
 
 -- Real final-boss script regression: spawn Sub10, start its fight with interrupt 0,
 -- and let an aim-bot player kill it through both bars. The first depletion must
@@ -638,9 +645,12 @@ H.eq(realBoss._deathHandled, true, "real boss terminal flag")
 H.eq(realBoss.flags.isDamageable, false, "real boss no longer damageable")
 H.eq(cr.enemiesKilled, 1, "real boss counted once")
 H.eq(sr.spellcardCount, 2, "both real spellcards started")
-H.eq(sr.spellcardEndCount, 1, "second spellcard ended by the true death (not a timeout end)")
-H.eq(cr:StageClearReady(), true, "real stage is clear-ready at terminal death without waiting for the death animation")
-H.check(#sr.enemies >= 1 and realBoss._dead == nil, "real boss death animation is still present and does not block clear")
+H.eq(sr.spellcardEndCount, 2, "both real spellcards ended (captures on each bar)")
+H.eq(sr.spellcardsCaptured, 2, "both spellcards captured before timeout")
+H.eq(cr:StageClearReady(), true, "real stage is clear-ready after terminal death")
+H.eq(realBoss._dead, true, "real boss despawned after its terminal callback")
+H.eq(#sr.enemies, 0, "no enemies remain after the terminal callback")
+H.check(sr.score > 1500000, "score includes both capture bonuses and bullet despawn bonuses")
 
 -- ------------------------------------------- full Stage 1 combat smoke test
 -- God mode + held fire for 16,000 ticks runs every real timeline wave, bullet
@@ -662,7 +672,7 @@ H.check(maxActive > 50, "real bullet pool filled during the stage, peak " .. max
 H.check(maxActive <= 640, "active bullet count never exceeded 640")
 H.eq(cf.activeEnemyBullets, liveCount(cf), "active count consistent at end")
 H.eq(full.timelineIndex, #stage.ecl.timeline + 1, "timeline consumed with combat enabled")
-H.eq(full.timelineTime, 16000, "combat timeline time")
+H.eq(full.tick, 16000, "combat simulation ran 16000 game ticks")
 H.check(cf.shotsFired > 3000, "player fired throughout, shots " .. cf.shotsFired)
 H.check(full.bulletPatternCount > 0, "bullet patterns were spawned")
 H.check(cf.itemsDropped > 0, "combat produced item drops")

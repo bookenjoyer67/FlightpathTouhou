@@ -81,7 +81,8 @@ do
 	s.spellcardSecondsRemaining = 15
 	local itemsBefore = c.itemsDropped
 	s:endSpellcard(owner)
-	H.eq(s.score, 200000 + 200000 * 15 / 10, "capture bonus uses captureScore + captureScore*seconds/10")
+	-- DespawnBullets also awards its escalating bullet bonus (one bullet: 2000).
+	H.eq(s.score, 200000 + 200000 * 15 / 10 + 2000, "capture bonus plus DespawnBullets bullet bonus")
 	H.eq(s.spellcardsCaptured, 1, "captured spellcard counted")
 	H.eq(s.spellcardInfo.isActive, 0, "endSpellcard clears isActive")
 	H.eq(s.spellcardEndCount, 1, "end count incremented")

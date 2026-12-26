@@ -156,12 +156,16 @@ function Sim.New(eclData, opts)
 	self.timerCallbackCount = 0
 	self.bossSetEvents = {}
 	self.timelineEntriesProcessed = 0
+	self.countedTimelineIndex = 0
 	-- GameManager score display/extend state.
 	self.guiScore = 0
 	self.nextScoreIncrement = 0
 	self.highScore = 100000
 	self.gameFrames = 0
 	self.livesEarned = (self.difficulty >= 4) and (#Sim.EXTRA_LIVES_SCORES - 1) or 0
+	-- Stage-clear results screen state (GuiImpl::finishedStage / stageScore).
+	self.stageResultsFinished = 0
+	self.stageScoreBonus = 0
 	-- EnemyManager::AddedCallback draws the initial random-item counters right
 	-- after GameManager resets generationCount at stage start (2 RNG calls).
 	self.randomItemSpawnIndex = 0
@@ -314,7 +318,7 @@ function Sim:showSpellcard(enemy, sprite, id, name)
 	local entry = { tick = self.timelineTime, owner = enemy, sprite = sprite, id = id, name = name,
 		captureScore = info.captureScore }
 	self.spellcards[#self.spellcards + 1] = entry
-	self.events[#self.events + 1] = { type = "spellcard_start", tick = self.timelineTime, id = id, name = name }
+	self.events[#self.events + 1] = { gameTick = self.tick, type = "spellcard_start", tick = self.timelineTime, id = id, name = name }
 	self:playSfx(14) -- Gui::ShowSpellcard plays SOUND_BOMB
 end
 
@@ -322,7 +326,7 @@ function Sim:endSpellcard(enemy)
 	if self.spellcardActive then
 		self.spellcardEndCount = self.spellcardEndCount + 1
 		self.spellcardActive = false
-		self.events[#self.events + 1] = { type = "spellcard_end", tick = self.timelineTime, owner = enemy }
+		self.events[#self.events + 1] = { gameTick = self.tick, type = "spellcard_end", tick = self.timelineTime, owner = enemy }
 	end
 	self.spellcardInfo.isActive = 0
 end
@@ -343,7 +347,7 @@ function Sim:setBoss(enemy, id, oldId)
 		if pending ~= nil then
 			self.pendingBossInterrupts[id] = nil
 			enemy.pendingInterrupt = pending
-			self.events[#self.events + 1] = { type = "boss_interrupt", tick = self.timelineTime, bossId = id, interrupt = pending }
+			self.events[#self.events + 1] = { gameTick = self.tick, type = "boss_interrupt", tick = self.timelineTime, bossId = id, interrupt = pending }
 		end
 	else
 		-- ECL BOSS_SET(-1): bosses[bossId] = NULL; g_Gui.bossPresent = 0.
@@ -352,8 +356,8 @@ function Sim:setBoss(enemy, id, oldId)
 		if key ~= nil and self.bosses[key] == enemy then self.bosses[key] = nil end
 		self.bossPresent = false
 	end
-	self.bossSetEvents[#self.bossSetEvents + 1] = { tick = self.timelineTime, enemy = enemy, id = id, oldId = oldId }
-	self.events[#self.events + 1] = { type = "boss_set", tick = self.timelineTime, id = id, enemy = enemy }
+	self.bossSetEvents[#self.bossSetEvents + 1] = { tick = self.timelineTime, enemy = enemy, id = id, oldId = oldId, gameTick = self.tick }
+	self.events[#self.events + 1] = { gameTick = self.tick, type = "boss_set", tick = self.timelineTime, id = id, enemy = enemy }
 end
 
 function Sim:spawnOrbitEffect(enemy, colorId, direction, radius)
@@ -376,7 +380,7 @@ function Sim:dropItem(enemy, itemId)
 end
 
 function Sim:bossSetLifeCount(count)
-	self.bossLifeCounts[#self.bossLifeCounts + 1] = { tick = self.timelineTime, count = count }
+	self.bossLifeCounts[#self.bossLifeCounts + 1] = { tick = self.timelineTime, count = count, gameTick = self.tick }
 	self.gameplayTicks = self.gameplayTicks + 1800
 end
 
@@ -864,7 +868,7 @@ function Sim:DespawnEnemy(enemy, reason)
 		-- the (inactive) slot until the script's BOSS_SET(-1).
 		local id = enemy.bossId
 		self.bossPresent = false
-		self.events[#self.events + 1] = { type = "boss_despawn", tick = self.timelineTime, id = id, reason = reason }
+		self.events[#self.events + 1] = { gameTick = self.tick, type = "boss_despawn", tick = self.timelineTime, id = id, reason = reason }
 	end
 end
 
@@ -942,7 +946,7 @@ function Sim:HandleLifeCallback(enemy)
 	self:killAllEnemies(enemy)
 	self:resetRank(enemy)
 	self.lifeCallbackCount = self.lifeCallbackCount + 1
-	self.events[#self.events + 1] = { type = "life_callback", tick = self.timelineTime, subId = subId, enemy = enemy }
+	self.events[#self.events + 1] = { gameTick = self.tick, type = "life_callback", tick = self.timelineTime, subId = subId, enemy = enemy }
 end
 
 function Sim:HandleTimerCallback(enemy)
@@ -966,7 +970,7 @@ function Sim:HandleTimerCallback(enemy)
 	self:killAllEnemies(enemy)
 	self:resetRank(enemy)
 	self.timerCallbackCount = self.timerCallbackCount + 1
-	self.events[#self.events + 1] = { type = "timer_callback", tick = self.timelineTime, subId = subId, enemy = enemy }
+	self.events[#self.events + 1] = { gameTick = self.tick, type = "timer_callback", tick = self.timelineTime, subId = subId, enemy = enemy }
 end
 
 -- GameManager::OnUpdate score smoothing and extend-life thresholds.
@@ -1007,7 +1011,7 @@ function Sim:updateGameManager()
 			end
 			if self.combat then self.combat:increaseSubrank(200) end
 			self.livesEarned = earned + 1
-			self.events[#self.events + 1] = { type = "extend", tick = self.timelineTime, guiScore = guiScore }
+			self.events[#self.events + 1] = { gameTick = self.tick, type = "extend", tick = self.timelineTime, guiScore = guiScore }
 		end
 		if (self.highScore or 0) < guiScore then self.highScore = guiScore end
 	end
@@ -1036,8 +1040,13 @@ end
 -- Returns true when this timeline entry blocks until a message/boss finishes.
 function Sim:HandleTimelineEntry(entry)
 	local op, arg = entry.op, entry.arg
-	self.timelineOps[op] = (self.timelineOps[op] or 0) + 1
-	self.timelineEntriesProcessed = self.timelineEntriesProcessed + 1
+	-- Blocking entries (MSG_WAIT / BOSS_WAIT) retry on the same timeline index;
+	-- count each timeline entry once.
+	if self.countedTimelineIndex ~= self.timelineIndex then
+		self.countedTimelineIndex = self.timelineIndex
+		self.timelineOps[op] = (self.timelineOps[op] or 0) + 1
+		self.timelineEntriesProcessed = self.timelineEntriesProcessed + 1
+	end
 
 	local isCreate = op == 0 or op == 2 or op == 4 or op == 6
 	local isDummy = op == 1 or op == 3 or op == 5 or op == 7
@@ -1074,15 +1083,15 @@ function Sim:HandleTimelineEntry(entry)
 			self.msgInstrIndex = 1
 			self.msgIgnoreWait = 0
 		end
-		self.dialogueReads[#self.dialogueReads + 1] = { tick = self.timelineTime, script = arg }
-		self.events[#self.events + 1] = { type = "dialogue_read", tick = self.timelineTime, script = arg }
+		self.dialogueReads[#self.dialogueReads + 1] = { tick = self.timelineTime, script = arg, gameTick = self.tick }
+		self.events[#self.events + 1] = { gameTick = self.tick, type = "dialogue_read", tick = self.timelineTime, script = arg }
 		return false
 	elseif op == 9 then -- TIMELINE_OPCODE_MSG_WAIT
 		if self.msgActive then
 			if self.autoAdvanceDialogue then
 				self.msgActive = false
 				self.msgAdvances = self.msgAdvances + 1
-				self.events[#self.events + 1] = { type = "dialogue_advance", tick = self.timelineTime }
+				self.events[#self.events + 1] = { gameTick = self.tick, type = "dialogue_advance", tick = self.timelineTime }
 				return false
 			elseif self.timedDialogue and (self.msgIgnoreWait or 0) > 0 then
 				-- Gui::MsgWait returns false while ECLRESUME's ignore counter is set.
@@ -1098,7 +1107,7 @@ function Sim:HandleTimelineEntry(entry)
 		local boss = self.bosses[bossId]
 		if boss then
 			boss.pendingInterrupt = interrupt
-			self.events[#self.events + 1] = { type = "boss_interrupt", tick = self.timelineTime, bossId = bossId, interrupt = interrupt }
+			self.events[#self.events + 1] = { gameTick = self.tick, type = "boss_interrupt", tick = self.timelineTime, bossId = bossId, interrupt = interrupt }
 		else
 			-- Source dereferences bosses[bossId] unconditionally; Stage 3's
 			-- skipped-dialogue route reaches this while the boss pre-spawn
@@ -1106,14 +1115,14 @@ function Sim:HandleTimelineEntry(entry)
 			-- interrupt until that enemy becomes boss instead of crashing.
 			self.pendingBossInterrupts[bossId] = interrupt
 			self.warnings[#self.warnings + 1] = { tick = self.timelineTime, reason = "boss interrupt deferred without boss " .. tostring(bossId) }
-			self.events[#self.events + 1] = { type = "boss_interrupt_deferred", tick = self.timelineTime, bossId = bossId, interrupt = interrupt }
+			self.events[#self.events + 1] = { gameTick = self.tick, type = "boss_interrupt_deferred", tick = self.timelineTime, bossId = bossId, interrupt = interrupt }
 		end
 		return false
 	elseif op == 11 then -- TIMELINE_OPCODE_PLAYER_POWER
 		self.playerPower = arg
 		self.power = arg
 		self.powerChanges = self.powerChanges + 1
-		self.events[#self.events + 1] = { type = "player_power", tick = self.timelineTime, power = arg }
+		self.events[#self.events + 1] = { gameTick = self.tick, type = "player_power", tick = self.timelineTime, power = arg }
 		return false
 	elseif op == 12 then -- TIMELINE_OPCODE_BOSS_WAIT
 		local bossId = arg or 0
@@ -1158,8 +1167,11 @@ end
 -- dialogue scripts advance on their own instruction times/waits while
 -- MSG_WAIT parks the timeline; ECLRESUME lets one timeline tick through.
 function Sim:updateTimedDialogue()
-	if not self.timedDialogue or not self.msgActive then return end
+	if not self.timedDialogue then return end
 	if self.isTimeStopped then return end
+	-- UpdateStageElements runs before RunMsg in Gui::OnUpdate.
+	if self.stageResultsFinished == 1 then self:applyStageResultsBonus() end
+	if not self.msgActive then return end
 	local dlg = self.dialogue
 	local scripts = dlg and dlg.scripts
 	local scriptId = self.msgScriptId or self.msgScript
@@ -1175,7 +1187,7 @@ function Sim:updateTimedDialogue()
 			self.msgActive = false
 			self.msgInstrIndex = idx
 			self.msgAdvances = (self.msgAdvances or 0) + 1
-			self.events[#self.events + 1] = { type = "dialogue_advance", tick = self.timelineTime }
+			self.events[#self.events + 1] = { gameTick = self.tick, type = "dialogue_advance", tick = self.timelineTime }
 			return
 		elseif op == 3 then -- TEXTDIALOGUE resets the wait counter
 			self.msgFramesElapsed = 0
@@ -1188,6 +1200,12 @@ function Sim:updateTimedDialogue()
 			end
 		elseif op == 6 then -- ECLRESUME: one timeline tick ignores MSG_WAIT
 			self.msgIgnoreWait = (self.msgIgnoreWait or 0) + 1
+		elseif op == 9 then -- STAGERESULTS: next tick applies the clear bonus
+			self.stageResultsFinished = 1
+			if (self.stageId or 1) >= 6 then
+				-- Source: stages 6+ set g_GameManager.extraLives = 0xff (i8 -1).
+				self.livesEarned = -1
+			end
 		end
 		idx = idx + 1
 		instr = script[idx]
@@ -1199,6 +1217,39 @@ function Sim:updateTimedDialogue()
 	end
 	self.msgInstrIndex = idx
 	self.msgTimer = timer + 1
+end
+
+-- Gui::UpdateStageElements stage-clear results bonus (applied the tick after
+-- MSG_OPCODE_STAGERESULTS sets finishedStage = 1).
+function Sim:applyStageResultsBonus()
+	if self.stageResultsFinished ~= 1 then return end
+	local stageScore = 0
+	local currentStage = self.stageId or 1
+	stageScore = stageScore + currentStage * 1000
+	stageScore = stageScore + (self.graze or 0) * 10
+	stageScore = stageScore + (self.power or 0) * 100
+	stageScore = stageScore * (self.pointItems or 0)
+	if currentStage >= 6 then
+		stageScore = stageScore + ((self.player.lives or 1) - 1) * 3000000
+		stageScore = stageScore + (self.player.bombs or 0) * 1000000
+	end
+	local diff = self.difficulty or 1
+	if diff == 0 then
+		stageScore = floor(stageScore / 2)
+		stageScore = stageScore - (stageScore % 10)
+	elseif diff == 2 then
+		stageScore = floor(stageScore * 12 / 10)
+		stageScore = stageScore - (stageScore % 10)
+	elseif diff == 3 then
+		stageScore = floor(stageScore * 15 / 10)
+		stageScore = stageScore - (stageScore % 10)
+	elseif diff == 4 then
+		stageScore = floor(stageScore * 2)
+		stageScore = stageScore - (stageScore % 10)
+	end
+	self.stageScoreBonus = stageScore
+	self.score = self.score + stageScore
+	self.stageResultsFinished = 2
 end
 
 ------------------------------------------------------------------------ 60 Hz step
@@ -1324,8 +1375,8 @@ function Sim.SelfTest(eclData)
 		if s.spellcardCount ~= 2 or s.spellcardEndCount ~= 2 then error("expected two completed spellcards") end
 		local starts, despawns = {}, {}
 		for _, ev in ipairs(s.events) do
-			if ev.type == "spellcard_start" then starts[#starts + 1] = ev.tick end
-			if ev.type == "boss_despawn" then despawns[#despawns + 1] = ev.tick end
+			if ev.type == "spellcard_start" then starts[#starts + 1] = ev.gameTick or ev.tick end
+			if ev.type == "boss_despawn" then despawns[#despawns + 1] = ev.gameTick or ev.tick end
 		end
 		if starts[1] ~= 7381 or starts[2] ~= 10681 then error("spellcard start ticks differ from 7381/10681") end
 		if despawns[#despawns] ~= 15241 then error("final boss despawn tick differs from 15241") end

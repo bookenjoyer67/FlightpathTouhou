@@ -27,13 +27,13 @@ local function runStage4(difficulty, ticks)
 	for _ = 1, ticks do
 		sim.input = { shoot = true }
 		sim:Step()
-		if clearAt == 0 and c:StageClearReady() then clearAt = sim.timelineTime end
+		if clearAt == 0 and c:StageClearReady() then clearAt = sim.tick end
 	end
 	return sim, c, clearAt
 end
 
 local simN, combatN, clearN = runStage4(1, 23000)
-H.eq(simN.timelineTime, 23000, "Stage 4 Normal runs 23000 ticks")
+H.eq(simN.tick, 23000, "Stage 4 Normal runs 23000 ticks")
 H.eq(#simN.errors, 0, "Stage 4 Normal has no simulation errors")
 H.check(clearN > 0 and clearN <= 23000, "Stage 4 Normal clears by tick 23000")
 H.eq(#simN.warnings, 0, "Stage 4 Normal has no deferred warnings")
@@ -44,7 +44,7 @@ H.check(combatN:StageClearReady(), "Stage 4 Normal clear-ready")
 for _, diff in ipairs({ 0, 2, 3 }) do
 	local sim = runStage4(diff, 6000)
 	H.eq(#sim.errors, 0, "Stage 4 difficulty " .. diff .. " has no errors")
-	H.eq(sim.timelineTime, 6000, "Stage 4 difficulty " .. diff .. " reaches tick 6000")
+	H.eq(sim.tick, 6000, "Stage 4 difficulty " .. diff .. " reaches tick 6000")
 end
 
 -- Play window switching to Stage 4.
@@ -53,7 +53,7 @@ H.eq(Play.GetStage(), 4, "active stage is 4")
 H.check(Play.Open(), "play window opens for Stage 4")
 H.eq(Play._GetOverlayTitle(), "STAGE 4  -  SAVE THE MIND.", "Stage 4 menu title")
 H.eq(Play._GetHud().title:GetText(), "STAGE 4", "Stage 4 HUD label")
-H.eq(Play._GetStageLabel(), "Stage 4 of 5  -  Save the mind.", "Stage 4 selector label")
+H.eq(Play._GetStageLabel(), "Stage 4 of 6  -  Save the mind.", "Stage 4 selector label")
 Play._GetButtons().resume:Click()
 H.eq(Play._GetPhase(), "playing", "Stage 4 starts playing")
 local psim = Play._GetSim()
@@ -110,7 +110,7 @@ Play.Close()
 
 -- Slash commands list Stage 4.
 env.command("/fpttouhou stage")
-H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5 (current: 4)") ~= nil, "stage list includes 4")
+H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5, 6 (current: 4)") ~= nil, "stage list includes 4")
 env.command("/fptplay 4")
 H.check(Play.IsShown() and Play._GetStageId() == 4, "/fptplay 4 opens Stage 4")
 Play.Close()

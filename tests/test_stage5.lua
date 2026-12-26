@@ -99,21 +99,21 @@ local function runStage5(difficulty, ticks)
 		sim.input = { shoot = true }
 		sim:Step()
 		if sim.isTimeStopped then sawTimeStop = true end
-		if clearAt == 0 and c:StageClearReady() then clearAt = sim.timelineTime end
+		if clearAt == 0 and c:StageClearReady() then clearAt = sim.tick end
 	end
 	return sim, c, clearAt, sawTimeStop
 end
 
 local expect5 = {
-	[0] = { spawns = 176, patterns = 2997, clear = 23082 },
-	[1] = { spawns = 180, patterns = 3124, clear = 22753 },
-	[2] = { spawns = 174, patterns = 3485, clear = 23271 },
-	[3] = { spawns = 192, patterns = 3988, clear = 23155 },
+	[0] = { spawns = 152, patterns = 1880, clear = 15870 },
+	[1] = { spawns = 156, patterns = 1927, clear = 16210 },
+	[2] = { spawns = 146, patterns = 2304, clear = 16375 },
+	[3] = { spawns = 160, patterns = 2765, clear = 17061 },
 }
 for _, diff in ipairs({ 0, 1, 2, 3 }) do
 	local sim, c, clearAt, sawTimeStop = runStage5(diff, 24000)
 	local e = expect5[diff]
-	H.eq(sim.timelineTime, 24000, "Stage 5 difficulty " .. diff .. " runs 24000 ticks")
+	H.eq(sim.tick, 24000, "Stage 5 difficulty " .. diff .. " runs 24000 ticks")
 	H.eq(#sim.errors, 0, "Stage 5 difficulty " .. diff .. " has no errors")
 	H.eq(#sim.warnings, 0, "Stage 5 difficulty " .. diff .. " has no deferred warnings")
 	H.eq(sim.spawnCount, e.spawns, "Stage 5 difficulty " .. diff .. " spawn count")
@@ -136,7 +136,7 @@ H.eq(Play.GetStage(), 5, "active stage is 5")
 H.check(Play.Open(), "play window opens for Stage 5")
 H.eq(Play._GetOverlayTitle(), "STAGE 5  -  紅い月に瀟洒な従者を", "Stage 5 menu title")
 H.eq(Play._GetHud().title:GetText(), "STAGE 5", "Stage 5 HUD label")
-H.eq(Play._GetStageLabel(), "Stage 5 of 5  -  紅い月に瀟洒な従者を", "Stage 5 selector label")
+H.eq(Play._GetStageLabel(), "Stage 5 of 6  -  紅い月に瀟洒な従者を", "Stage 5 selector label")
 Play._GetButtons().resume:Click()
 H.eq(Play._GetPhase(), "playing", "Stage 5 starts playing")
 local psim = Play._GetSim()
@@ -205,7 +205,7 @@ Play.Close()
 
 -- Slash commands list 5 stages.
 env.command("/fpttouhou stage")
-H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5 (current: 5)") ~= nil, "stage list includes 5")
+H.check(H.findMessage(env, "Available stages: 1, 2, 3, 4, 5, 6 (current: 5)") ~= nil, "stage list includes 5")
 env.command("/fptplay 5")
 H.check(Play.IsShown() and Play._GetStageId() == 5, "/fptplay 5 opens Stage 5")
 Play.Close()

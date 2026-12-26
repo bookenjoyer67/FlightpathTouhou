@@ -1566,7 +1566,7 @@ function Combat:clearBoss(enemy)
 	-- EnemyManager death switches clear the GUI boss-present flag; the
 	-- bosses[] pointer is cleared only by the ECL BOSS_SET(-1) instruction.
 	sim.bossPresent = false
-	sim.events[#sim.events + 1] = { type = "boss_cleared", tick = sim.timelineTime, id = id, enemy = enemy }
+	sim.events[#sim.events + 1] = { type = "boss_cleared", tick = sim.timelineTime, gameTick = sim.tick, id = id, enemy = enemy }
 end
 
 local RANDOM_ITEMS = {
@@ -1636,19 +1636,19 @@ function Combat:handleEnemyDeath(enemy, hitByBomb)
 	if mode == 3 then -- EnemyDeath_SetHpTo1: terminal death animation (Sub17)
 		enemy.life = 1
 		enemy.flags.isDamageable = false
-		enemy.flags.isInteractable = false
+		-- Source death case 3 leaves flags.unk6 (interactable) set, so the
+		-- damage/score/particle pass continues during the terminal animation.
 		enemy.flags.deathMode = 0
-		enemy._deathHandled = true
-		enemy._terminalDeath = true
+		-- Mode 3 does not retire the enemy: it stays interactable and can
+		-- trigger the normal death path again when its script sets life 0.
 		sim:spawnParticles(deathAnm1, pos, 1, 0xffffffff)
 		sim:spawnParticles(deathAnm1, pos, 1, 0xffffffff)
 		sim:spawnParticles(deathAnm1, pos, 1, 0xffffffff)
 		spawnCommonDeathParticles()
+		-- Source death case 3 does not add enemy.score (only modes 0/1).
 		if enemy.flags.isBoss then
-			sim.score = sim.score + (enemy.score or 0)
 			self:clearBoss(enemy)
 		end
-		self.enemiesKilled = self.enemiesKilled + 1
 		self:log("enemy_killed", {
 			enemy = enemy, subId = enemy.subId, x = pos.x, y = pos.y,
 			drop = enemy.itemDrop, mode = 3,

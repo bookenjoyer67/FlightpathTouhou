@@ -63,7 +63,7 @@ def stage_audio_wavs(stage_id: int) -> list[str]:
 
 
 def parse_stage_ids(text: str) -> list[int]:
-    text = (text or "1,2,3,4,5,6").strip().lower()
+    text = (text or "1,2,3,4,5,6,7").strip().lower()
     if text == "all":
         return [1, 2, 3, 4, 5, 6, 7]
     out = []
@@ -138,6 +138,16 @@ STAGE_FACE_FILES = {
 # EffectManager::AddedCallback picks the effect ANM per stage; its sprite/script
 # are also used for the spellcard declaration cloud background.
 STAGE_EFFECT_ANM = {1: "eff01", 2: "eff02", 3: "eff03", 4: "eff04", 5: "eff05", 6: "eff05", 7: "eff04"}
+
+# GuiImpl::MsgRead reloads these extra assets on Stage 7 for msg 0 / 10:
+# ANM_OFFSET_FACE_STAGE_A <- face12c, ANM_OFFSET_EFFECTS <- eff07.
+# Entry: (anm id, archive source stem, sheet id, caption).
+STAGE_MSG_RELOAD_FILES = {
+    7: [
+        ("face_stage_alt_a", "face12c", "face_stage_alt_a", "Stage 7 Flandre portrait (msg 0/10 reload)"),
+        ("effects_alt", "eff07", "fx_cloud_alt", "Stage 7 Extra cloud effect (msg 0/10 reload)"),
+    ],
+}
 
 # Bundled CJK fonts to try when rasterising dialogue/spellcard text. The
 # importer only writes the rendered bitmap into the private pack; no font file
@@ -816,7 +826,7 @@ def build_pack(args) -> Path:
     thanm = find_tool(thtk, "thanm")
     thmsg = find_tool(thtk, "thmsg")
     out: Path = Path(args.out).resolve()
-    stage_ids = parse_stage_ids(getattr(args, "stages", "1,2"))
+    stage_ids = parse_stage_ids(getattr(args, "stages", "1,2,3,4,5,6,7"))
     wav_names = sorted({w for n in stage_ids for w in stage_audio_wavs(n)})
 
     with tempfile.TemporaryDirectory(prefix="fpt-import-") as tmp_name:
@@ -961,6 +971,9 @@ def build_pack(args) -> Path:
                 sheet_specs.append((f"face_stage_{letter}", "ST", f"{face_base}.png",
                                     optional_mask(extracted, "ST", f"{face_base}.png"),
                                     f"Stage {n} portrait {letter.upper()}"))
+            for _anm_id, base, sheet_id, caption in STAGE_MSG_RELOAD_FILES.get(n, []):
+                sheet_specs.append((sheet_id, "ST", f"{base}.png",
+                                    optional_mask(extracted, "ST", f"{base}.png"), caption))
 
             sheets_own = {}
             for sheet_id, archive_key, filename, mask_filename, caption in sheet_specs:
@@ -991,6 +1004,8 @@ def build_pack(args) -> Path:
                 if (st_dir / f"{face_base}.anm").is_file():
                     add_anm(extracted, "ST", f"{face_base}.anm", f"face_stage_{letter}",
                             f"face_stage_{letter}", anm_own, anm_full_own)
+            for anm_id, base, sheet_id, _caption in STAGE_MSG_RELOAD_FILES.get(n, []):
+                add_anm(extracted, "ST", f"{base}.anm", anm_id, sheet_id, anm_own, anm_full_own)
             # Keep ANM texture dimensions aligned with padded TGA sizes
             # (e.g. stage 4/7 eff04.png is 413x407 -> padded to 512x512).
             for anm_id, parsed in anm_full_own.items():
@@ -1211,7 +1226,7 @@ def main():
     parser.add_argument("--thtk", help="thtk build directory (default: search PATH)")
     parser.add_argument("--ffmpeg", help="ffmpeg executable for WAV->OGG BGM conversion (default: search PATH)")
     parser.add_argument("--font", help="CJK font (msgothic.ttc or Noto Sans CJK) used to rasterise dialogue/spellcard text")
-    parser.add_argument("--stages", default="1,2,3,4,5,6", help="comma-separated stage ids to import (1..7, or 'all'); default 1,2,3,4,5,6")
+    parser.add_argument("--stages", default="1,2,3,4,5,6,7", help="comma-separated stage ids to import (1..7, or 'all'); default 1,2,3,4,5,6,7")
     args = parser.parse_args()
     build_pack(args)
 
