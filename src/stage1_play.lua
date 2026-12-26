@@ -1349,8 +1349,13 @@ local function syncDialogueState(v)
 	if not sim then return end
 	local d = v.dialogue
 	if sim.msgActive then
-		if not d or not d.active or d.script ~= sim.msgScript or d.sim ~= sim then
-			d = startDialogueState(v, sim.msgScript)
+		-- Sim stores the raw timeline MSG_READ arg in msgScript and the
+		-- character-adjusted msgN.dat script index in msgScriptId (Marisa is
+		-- offset by 10 scripts; Stage 5 Easy arg 1 quirk script 3).
+		local scriptId = sim.msgScriptId
+		if scriptId == nil then scriptId = sim.msgScript end
+		if not d or not d.active or d.script ~= scriptId or d.sim ~= sim then
+			d = startDialogueState(v, scriptId)
 		end
 	elseif d and d.active then
 		d.active = false

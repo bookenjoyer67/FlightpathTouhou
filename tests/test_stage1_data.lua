@@ -21,7 +21,7 @@ end
 
 H.eq(type(data), "table", "pack table")
 H.eq(data.schema, 2, "pack schema")
-H.eq(data.packVersion, "0.8.3", "pack version")
+H.eq(data.packVersion, "0.8.4", "pack version")
 H.check(type(data.stages) == "table" and countKeys(data.stages) == 7, "seven stages imported (1..7)")
 H.check(data.stage1 == data.stages[1], "stage1 alias")
 H.check(data.stage2 == data.stages[2], "stage2 alias")
@@ -492,7 +492,7 @@ H.eq(af.effects.scripts[0][6].o, 28, "spellcard cloud script UV-scrolls vertical
 H.eq(s.anm.player.scripts, 24, "player summary script count")
 H.eq(af.face_chara_a.scripts[0][1].o, 1, "face portrait script 0 sets a sprite")
 H.eq(af.text.scripts[7][1].a[1], 7, "spellcard name script 7 uses text sprite 7")
--- Front ANM (0.8.3): 24 sprites / 25 scripts; scripts 23/24 select the two
+-- Front ANM (0.8.4): 24 sprites / 25 scripts; scripts 23/24 select the two
 -- 14x16 declaration name-bar sprites (21 bomb, 22 enemy spellcard) and halt
 -- statically (op 15 = ANM_STATIC) so the engine draws them at pos/scaleX.
 H.eq(countKeys(af.front.sprites), 24, "front ANM sprite count")
@@ -615,7 +615,7 @@ mf:close()
 H.contains(manifest, '"subCount": 24', "manifest sub count")
 H.contains(manifest, '"instructionCount": 644', "manifest instruction count")
 H.contains(manifest, '"timelineCount": 231', "manifest timeline count")
-H.contains(manifest, '"packVersion": "0.8.3"', "manifest pack version")
+H.contains(manifest, '"packVersion": "0.8.4"', "manifest pack version")
 H.contains(manifest, '"textCells": 571', "manifest text cell count")
 H.contains(manifest, '"bombNames": 4', "manifest bomb name count")
 H.contains(manifest, '"spellcardNames": 3', "manifest stage1 spellcard name count")

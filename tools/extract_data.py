@@ -53,7 +53,7 @@ DAT_NAMES = [
     "紅魔郷TL.DAT",
 ]
 PACK_NAME = "FlightpathTouhou_Data"
-PACK_VERSION = "0.8.3"
+PACK_VERSION = "0.8.4"
 PACK_SCHEMA = 2
 
 # Stage n uses bgm/th06_(2n).wav (stage) and bgm/th06_(2n+1).wav (boss) as
@@ -822,9 +822,23 @@ def make_tga(src: Path, mask: Path | None, dst: Path, pad: bool = True) -> tuple
 
 # --------------------------------------------------------------------------- main build
 def optional_mask(extracted: dict, archive_key: str, png_name: str) -> str | None:
+    # Prefer the alpha mask referenced by the ANM header: some face ANMs share
+    # another sheet's mask (e.g. face12b.anm -> face12a_a.png and face10b.anm
+    # -> face10a_a.png) and have no <stem>_a.png of their own. Falling back to
+    # opaque alpha would draw those portraits as solid rectangles.
+    base_dir = extracted[archive_key]
     stem = png_name[:-4] if png_name.lower().endswith(".png") else png_name
+    anm_path = base_dir / (stem + ".anm")
+    if anm_path.is_file():
+        data = anm_path.read_bytes()
+        if len(data) >= 44:
+            alpha_off = struct.unpack_from("<I", data, 36)[0]
+            if 0 < alpha_off < len(data):
+                alpha_name = read_cstr(data[alpha_off:]).replace("\\", "/").rsplit("/", 1)[-1]
+                if alpha_name and (base_dir / alpha_name).is_file():
+                    return alpha_name
     mask_name = stem + "_a.png"
-    return mask_name if (extracted[archive_key] / mask_name).is_file() else None
+    return mask_name if (base_dir / mask_name).is_file() else None
 
 
 def load_anm_spec(extracted: dict, archive_key: str, filename: str, sheet_id: str,

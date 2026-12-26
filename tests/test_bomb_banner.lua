@@ -15,13 +15,13 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, Play = env.M, env.T, env.T.Play
 
-H.eq(T.VERSION, "0.43.0", "addon version")
+H.eq(T.VERSION, "0.44.0", "addon version")
 
 -- 1. Data pack: four bomb names (shotKey 0..3 = ReimuA/ReimuB/MarisaA/MarisaB)
 -- with CP932 byte lengths from the verified exe, source face/sprite mapping
 -- and shared text-atlas cells on page 3.
 local pack = T.Stage1.LoadPack()
-H.eq(pack.packVersion, "0.8.3", "pack version 0.8.3")
+H.eq(pack.packVersion, "0.8.4", "pack version 0.8.4")
 local bombs = pack.bombNames
 H.check(type(bombs) == "table" and #bombs == 4, "four bomb-name entries")
 local expectedBytes = { 16, 14, 30, 24 }
