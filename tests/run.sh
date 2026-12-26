@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Static checks and the full offline test suite for Flightpath Touhou.
+# Static checks and the offline test suite for Flightpath Touhou.
+#   ./tests/run.sh                 full suite (parallel tests + asset regen check)
+#   ./tests/run.sh stage7 memory   only matching test files (substring or glob
+#                                  matched against test_*.lua names; skips the
+#                                  slow manifest/asset checks)
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,17 +22,73 @@ if ! command -v "$LUAC" >/dev/null 2>&1; then
 	exit 1
 fi
 
-echo "== Lua 5.1 syntax checks =="
-count=0
-while IFS= read -r -d '' f; do
-	"$LUAC" -p "$f"
-	count=$((count + 1))
-done < <(find src tests -name '*.lua' -print0 | sort -z)
-"$LUAC" -p tests/mock_wow.lua
-echo "  $count Lua files OK"
+filters=("$@")
+all_tests=("$here"/test_*.lua)
+test_files=()
 
-echo "== Manifest and asset checks =="
-python3 - <<'PY'
+matches_filter() {
+	local name="$1"
+	shift
+	local base="${name%.lua}"
+	local pat tpat
+	for pat in "$@"; do
+		tpat="${pat%.lua}"
+		tpat="${tpat#test_}"
+		# Glob patterns (e.g. 'stage7*', 'render_slice?') match the file name
+		# with or without the test_ prefix / .lua suffix.
+		if [[ "$tpat" == *[\*\?\[]* ]]; then
+			# shellcheck disable=SC2053
+			if [[ "$name" == "$tpat" || "$base" == "$tpat" || "$name" == "test_$tpat" || "$base" == "test_$tpat" ]]; then
+				return 0
+			fi
+		else
+			# Plain arguments are substring matches against the test file name.
+			if [[ "$name" == *"$tpat"* ]]; then
+				return 0
+			fi
+		fi
+	done
+	return 1
+}
+
+if [ "${#filters[@]}" -gt 0 ]; then
+	for f in "${all_tests[@]}"; do
+		if matches_filter "$(basename "$f")" "${filters[@]}"; then
+			test_files+=("$f")
+		fi
+	done
+	if [ "${#test_files[@]}" -eq 0 ]; then
+		echo "No test files match: ${filters[*]}" >&2
+		echo "Available:" >&2
+		for f in "${all_tests[@]}"; do
+			echo "  $(basename "$f" .lua)" >&2
+		done
+		exit 1
+	fi
+	echo "== Lua 5.1 syntax checks (filtered) =="
+	count=0
+	while IFS= read -r -d '' f; do
+		"$LUAC" -p "$f"
+		count=$((count + 1))
+	done < <(find src -name '*.lua' -print0 | sort -z)
+	for f in "${test_files[@]}"; do
+		"$LUAC" -p "$f"
+		count=$((count + 1))
+	done
+	echo "  $count Lua files OK"
+else
+	test_files=("${all_tests[@]}")
+	echo "== Lua 5.1 syntax checks =="
+	count=0
+	while IFS= read -r -d '' f; do
+		"$LUAC" -p "$f"
+		count=$((count + 1))
+	done < <(find src tests -name '*.lua' -print0 | sort -z)
+	"$LUAC" -p tests/mock_wow.lua
+	echo "  $count Lua files OK"
+
+	echo "== Manifest and asset checks =="
+	python3 - <<'PY'
 from pathlib import Path
 import struct
 import sys
@@ -44,7 +104,7 @@ for entry in entries:
     rel = Path(entry.replace("\\", "/"))
     assert (root / rel).is_file(), f"TOC entry missing: {entry}"
     assert rel.suffix == ".lua", f"unexpected TOC entry: {entry}"
-for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 0.51.0"):
+for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 0.52.0"):
     assert any(l.startswith("## " + required) for l in lines), f"TOC missing {required}"
 
 # WoW TGA textures should be power-of-two. Check size, dimensions, uncompressed
@@ -70,23 +130,52 @@ assert (root / "tex" / "icon.tga").is_file(), "missing icon texture"
 assert "src\\core.lua" in entries and "src\\bench.lua" in entries and "src\\main.lua" in entries
 print(f"  {toc.name}: {len(entries)} Lua files OK")
 PY
+fi
 
 echo "== Offline tests =="
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+jobs="${TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+if [ "$jobs" -lt 1 ]; then jobs=1; fi
+# Keep memory/CPU bounded: cap default parallelism at 8 (override with TEST_JOBS).
+if [ -z "${TEST_JOBS:-}" ] && [ "$jobs" -gt 8 ]; then jobs=8; fi
+if [ "$jobs" -gt "${#test_files[@]}" ]; then jobs="${#test_files[@]}"; fi
+
+export TEST_OUT="$tmp"
+export TEST_LUA="$LUAJIT"
+printf '%s\0' "${test_files[@]}" | xargs -0 -n 1 -P "$jobs" bash -c '
+f="$1"
+name="$(basename "$f" .lua)"
+rc=0
+out="$("$TEST_LUA" "$f" 2>&1)" || rc=$?
+printf "%s\n" "$out" > "$TEST_OUT/$name.out"
+if [ "$rc" -eq 0 ] && printf "%s\n" "$out" | tail -n 1 | grep -q "^ALL OK:"; then
+	echo pass > "$TEST_OUT/$name.status"
+else
+	echo fail > "$TEST_OUT/$name.status"
+	echo "$rc" > "$TEST_OUT/$name.rc"
+fi
+' _
+
 failed=0
-for f in "$here"/test_*.lua; do
+for f in "${test_files[@]}"; do
 	name="$(basename "$f" .lua)"
-	if out="$("$LUAJIT" "$f" 2>&1)"; then
-		if printf '%s\n' "$out" | tail -n 1 | grep -q '^ALL OK:'; then
-			echo "  PASS $name ($(printf '%s\n' "$out" | tail -n 1))"
-		else
-			echo "  FAIL $name (no ALL OK marker)"
-			printf '%s\n' "$out" | tail -n 20
-			failed=1
-		fi
+	out="$tmp/$name.out"
+	if [ -f "$out" ] && [ "$(cat "$tmp/$name.status" 2>/dev/null || true)" = "pass" ]; then
+		echo "  PASS $name ($(tail -n 1 "$out"))"
+	elif [ -f "$out" ] && [ "$(cat "$tmp/$name.rc" 2>/dev/null || echo 0)" = "0" ]; then
+		echo "  FAIL $name (no ALL OK marker)"
+		tail -n 20 "$out"
+		failed=1
 	else
 		echo "  FAIL $name"
-		printf '%s\n' "$out" | grep -E 'FAIL|luajit:|stack traceback' | head -n 8
-		printf '%s\n' "$out" | tail -n 5
+		if [ -f "$out" ]; then
+			grep -E 'FAIL|luajit:|stack traceback' "$out" | head -n 8 || true
+			tail -n 5 "$out"
+		else
+			echo "  (no output captured)"
+		fi
 		failed=1
 	fi
 done
@@ -95,22 +184,27 @@ if [ "$failed" -ne 0 ]; then
 	exit 1
 fi
 
-echo "== Asset regeneration check =="
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import PIL, numpy' >/dev/null 2>&1; then
-	tmp="$(mktemp -d)"
-	trap 'rm -rf "$tmp"' EXIT
-	mkdir -p "$tmp/tools" "$tmp/tex"
-	cp tools/make_bench_assets.py "$tmp/tools/make_bench_assets.py"
-	(cd "$tmp" && python3 tools/make_bench_assets.py >/dev/null)
-	for f in atlas backdrop pattern icon; do
-		if ! cmp -s "$tmp/tex/$f.tga" "tex/$f.tga"; then
-			echo "  FAIL tex/$f.tga differs from tools/make_bench_assets.py output" >&2
-			exit 1
-		fi
-	done
-	echo "  procedural textures reproduce byte-for-byte"
+if [ "${#filters[@]}" -eq 0 ]; then
+	echo "== Asset regeneration check =="
+	if command -v python3 >/dev/null 2>&1 && python3 -c 'import PIL, numpy' >/dev/null 2>&1; then
+		regen_tmp="$(mktemp -d)"
+		mkdir -p "$regen_tmp/tools" "$regen_tmp/tex"
+		cp tools/make_bench_assets.py "$regen_tmp/tools/make_bench_assets.py"
+		(cd "$regen_tmp" && python3 tools/make_bench_assets.py >/dev/null)
+		for f in atlas backdrop pattern icon; do
+			if ! cmp -s "$regen_tmp/tex/$f.tga" "tex/$f.tga"; then
+				rm -rf "$regen_tmp"
+				echo "  FAIL tex/$f.tga differs from tools/make_bench_assets.py output" >&2
+				exit 1
+			fi
+		done
+		rm -rf "$regen_tmp"
+		echo "  procedural textures reproduce byte-for-byte"
+	else
+		echo "  skipped (Pillow/numpy not installed)"
+	fi
 else
-	echo "  skipped (Pillow/numpy not installed)"
+	echo "  (asset regeneration check skipped for filtered run)"
 fi
 
 echo "ALL TESTS PASSED"

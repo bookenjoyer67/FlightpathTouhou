@@ -313,6 +313,10 @@ local function buildCamera(bg)
 	cam.ez = ez
 	cam.pitched = (abs(fwdx) > 1e-6 or abs(fwdy) > 1e-6)
 	cam.yaw = (abs(az) > 1e-6)
+	-- Yaw-free camera basis (the common case: all stage facings have facingX
+	-- 0): ay=az=yx=camFx=0, so each camera transform drops the zero terms
+	-- (5 multiplies instead of 9; 0.52.0).
+	cam.flatYaw = (fwdx == 0)
 	return cam
 end
 
@@ -541,15 +545,105 @@ local function prepareObjectQuads(obj)
 					s.outOfPlane = abs(rxAng) > 1e-6 or abs(ryAng) > 1e-6
 					if abs(rxAng) <= 1e-6 and abs(ryAng) <= 1e-6 and abs(rzAng) <= 1e-6 then
 						s.zeroRot = true
+						s.rotAxis = false
 					else
 						s.zeroRot = false
 						local crx, srx = math.cos(rxAng), math.sin(rxAng)
 						local cry, sry = math.cos(ryAng), math.sin(ryAng)
 						local crz, srz = math.cos(rzAng), math.sin(rzAng)
-						s.l00x, s.l00y, s.l00z = rot3(-hw, hh, 0, crx, srx, cry, sry, crz, srz)
-						s.l10x, s.l10y, s.l10z = rot3(hw, hh, 0, crx, srx, cry, sry, crz, srz)
-						s.l01x, s.l01y, s.l01z = rot3(-hw, -hh, 0, crx, srx, cry, sry, crz, srz)
-						s.l11x, s.l11y, s.l11z = rot3(hw, -hh, 0, crx, srx, cry, sry, crz, srz)
+						local l00x, l00y, l00z = rot3(-hw, hh, 0, crx, srx, cry, sry, crz, srz)
+						local l10x, l10y, l10z = rot3(hw, hh, 0, crx, srx, cry, sry, crz, srz)
+						local l01x, l01y, l01z = rot3(-hw, -hh, 0, crx, srx, cry, sry, crz, srz)
+						local l11x, l11y, l11z = rot3(hw, -hh, 0, crx, srx, cry, sry, crz, srz)
+						s.l00x, s.l00y, s.l00z = l00x, l00y, l00z
+						s.l10x, s.l10y, s.l10z = l10x, l10y, l10z
+						s.l01x, s.l01y, s.l01z = l01x, l01y, l01z
+						s.l11x, s.l11y, s.l11z = l11x, l11y, l11z
+						-- Static in-plane/90-degree axis-aligned detection (0.52.0):
+						-- these offsets depend only on the object quad, so the world
+						-- rect bounds and rotated-corner UV mapping are cached here
+						-- instead of re-detected for every instance every frame.
+						s.rotAxis = false
+						if abs(l00z - l10z) <= 1e-4 and abs(l00z - l01z) <= 1e-4
+							and abs(l00z - l11z) <= 1e-4 then
+							local ax1, ax2 = l00x, l00x
+							if l10x < ax1 then ax1 = l10x end
+							if l10x > ax2 then ax2 = l10x end
+							if l01x < ax1 then ax1 = l01x end
+							if l01x > ax2 then ax2 = l01x end
+							if l11x < ax1 then ax1 = l11x end
+							if l11x > ax2 then ax2 = l11x end
+							local ay1, ay2 = l00y, l00y
+							if l10y < ay1 then ay1 = l10y end
+							if l10y > ay2 then ay2 = l10y end
+							if l01y < ay1 then ay1 = l01y end
+							if l01y > ay2 then ay2 = l01y end
+							if l11y < ay1 then ay1 = l11y end
+							if l11y > ay2 then ay2 = l11y end
+							local eps = 1e-4
+							local fit = true
+							if not ((abs(l00x - ax1) <= eps or abs(l00x - ax2) <= eps)
+								and (abs(l00y - ay1) <= eps or abs(l00y - ay2) <= eps)
+								and (abs(l10x - ax1) <= eps or abs(l10x - ax2) <= eps)
+								and (abs(l10y - ay1) <= eps or abs(l10y - ay2) <= eps)
+								and (abs(l01x - ax1) <= eps or abs(l01x - ax2) <= eps)
+								and (abs(l01y - ay1) <= eps or abs(l01y - ay2) <= eps)
+								and (abs(l11x - ax1) <= eps or abs(l11x - ax2) <= eps)
+								and (abs(l11y - ay1) <= eps or abs(l11y - ay2) <= eps)) then
+								fit = false
+							end
+							if fit then
+								s.rotAxis = true
+								s.rotZ = l00z
+								s.rotMinX, s.rotMaxX = ax1, ax2
+								s.rotMinY, s.rotMaxY = ay1, ay2
+								local uL, uR, vT, vB = s.uL, s.uR, s.vT, s.vB
+								local u00, v00, u10, v10, u01, v01, u11, v11
+								-- Match the source recovery priority order for
+								-- each world rect corner (TL=x1,y2; TR=x2,y2;
+								-- BL=x1,y1; BR=x2,y1).
+								if abs(l00x - ax1) <= eps and abs(l00y - ay2) <= eps then
+									u00, v00 = uL, vT
+								elseif abs(l10x - ax1) <= eps and abs(l10y - ay2) <= eps then
+									u00, v00 = uR, vT
+								elseif abs(l01x - ax1) <= eps and abs(l01y - ay2) <= eps then
+									u00, v00 = uL, vB
+								else
+									u00, v00 = uR, vB
+								end
+								if abs(l10x - ax2) <= eps and abs(l10y - ay2) <= eps then
+									u10, v10 = uR, vT
+								elseif abs(l00x - ax2) <= eps and abs(l00y - ay2) <= eps then
+									u10, v10 = uL, vT
+								elseif abs(l11x - ax2) <= eps and abs(l11y - ay2) <= eps then
+									u10, v10 = uR, vB
+								else
+									u10, v10 = uL, vB
+								end
+								if abs(l01x - ax1) <= eps and abs(l01y - ay1) <= eps then
+									u01, v01 = uL, vB
+								elseif abs(l11x - ax1) <= eps and abs(l11y - ay1) <= eps then
+									u01, v01 = uR, vB
+								elseif abs(l00x - ax1) <= eps and abs(l00y - ay1) <= eps then
+									u01, v01 = uL, vT
+								else
+									u01, v01 = uR, vT
+								end
+								if abs(l11x - ax2) <= eps and abs(l11y - ay1) <= eps then
+									u11, v11 = uR, vB
+								elseif abs(l01x - ax2) <= eps and abs(l01y - ay1) <= eps then
+									u11, v11 = uL, vB
+								elseif abs(l10x - ax2) <= eps and abs(l10y - ay1) <= eps then
+									u11, v11 = uR, vT
+								else
+									u11, v11 = uL, vT
+								end
+								s.rotU00, s.rotV00 = u00, v00
+								s.rotU10, s.rotV10 = u10, v10
+								s.rotU01, s.rotV01 = u01, v01
+								s.rotU11, s.rotV11 = u11, v11
+							end
+						end
 					end
 				end
 			else
@@ -587,6 +681,7 @@ function Bg.CollectQuads(bg, out)
 	local camYx, camYy, camYz = cam.yx, cam.yy, cam.yz
 	local camFx, camFy, camFz = cam.fwdx, cam.fwdy, cam.fwdz
 	local camEz = cam.ez
+	local flatYaw = cam.flatYaw
 	local fogNear = tonumber(bg.fogNear) or 200
 	local fogFar = tonumber(bg.fogFar) or 500
 	local fogSpan = fogFar - fogNear
@@ -612,9 +707,16 @@ function Bg.CollectQuads(bg, out)
 				local dx = wcx - halfW
 				local dy = wcy + halfH
 				local dz = wcz - cam.ez
-				local vcx = dx * cam.ax + dy * cam.ay + dz * cam.az
-				local vcy = dx * cam.yx + dy * cam.yy + dz * cam.yz
-				local vcz = dx * cam.fwdx + dy * cam.fwdy + dz * cam.fwdz
+				local vcx, vcy, vcz
+				if flatYaw then
+					vcx = dx * cam.ax
+					vcy = dy * cam.yy + dz * cam.yz
+					vcz = dy * cam.fwdy + dz * cam.fwdz
+				else
+					vcx = dx * cam.ax + dy * cam.ay + dz * cam.az
+					vcy = dx * cam.yx + dy * cam.yy + dz * cam.yz
+					vcz = dx * cam.fwdx + dy * cam.fwdy + dz * cam.fwdz
+				end
 				local ex, ey, ez = obj._bex, obj._bey, obj._bez
 				if vcz + ez <= NEAR then
 					skipInstance = true
@@ -686,9 +788,16 @@ function Bg.CollectQuads(bg, out)
 						local dx = cx - halfW
 						local dy = cyw + halfH
 						local dz = qz - camEz
-						local vcx = dx * camAx + dy * camAy + dz * camAz
-						local vcy = dx * camYx + dy * camYy + dz * camYz
-						local vcz = dx * camFx + dy * camFy + dz * camFz
+						local vcx, vcy, vcz
+						if flatYaw then
+							vcx = dx * camAx
+							vcy = dy * camYy + dz * camYz
+							vcz = dy * camFy + dz * camFz
+						else
+							vcx = dx * camAx + dy * camAy + dz * camAz
+							vcy = dx * camYx + dy * camYy + dz * camYz
+							vcz = dx * camFx + dy * camFy + dz * camFz
+						end
 						if vcz + radius <= NEAR then
 							cull = true
 						elseif vcz - radius > NEAR then
@@ -791,87 +900,25 @@ function Bg.CollectQuads(bg, out)
 								p10x, p10y, p10z = cx + hw, cyw + hh, qz
 								p01x, p01y, p01z = cx - hw, cyw - hh, qz
 								p11x, p11y, p11z = cx + hw, cyw - hh, qz
+							elseif s.rotAxis then
+								-- Static in-plane 90-degree recovery (0.52.0): the
+								-- world rect bounds and rotated UV corner mapping
+								-- were precomputed with the quad statics above.
+								local pz = qz + s.rotZ
+								p00x, p00y, p00z = cx + s.rotMinX, cyw + s.rotMaxY, pz
+								p10x, p10y, p10z = cx + s.rotMaxX, cyw + s.rotMaxY, pz
+								p01x, p01y, p01z = cx + s.rotMinX, cyw + s.rotMinY, pz
+								p11x, p11y, p11z = cx + s.rotMaxX, cyw + s.rotMinY, pz
+								c00u, c00v = s.rotU00, s.rotV00
+								c10u, c10v = s.rotU10, s.rotV10
+								c01u, c01v = s.rotU01, s.rotV01
+								c11u, c11v = s.rotU11, s.rotV11
+								outOfPlane = false
 							else
-								local q00x, q00y, q00z = cx + s.l00x, cyw + s.l00y, qz + s.l00z
-								local q10x, q10y, q10z = cx + s.l10x, cyw + s.l10y, qz + s.l10z
-								local q01x, q01y, q01z = cx + s.l01x, cyw + s.l01y, qz + s.l01z
-								local q11x, q11y, q11z = cx + s.l11x, cyw + s.l11y, qz + s.l11z
-
-								-- In-plane 90-degree rotations (Stage 5/7 side pillars)
-								-- keep the quad axis-aligned in world x/y but swap the
-								-- texture axes; recover the UVs at the world rect corners
-								-- so the affine strips draw the rotated texture correctly.
-								local axisAligned = abs(q00z - q10z) <= 1e-4
-									and abs(q00z - q01z) <= 1e-4 and abs(q00z - q11z) <= 1e-4
-								if axisAligned then
-									local x1 = min(min(q00x, q10x), min(q01x, q11x))
-									local x2 = max(max(q00x, q10x), max(q01x, q11x))
-									local y1 = min(min(q00y, q10y), min(q01y, q11y))
-									local y2 = max(max(q00y, q10y), max(q01y, q11y))
-									local eps = 1e-4
-									if not (
-										(abs(q00x - x1) <= eps or abs(q00x - x2) <= eps)
-										and (abs(q00y - y1) <= eps or abs(q00y - y2) <= eps)
-										and (abs(q10x - x1) <= eps or abs(q10x - x2) <= eps)
-										and (abs(q10y - y1) <= eps or abs(q10y - y2) <= eps)
-										and (abs(q01x - x1) <= eps or abs(q01x - x2) <= eps)
-										and (abs(q01y - y1) <= eps or abs(q01y - y2) <= eps)
-										and (abs(q11x - x1) <= eps or abs(q11x - x2) <= eps)
-										and (abs(q11y - y1) <= eps or abs(q11y - y2) <= eps)) then
-										axisAligned = false
-									end
-									if axisAligned then
-										-- Attach each local corner's (u,v) to the world
-										-- rect corner it rotated onto.
-										if abs(q00x - x1) <= eps and abs(q00y - y2) <= eps then
-											c00u, c00v = uL, vT
-										elseif abs(q10x - x1) <= eps and abs(q10y - y2) <= eps then
-											c00u, c00v = uR, vT
-										elseif abs(q01x - x1) <= eps and abs(q01y - y2) <= eps then
-											c00u, c00v = uL, vB
-										else
-											c00u, c00v = uR, vB
-										end
-										if abs(q10x - x2) <= eps and abs(q10y - y2) <= eps then
-											c10u, c10v = uR, vT
-										elseif abs(q00x - x2) <= eps and abs(q00y - y2) <= eps then
-											c10u, c10v = uL, vT
-										elseif abs(q11x - x2) <= eps and abs(q11y - y2) <= eps then
-											c10u, c10v = uR, vB
-										else
-											c10u, c10v = uL, vB
-										end
-										if abs(q01x - x1) <= eps and abs(q01y - y1) <= eps then
-											c01u, c01v = uL, vB
-										elseif abs(q11x - x1) <= eps and abs(q11y - y1) <= eps then
-											c01u, c01v = uR, vB
-										elseif abs(q00x - x1) <= eps and abs(q00y - y1) <= eps then
-											c01u, c01v = uL, vT
-										else
-											c01u, c01v = uR, vT
-										end
-										if abs(q11x - x2) <= eps and abs(q11y - y1) <= eps then
-											c11u, c11v = uR, vB
-										elseif abs(q01x - x2) <= eps and abs(q01y - y1) <= eps then
-											c11u, c11v = uL, vB
-										elseif abs(q10x - x2) <= eps and abs(q10y - y1) <= eps then
-											c11u, c11v = uR, vT
-										else
-											c11u, c11v = uL, vT
-										end
-										p00x, p00y, p00z = x1, y2, q00z
-										p10x, p10y, p10z = x2, y2, q00z
-										p01x, p01y, p01z = x1, y1, q00z
-										p11x, p11y, p11z = x2, y1, q00z
-										outOfPlane = false
-									end
-								end
-								if not axisAligned then
-									p00x, p00y, p00z = q00x, q00y, q00z
-									p10x, p10y, p10z = q10x, q10y, q10z
-									p01x, p01y, p01z = q01x, q01y, q01z
-									p11x, p11y, p11z = q11x, q11y, q11z
-								end
+								p00x, p00y, p00z = cx + s.l00x, cyw + s.l00y, qz + s.l00z
+								p10x, p10y, p10z = cx + s.l10x, cyw + s.l10y, qz + s.l10z
+								p01x, p01y, p01z = cx + s.l01x, cyw + s.l01y, qz + s.l01z
+								p11x, p11y, p11z = cx + s.l11x, cyw + s.l11y, qz + s.l11z
 							end
 
 							local nx, ny = 1, 1
@@ -881,32 +928,45 @@ function Bg.CollectQuads(bg, out)
 							local singleProj = false
 							local sp1x, sp1y, sp1z, sp2x, sp2y, sp2z
 							local sp3x, sp3y, sp3z, sp4x, sp4y, sp4z
+							local v00x, v00y, v00z, v10x, v10y, v10z
+							local v01x, v01y, v01z, v11x, v11y, v11z
 							if not needsGrid then
 								-- Flat/axis-aligned quads are one exact cell; cull
 								-- completely off-screen quads before reserving
 								-- budget so later visible quads are never starved.
 								local d1x, d1y, d1z = p00x - halfW, p00y + halfH, p00z - camEz
-								local v1x = d1x * camAx + d1y * camAy + d1z * camAz
-								local v1y = d1x * camYx + d1y * camYy + d1z * camYz
-								local v1z = d1x * camFx + d1y * camFy + d1z * camFz
+								local v1x, v1y, v1z
+								local d2x, d2y, d2z = p10x - halfW, p10y + halfH, p10z - camEz
+								local v2x, v2y, v2z
+								local d3x, d3y, d3z = p01x - halfW, p01y + halfH, p01z - camEz
+								local v3x, v3y, v3z
+								local d4x, d4y, d4z = p11x - halfW, p11y + halfH, p11z - camEz
+								local v4x, v4y, v4z
+								if flatYaw then
+									v1x, v1y, v1z = d1x * camAx, d1y * camYy + d1z * camYz, d1y * camFy + d1z * camFz
+									v2x, v2y, v2z = d2x * camAx, d2y * camYy + d2z * camYz, d2y * camFy + d2z * camFz
+									v3x, v3y, v3z = d3x * camAx, d3y * camYy + d3z * camYz, d3y * camFy + d3z * camFz
+									v4x, v4y, v4z = d4x * camAx, d4y * camYy + d4z * camYz, d4y * camFy + d4z * camFz
+								else
+									v1x = d1x * camAx + d1y * camAy + d1z * camAz
+									v1y = d1x * camYx + d1y * camYy + d1z * camYz
+									v1z = d1x * camFx + d1y * camFy + d1z * camFz
+									v2x = d2x * camAx + d2y * camAy + d2z * camAz
+									v2y = d2x * camYx + d2y * camYy + d2z * camYz
+									v2z = d2x * camFx + d2y * camFy + d2z * camFz
+									v3x = d3x * camAx + d3y * camAy + d3z * camAz
+									v3y = d3x * camYx + d3y * camYy + d3z * camYz
+									v3z = d3x * camFx + d3y * camFy + d3z * camFz
+									v4x = d4x * camAx + d4y * camAy + d4z * camAz
+									v4y = d4x * camYx + d4y * camYy + d4z * camYz
+									v4z = d4x * camFx + d4y * camFy + d4z * camFz
+								end
 								local c1x, c1y
 								if v1z > NEAR then c1x, c1y = halfW + CAM * v1x / v1z, halfH - CAM * v1y / v1z end
-								local d2x, d2y, d2z = p10x - halfW, p10y + halfH, p10z - camEz
-								local v2x = d2x * camAx + d2y * camAy + d2z * camAz
-								local v2y = d2x * camYx + d2y * camYy + d2z * camYz
-								local v2z = d2x * camFx + d2y * camFy + d2z * camFz
 								local c2x, c2y
 								if v2z > NEAR then c2x, c2y = halfW + CAM * v2x / v2z, halfH - CAM * v2y / v2z end
-								local d3x, d3y, d3z = p01x - halfW, p01y + halfH, p01z - camEz
-								local v3x = d3x * camAx + d3y * camAy + d3z * camAz
-								local v3y = d3x * camYx + d3y * camYy + d3z * camYz
-								local v3z = d3x * camFx + d3y * camFy + d3z * camFz
 								local c3x, c3y
 								if v3z > NEAR then c3x, c3y = halfW + CAM * v3x / v3z, halfH - CAM * v3y / v3z end
-								local d4x, d4y, d4z = p11x - halfW, p11y + halfH, p11z - camEz
-								local v4x = d4x * camAx + d4y * camAy + d4z * camAz
-								local v4y = d4x * camYx + d4y * camYy + d4z * camYz
-								local v4z = d4x * camFx + d4y * camFy + d4z * camFz
 								local c4x, c4y
 								if v4z > NEAR then c4x, c4y = halfW + CAM * v4x / v4z, halfH - CAM * v4y / v4z end
 								local fc, x0, x1, y0, y1 = 0, 1e30, -1e30, 1e30, -1e30
@@ -944,9 +1004,17 @@ function Bg.CollectQuads(bg, out)
 								local s01x, s01y, s01z, s11x, s11y, s11z
 								local psx, psy
 								local gdx, gdy, gdz = p00x - halfW, p00y + halfH, p00z - camEz
-								local gvx = gdx * camAx + gdy * camAy + gdz * camAz
-								local gvy = gdx * camYx + gdy * camYy + gdz * camYz
-								local gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								local gvx, gvy, gvz
+								if flatYaw then
+									gvx = gdx * camAx
+									gvy = gdy * camYy + gdz * camYz
+									gvz = gdy * camFy + gdz * camFz
+								else
+									gvx = gdx * camAx + gdy * camAy + gdz * camAz
+									gvy = gdx * camYx + gdy * camYy + gdz * camYz
+									gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								end
+								v00x, v00y, v00z = gvx, gvy, gvz
 								if gvz > NEAR then
 									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
 									frontCount = frontCount + 1
@@ -957,9 +1025,16 @@ function Bg.CollectQuads(bg, out)
 									if psy > maxy then maxy = psy end
 								end
 								gdx, gdy, gdz = p10x - halfW, p10y + halfH, p10z - camEz
-								gvx = gdx * camAx + gdy * camAy + gdz * camAz
-								gvy = gdx * camYx + gdy * camYy + gdz * camYz
-								gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								if flatYaw then
+									gvx = gdx * camAx
+									gvy = gdy * camYy + gdz * camYz
+									gvz = gdy * camFy + gdz * camFz
+								else
+									gvx = gdx * camAx + gdy * camAy + gdz * camAz
+									gvy = gdx * camYx + gdy * camYy + gdz * camYz
+									gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								end
+								v10x, v10y, v10z = gvx, gvy, gvz
 								if gvz > NEAR then
 									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
 									frontCount = frontCount + 1
@@ -970,9 +1045,16 @@ function Bg.CollectQuads(bg, out)
 									if psy > maxy then maxy = psy end
 								end
 								gdx, gdy, gdz = p01x - halfW, p01y + halfH, p01z - camEz
-								gvx = gdx * camAx + gdy * camAy + gdz * camAz
-								gvy = gdx * camYx + gdy * camYy + gdz * camYz
-								gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								if flatYaw then
+									gvx = gdx * camAx
+									gvy = gdy * camYy + gdz * camYz
+									gvz = gdy * camFy + gdz * camFz
+								else
+									gvx = gdx * camAx + gdy * camAy + gdz * camAz
+									gvy = gdx * camYx + gdy * camYy + gdz * camYz
+									gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								end
+								v01x, v01y, v01z = gvx, gvy, gvz
 								if gvz > NEAR then
 									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
 									frontCount = frontCount + 1
@@ -983,9 +1065,16 @@ function Bg.CollectQuads(bg, out)
 									if psy > maxy then maxy = psy end
 								end
 								gdx, gdy, gdz = p11x - halfW, p11y + halfH, p11z - camEz
-								gvx = gdx * camAx + gdy * camAy + gdz * camAz
-								gvy = gdx * camYx + gdy * camYy + gdz * camYz
-								gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								if flatYaw then
+									gvx = gdx * camAx
+									gvy = gdy * camYy + gdz * camYz
+									gvz = gdy * camFy + gdz * camFz
+								else
+									gvx = gdx * camAx + gdy * camAy + gdz * camAz
+									gvy = gdx * camYx + gdy * camYy + gdz * camYz
+									gvz = gdx * camFx + gdy * camFy + gdz * camFz
+								end
+								v11x, v11y, v11z = gvx, gvy, gvz
 								if gvz > NEAR then
 									psx, psy = halfW + CAM * gvx / gvz, halfH - CAM * gvy / gvz
 									frontCount = frontCount + 1
@@ -1093,22 +1182,51 @@ function Bg.CollectQuads(bg, out)
 								-- all 4 corners of every emitted cell.
 								if not (singleProj and nx == 1 and ny == 1
 									and targetNx == 1 and targetNy == 1) then
-									local ax, ay, az = p00x - halfW, p00y + halfH, p00z - camEz
-									local q00x = ax * camAx + ay * camAy + az * camAz
-									local q00y = ax * camYx + ay * camYy + az * camYz
-									local q00z = ax * camFx + ay * camFy + az * camFz
-									ax, ay, az = p10x - halfW, p10y + halfH, p10z - camEz
-									local q10x = ax * camAx + ay * camAy + az * camAz
-									local q10y = ax * camYx + ay * camYy + az * camYz
-									local q10z = ax * camFx + ay * camFy + az * camFz
-									ax, ay, az = p01x - halfW, p01y + halfH, p01z - camEz
-									local q01x = ax * camAx + ay * camAy + az * camAz
-									local q01y = ax * camYx + ay * camYy + az * camYz
-									local q01z = ax * camFx + ay * camFy + az * camFz
-									ax, ay, az = p11x - halfW, p11y + halfH, p11z - camEz
-									local q11x = ax * camAx + ay * camAy + az * camAz
-									local q11y = ax * camYx + ay * camYy + az * camYz
-									local q11z = ax * camFx + ay * camFy + az * camFz
+									local q00x, q00y, q00z, q10x, q10y, q10z
+									local q01x, q01y, q01z, q11x, q11y, q11z
+									if singleProj and needsGrid then
+										-- Reuse the camera-space corner coordinates
+										-- already computed by the grid projection
+										-- above (bit-identical arithmetic order).
+										q00x, q00y, q00z = v00x, v00y, v00z
+										q10x, q10y, q10z = v10x, v10y, v10z
+										q01x, q01y, q01z = v01x, v01y, v01z
+										q11x, q11y, q11z = v11x, v11y, v11z
+									elseif flatYaw then
+										local ax, ay, az = p00x - halfW, p00y + halfH, p00z - camEz
+										q00x = ax * camAx
+										q00y = ay * camYy + az * camYz
+										q00z = ay * camFy + az * camFz
+										ax, ay, az = p10x - halfW, p10y + halfH, p10z - camEz
+										q10x = ax * camAx
+										q10y = ay * camYy + az * camYz
+										q10z = ay * camFy + az * camFz
+										ax, ay, az = p01x - halfW, p01y + halfH, p01z - camEz
+										q01x = ax * camAx
+										q01y = ay * camYy + az * camYz
+										q01z = ay * camFy + az * camFz
+										ax, ay, az = p11x - halfW, p11y + halfH, p11z - camEz
+										q11x = ax * camAx
+										q11y = ay * camYy + az * camYz
+										q11z = ay * camFy + az * camFz
+									else
+										local ax, ay, az = p00x - halfW, p00y + halfH, p00z - camEz
+										q00x = ax * camAx + ay * camAy + az * camAz
+										q00y = ax * camYx + ay * camYy + az * camYz
+										q00z = ax * camFx + ay * camFy + az * camFz
+										ax, ay, az = p10x - halfW, p10y + halfH, p10z - camEz
+										q10x = ax * camAx + ay * camAy + az * camAz
+										q10y = ax * camYx + ay * camYy + az * camYz
+										q10z = ax * camFx + ay * camFy + az * camFz
+										ax, ay, az = p01x - halfW, p01y + halfH, p01z - camEz
+										q01x = ax * camAx + ay * camAy + az * camAz
+										q01y = ax * camYx + ay * camYy + az * camYz
+										q01z = ax * camFx + ay * camFy + az * camFz
+										ax, ay, az = p11x - halfW, p11y + halfH, p11z - camEz
+										q11x = ax * camAx + ay * camAy + az * camAz
+										q11y = ax * camYx + ay * camYy + az * camYz
+										q11z = ax * camFx + ay * camFy + az * camFz
+									end
 									j.cx0, j.cxu, j.cxv, j.cxuv =
 										q00x, q10x - q00x, q01x - q00x, q11x - q10x - q01x + q00x
 									j.cy0, j.cyu, j.cyv, j.cyuv =
@@ -1219,10 +1337,26 @@ function Bg.CollectQuads(bg, out)
 			-- already computed exact projected corners and camera depths at
 			-- ua/vb = 0/1, which are identical to the emit loop's bilinear
 			-- field at the four cell corners (byte-identical cells).
-			local x0 = min(min(j.sp1x, j.sp2x), min(j.sp3x, j.sp4x))
-			local x1 = max(max(j.sp1x, j.sp2x), max(j.sp3x, j.sp4x))
-			local y0 = min(min(j.sp1y, j.sp2y), min(j.sp3y, j.sp4y))
-			local y1 = max(max(j.sp1y, j.sp2y), max(j.sp3y, j.sp4y))
+			local x0, x1 = j.sp1x, j.sp1x
+			local sx = j.sp2x
+			if sx < x0 then x0 = sx end
+			if sx > x1 then x1 = sx end
+			sx = j.sp3x
+			if sx < x0 then x0 = sx end
+			if sx > x1 then x1 = sx end
+			sx = j.sp4x
+			if sx < x0 then x0 = sx end
+			if sx > x1 then x1 = sx end
+			local y0, y1 = j.sp1y, j.sp1y
+			local sy = j.sp2y
+			if sy < y0 then y0 = sy end
+			if sy > y1 then y1 = sy end
+			sy = j.sp3y
+			if sy < y0 then y0 = sy end
+			if sy > y1 then y1 = sy end
+			sy = j.sp4y
+			if sy < y0 then y0 = sy end
+			if sy > y1 then y1 = sy end
 			if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 				and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
 				local c00u, c00v = j.c00u, j.c00v
@@ -1326,13 +1460,34 @@ end
 					if brz >= NEAR then
 						brsx, brsy = halfW + CAM * brx / brz, halfH - CAM * bry / brz
 					end
-					local minz = min(min(tlz, trz), min(brz, blz))
-					local maxz = max(max(tlz, trz), max(brz, blz))
+					local minz, maxz = tlz, tlz
+					if trz < minz then minz = trz end
+					if trz > maxz then maxz = trz end
+					if brz < minz then minz = brz end
+					if brz > maxz then maxz = brz end
+					if blz < minz then minz = blz end
+					if blz > maxz then maxz = blz end
 					if minz >= NEAR then
-						local x0 = min(min(tlsx, trsx), min(brsx, blsx))
-						local x1 = max(max(tlsx, trsx), max(brsx, blsx))
-						local y0 = min(min(tlsy, trsy), min(brsy, blsy))
-						local y1 = max(max(tlsy, trsy), max(brsy, blsy))
+						local x0, x1 = tlsx, tlsx
+						local sx = trsx
+						if sx < x0 then x0 = sx end
+						if sx > x1 then x1 = sx end
+						sx = brsx
+						if sx < x0 then x0 = sx end
+						if sx > x1 then x1 = sx end
+						sx = blsx
+						if sx < x0 then x0 = sx end
+						if sx > x1 then x1 = sx end
+						local y0, y1 = tlsy, tlsy
+						local sy = trsy
+						if sy < y0 then y0 = sy end
+						if sy > y1 then y1 = sy end
+						sy = brsy
+						if sy < y0 then y0 = sy end
+						if sy > y1 then y1 = sy end
+						sy = blsy
+						if sy < y0 then y0 = sy end
+						if sy > y1 then y1 = sy end
 						if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 							and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
 							local vzAvg = (tlz + trz + brz + blz) * 0.25
@@ -1504,15 +1659,30 @@ end
 						local i4 = nextRow + ix
 						local i3 = i4 + 1
 						local c1z, c2z, c3z, c4z = gZ[i1], gZ[i2], gZ[i3], gZ[i4]
-						local minz = min(min(c1z, c2z), min(c3z, c4z))
-						local maxz = max(max(c1z, c2z), max(c3z, c4z))
+						local minz, maxz = c1z, c1z
+						if c2z < minz then minz = c2z end
+						if c2z > maxz then maxz = c2z end
+						if c3z < minz then minz = c3z end
+						if c3z > maxz then maxz = c3z end
+						if c4z < minz then minz = c4z end
+						if c4z > maxz then maxz = c4z end
 						if minz >= NEAR then
 							local sx1, sx2, sx3, sx4 = gSx[i1], gSx[i2], gSx[i3], gSx[i4]
 							local sy1, sy2, sy3, sy4 = gSy[i1], gSy[i2], gSy[i3], gSy[i4]
-							local x0 = min(min(sx1, sx2), min(sx3, sx4))
-							local x1 = max(max(sx1, sx2), max(sx3, sx4))
-							local y0 = min(min(sy1, sy2), min(sy3, sy4))
-							local y1 = max(max(sy1, sy2), max(sy3, sy4))
+							local x0, x1 = sx1, sx1
+							if sx2 < x0 then x0 = sx2 end
+							if sx2 > x1 then x1 = sx2 end
+							if sx3 < x0 then x0 = sx3 end
+							if sx3 > x1 then x1 = sx3 end
+							if sx4 < x0 then x0 = sx4 end
+							if sx4 > x1 then x1 = sx4 end
+							local y0, y1 = sy1, sy1
+							if sy2 < y0 then y0 = sy2 end
+							if sy2 > y1 then y1 = sy2 end
+							if sy3 < y0 then y0 = sy3 end
+							if sy3 > y1 then y1 = sy3 end
+							if sy4 < y0 then y0 = sy4 end
+							if sy4 > y1 then y1 = sy4 end
 							if x1 > 0 and x0 < viewW and y1 > 0 and y0 < viewH
 								and x1 - x0 > 0.01 and y1 - y0 > 0.01 then
 								local vzAvg = (c1z + c2z + c3z + c4z) * 0.25
