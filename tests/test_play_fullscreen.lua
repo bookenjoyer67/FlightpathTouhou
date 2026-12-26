@@ -20,7 +20,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.74.0", "addon version")
+H.eq(T.VERSION, "0.75.0", "addon version")
 local frame = Play._GetFrame()
 local win = Play._GetContentFrame()
 local backdrop = Play._GetLayoutBackdrop()
@@ -163,6 +163,82 @@ local function hudRectToScreen(left, top, width, height)
 	return rectFromPoints(x1, y1, x2, y2)
 end
 
+local function assertRectNear(actual, expected, eps, label)
+	H.near(actual.left, expected.left, eps, label .. " left")
+	H.near(actual.right, expected.right, eps, label .. " right")
+	H.near(actual.bottom, expected.bottom, eps, label .. " bottom")
+	H.near(actual.top, expected.top, eps, label .. " top")
+end
+
+-- Verify the real-client anchor/scale geometry (mock M.GetScreenRect models
+-- SetPoint offsets being multiplied by the frame's effective scale) matches
+-- the layout rects, and footer buttons sit inside the footer chrome.
+local function assertAnchorGeometry(st, label)
+	local specs = {
+		{ frame, st.frame, "outer frame" },
+		{ win, st.content, "content root" },
+		{ view, st.view, "view" },
+		{ hudFrame, st.hud, "HUD column" },
+		{ overlayFrame, st.overlay, "overlay" },
+		{ headerFrame, st.header, "header overlay" },
+		{ footerFrame, st.footer, "footer overlay" },
+	}
+	for i = 1, #specs do
+		local obj, target, name = specs[i][1], specs[i][2], specs[i][3]
+		local r = M.GetScreenRect(obj)
+		H.check(r ~= nil, label .. ": " .. name .. " has a screen rect")
+		assertRectNear(r, target, 1e-3, label .. ": " .. name .. " anchor geometry")
+	end
+	local fb = Play._GetButtons()
+	local keys = {
+		"pause", "restartFooter", "closeFooter", "slotsFooter",
+		"settingsFooter", "replaysFooter", "musicFooter", "endingFooter",
+		"boardFooter",
+	}
+	for i = 1, #keys do
+		local btn = fb[keys[i]]
+		H.check(btn ~= nil, label .. ": footer button exists " .. keys[i])
+		local r = M.GetScreenRect(btn)
+		H.check(r ~= nil and r.width > 0 and r.height > 0,
+			label .. ": footer button rect valid " .. keys[i])
+		assertInside(r, st.footer, 0.5, label .. ": footer button inside footer " .. keys[i])
+		assertInside(r, st.frame, 0.5, label .. ": footer button inside screen " .. keys[i])
+	end
+end
+
+local HUD_LABELS = {
+	"title", "sub", "scoreCaption", "score", "high", "lives", "power",
+	"graze", "boss", "spell", "hint1", "hint2", "hint3", "hint4",
+	"controlsCaption", "hint5", "hint6",
+}
+local HUD_EXTRA = { controlsCaption = true, hint5 = true, hint6 = true }
+
+local function assertHudLabelsInside(st, label, requireShown)
+	local h = Play._GetHud()
+	for i = 1, #HUD_LABELS do
+		local name = HUD_LABELS[i]
+		local fs = h[name]
+		H.check(fs ~= nil, label .. ": HUD label exists " .. name)
+		if HUD_EXTRA[name] and not st.hudTwoColumn then
+			if requireShown then
+				H.check(not fs:IsShown(), label .. ": extra HUD label hidden " .. name)
+			end
+		else
+			local r = M.GetScreenRect(fs)
+			H.check(r ~= nil, label .. ": HUD label rect exists " .. name)
+			H.check(r.height > 0, label .. ": HUD label nonzero height " .. name)
+			if fs:GetText() ~= "" then
+				H.check(r.width > 0, label .. ": HUD label nonzero width " .. name)
+			end
+			assertInside(r, st.hud, 0.5, label .. ": HUD label inside column " .. name)
+			assertInside(r, st.frame, 0.5, label .. ": HUD label inside screen " .. name)
+			if requireShown then
+				H.check(fs:IsShown(), label .. ": HUD label shown " .. name)
+			end
+		end
+	end
+end
+
 -- ------------------------------------------------------ default off/windowed
 H.eq(Settings.GetPlayFullscreen(), false, "playFullscreen defaults off")
 H.eq(rawget(_G, "FlightpathTouhouDB").play.playFullscreen, false, "persisted plain false")
@@ -203,6 +279,8 @@ H.near(wl.footer.height, 93, 0.01, "windowed footer physical height")
 H.eq(hudFrame:GetParent(), win, "HUD frame is a child of content root")
 H.eq(headerFrame:GetParent(), win, "header frame is a child of content root")
 H.eq(footerFrame:GetParent(), win, "footer frame is a child of content root")
+assertAnchorGeometry(wl, "windowed")
+assertHudLabelsInside(wl, "windowed", false)
 
 -- ------------------------------------------------ settings panel toggle on/off
 H.check(Play.OpenSettings(), "settings panel opens")
@@ -251,13 +329,16 @@ H.near(pf.width, PF_W * fs.playfieldScale, 1e-6, "fullscreen playfield width = l
 H.check(pf.width > oldPfW * 1.15, "fullscreen playfield wider than old combined-frame scale")
 H.check(pf.height > oldPfH * 1.15, "fullscreen playfield taller than old combined-frame scale")
 H.check(pf.height >= 0.88 * 900, "fullscreen playfield fills most of screen height")
+H.near(pf.height, 900, 1e-6, "fullscreen playfield fills full screen height")
+H.near(pf.width, 900 * PF_ASPECT, 1e-6, "fullscreen playfield width = height * 384/448")
 H.check(pf.width * pf.height >= 0.35 * 1600 * 900, "fullscreen playfield is a dominant screen portion")
 assertInside(pf, fs.frame, EPS, "playfield inside UIParent")
 assertInside(pf, fs.content, EPS, "playfield inside content root")
 H.near(view:GetWidth(), 640, 1e-9, "logical 640x480 view width unchanged in fullscreen")
 H.near(view:GetHeight(), 480, 1e-9, "logical 640x480 view height unchanged in fullscreen")
 H.near(view:GetScale(), fs.playfieldScale, 1e-9, "view uniform playfield scale applied")
--- Slim full-width header/footer bars do not steal much height.
+-- Slim full-width header/footer bars overlay the screen edges instead of
+-- reserving height from the playfield.
 H.near(fs.header.left, 0, 1e-9, "header left edge")
 H.near(fs.header.right, 1600, 1e-9, "header spans width")
 H.near(fs.header.top, 900, 1e-9, "header at screen top")
@@ -267,23 +348,31 @@ H.near(fs.footer.bottom, 0, 1e-9, "footer at screen bottom")
 H.check(fs.header.height <= 0.04 * 900, "header bar slim")
 H.check(fs.footer.height <= 0.06 * 900, "footer bar slim")
 H.check(fs.header.height + fs.footer.height <= 0.09 * 900, "chrome bars steal little height")
-H.near(pf.top, fs.header.bottom, 1e-6, "playfield top meets header bottom")
-H.near(pf.bottom, fs.footer.top, 1e-6, "playfield bottom meets footer top")
+H.near(pf.top, fs.frame.top, 1e-6, "playfield reaches screen top behind overlay bar")
+H.near(pf.bottom, fs.frame.bottom, 1e-6, "playfield reaches screen bottom behind overlay bar")
+H.check(fs.header.bottom > pf.bottom and fs.header.top == pf.top,
+	"header overlay sits over top playfield edge")
+H.check(fs.footer.top < pf.top and fs.footer.bottom == pf.bottom,
+	"footer overlay sits over bottom playfield edge")
 H.eq(headerFrame:GetParent(), win, "header frame parent content root")
 H.eq(footerFrame:GetParent(), win, "footer frame parent content root")
 H.eq(hudFrame:GetParent(), win, "HUD frame parent content root")
 H.eq(overlayFrame:GetParent(), win, "overlay frame parent content root")
--- HUD column sits beside the playfield in the remaining horizontal area.
+-- HUD column sits immediately beside the playfield filling all remaining width.
 H.eq(fs.hudOverlay, false, "widescreen uses side HUD column")
+H.eq(fs.hudTwoColumn, true, "wide side HUD uses two populated columns")
 local hudR = fs.hud
-H.check(hudR.left >= pf.right - EPS, "side HUD column begins right of playfield")
+H.near(pf.left, 0, 1e-6, "side playfield aligned to left screen edge")
+H.near(hudR.left, pf.right, 1e-6, "HUD column immediately adjacent to playfield (no dead gap)")
 H.near(hudR.right, 1600, 1e-6, "side HUD column fills remaining width")
-H.near(hudR.top, fs.header.bottom, 1e-6, "side HUD top meets header bottom")
-H.near(hudR.bottom, fs.footer.top, 1e-6, "side HUD bottom meets footer top")
+H.near(hudR.top, 900, 1e-6, "side HUD column fills full screen height")
+H.near(hudR.bottom, 0, 1e-6, "side HUD column reaches screen bottom")
 assertInside(hudR, fs.frame, EPS, "side HUD inside screen")
 assertNoOverlap(pf, hudR, EPS, "side HUD does not overlap playfield")
 H.near(hudFrame:GetScale(), fs.hudScale, 1e-9, "HUD frame scale applied")
 H.check(hudFrame.textures[1] ~= nil, "HUD background texture exists")
+assertAnchorGeometry(fs, "fullscreen 1600x900")
+assertHudLabelsInside(fs, "fullscreen 1600x900", false)
 -- Overlay/cards/panels are independently contain-scaled between the bars.
 local ov = fs.overlay
 H.near(ov.width / ov.height, VIEW_W / VIEW_H, 1e-9, "overlay aspect 4:3 preserved")
@@ -410,10 +499,15 @@ local function checkPointMapping(label)
 	else
 		H.check(not insideFromHud, label .. ": side HUD click outside playfield")
 	end
-	-- Header/footer clicks are outside the playfield.
+	-- Header chrome overlays the top edge and maps inside the header bar.
 	local barX, barY = Play.HeaderToScreen(100, 10)
-	local bx, by, insideBar = Play.ScreenToPlayfield(barX, barY)
-	H.check(not insideBar, label .. ": header click outside playfield")
+	H.check(barX >= st.header.left - EPS and barX <= st.header.right + EPS
+		and barY >= st.header.bottom - EPS and barY <= st.header.top + EPS,
+		label .. ": header point maps inside header overlay bar")
+	H.check(headerFrame:GetFrameLevel() > view:GetFrameLevel(),
+		label .. ": header overlay frame level above playfield")
+	H.check(footerFrame:GetFrameLevel() > view:GetFrameLevel(),
+		label .. ": footer overlay frame level above playfield")
 	-- Footer Settings button center maps inside footer rect.
 	local fb = footerRectToScreen(286, 26, 76, 28)
 	local fx, fy = Play.FooterToScreen(286 + 38, 26 + 14)
@@ -454,12 +548,13 @@ local function assertFullscreenShape(w, h, label, opts)
 	local oldW, oldH = PF_W * oldS, PF_H * oldS
 	H.check(pf2.width >= oldW * 1.10, label .. ": playfield much wider than 0.70.0 fullscreen")
 	H.check(pf2.height >= oldH * 1.10, label .. ": playfield much taller than 0.70.0 fullscreen")
+	-- Playfield maximised to the full screen (header/footer overlay, never
+	-- reserve height) while preserving the 384x448 aspect.
+	H.near(st.playfieldScale, math.min(h / PF_H, w / PF_W), 1e-9,
+		label .. ": playfield maximised independently of HUD and chrome")
+	H.near((pf2.top + pf2.bottom) / 2, h / 2, 1e-6, label .. ": playfield vertically centered")
 	if opts.overlayHud then
 		H.eq(st.hudOverlay, true, label .. ": narrow screen overlays compact HUD")
-		-- Playfield is not shrunk for the HUD: uses the full available area.
-		H.near(st.playfieldScale,
-			math.min((h - st.header.height - st.footer.height) / PF_H, w / PF_W), 1e-9,
-			label .. ": playfield maximised independently of HUD")
 		if st.playfieldScale == w / PF_W then
 			H.near(pf2.width, w, 1e-6, label .. ": width-limited playfield fills screen width")
 		end
@@ -478,23 +573,36 @@ local function assertFullscreenShape(w, h, label, opts)
 	else
 		H.eq(st.hudOverlay, false, label .. ": landscape screen uses side HUD")
 		local hud2 = st.hud
-		H.check(hud2.left >= pf2.right - EPS, label .. ": side HUD right of playfield")
-		H.check(hud2.right <= w + EPS, label .. ": side HUD inside screen")
+		H.near(pf2.left, 0, 1e-6, label .. ": side playfield aligned left")
+		H.near(hud2.left, pf2.right, 1e-6, label .. ": HUD immediately beside playfield")
+		H.check(hud2.left - pf2.right <= 1 + EPS, label .. ": no horizontal dead gap between playfield and HUD")
+		H.near(hud2.right, w, 1e-6, label .. ": HUD fills remaining width")
 		assertNoOverlap(pf2, hud2, EPS, label .. ": side HUD no overlap")
 		assertInside(hud2, st.frame, EPS, label)
-		H.check(pf2.height >= 0.88 * h, label .. ": playfield dominates screen height")
-		H.check(pf2.top <= st.header.bottom + EPS, label .. ": playfield area near top bar")
-		H.near(pf2.top, st.header.bottom, 1e-6, label .. ": playfield top meets header")
-		H.near(pf2.bottom, st.footer.top, 1e-6, label .. ": playfield bottom meets footer")
-		H.near(hud2.top, st.header.bottom, 1e-6, label .. ": HUD top meets header")
-		H.near(hud2.bottom, st.footer.top, 1e-6, label .. ": HUD bottom meets footer")
-		H.near(hud2.right, w, 1e-6, label .. ": HUD fills remaining width")
+		H.near(pf2.height, h, 1e-6, label .. ": playfield fills full screen height")
+		H.check(pf2.width >= 0.85 * h * PF_ASPECT, label .. ": playfield width dominates screen height")
+		if w == 1920 and h == 1080 then
+			H.check(pf2.width >= 900, label .. ": playfield at least 900px wide at 1080p")
+		end
+		H.near(hud2.top, h, 1e-6, label .. ": side HUD fills full screen height top")
+		H.near(hud2.bottom, 0, 1e-6, label .. ": side HUD fills full screen height bottom")
+		H.check(st.header.bottom > pf2.bottom and st.header.top == pf2.top,
+			label .. ": header overlay over top playfield edge")
+		H.check(st.footer.top < pf2.top and st.footer.bottom == pf2.bottom,
+			label .. ": footer overlay over bottom playfield edge")
 		local hudBg = hudFrame.textures[1]
 		H.check(hudBg ~= nil and hudBg.color ~= nil and hudBg.color[4] >= 0.85,
 			label .. ": side HUD panel mostly opaque dark")
 		-- Playfield is a large fraction of the screen.
 		H.check(pf2.width * pf2.height >= 0.30 * w * h, label .. ": playfield area dominates")
+		if (st.hud.logicalW or 0) >= 300 then
+			H.eq(st.hudTwoColumn, true, label .. ": wide side HUD two-column")
+		else
+			H.eq(st.hudTwoColumn, false, label .. ": narrow side HUD single column")
+		end
 	end
+	assertAnchorGeometry(st, label)
+	assertHudLabelsInside(st, label, false)
 	-- Overlay is centered contain-scaled between the bars and panels fit.
 	local ov2 = st.overlay
 	H.near(ov2.width / ov2.height, VIEW_W / VIEW_H, 1e-9, label .. ": overlay aspect 4:3")
@@ -560,6 +668,38 @@ combat.godMode = true
 for _ = 1, 45 do env.step(1 / 60) end
 H.check(sim.tick >= 45, "simulation advances in fullscreen")
 H.check(Play.IsFullscreen(), "fullscreen persists during play")
+
+-- Every HUD/info text label must be shown, non-zero and inside the visible
+-- HUD column + screen while playing at the target resolutions.
+local playShapes = {
+	{ 1920, 1080, "16:9 1920x1080" },
+	{ 2560, 1440, "16:9 2560x1440" },
+	{ 1366, 768, "16:9 1366x768" },
+	{ 1920, 1200, "16:10 1920x1200" },
+	{ 1440, 900, "16:10 1440x900" },
+}
+for i = 1, #playShapes do
+	local w, h, label = playShapes[i][1], playShapes[i][2], playShapes[i][3]
+	UIParent:SetSize(w, h)
+	M.SendEvent("DISPLAY_SIZE_CHANGED")
+	Play.Render()
+	local stp = Play._GetLayoutState()
+	H.eq(stp.fullscreen, true, label .. " playing: fullscreen")
+	H.eq(stp.hudTwoColumn, true, label .. " playing: two-column HUD")
+	H.near(stp.playfield.height, h, 1e-6, label .. " playing: full-height playfield")
+	H.check(stp.playfield.width >= 0.85 * h * PF_ASPECT, label .. " playing: playfield width dominates")
+	if w == 1920 and h == 1080 then
+		H.check(stp.playfield.width >= 900, label .. " playing: playfield at least 900px wide at 1080p")
+	end
+	H.check(stp.hud.left - stp.playfield.right <= 1 + EPS,
+		label .. " playing: no dead gap between playfield and HUD")
+	assertInside(stp.playfield, stp.frame, EPS, label .. " playing: playfield inside screen")
+	assertAnchorGeometry(stp, label .. " playing")
+	assertHudLabelsInside(stp, label .. " playing", true)
+end
+UIParent:SetSize(1600, 900)
+M.SendEvent("DISPLAY_SIZE_CHANGED")
+Play.Render()
 
 local function collectViewTextures()
 	local out = {}
@@ -627,11 +767,15 @@ local hud = Play._GetHud()
 H.check(hud.title:IsShown() and hud.score:IsShown() and hud.hint1:IsShown(),
 	"HUD visible during fullscreen play")
 H.eq(hud.title.parent, hudFrame, "HUD labels live in HUD column frame")
-local hudPointRect = hudRectToScreen(0, 24, 120, 16)
-assertInside(hudPointRect, (function()
-	local r = layoutFs.hud
-	return { left = r.left, right = r.right, top = r.top, bottom = r.bottom }
-end)(), 1e-6, "HUD title logical rect inside HUD column")
+assertAnchorGeometry(layoutFs, "fullscreen 1600x900 playing")
+assertHudLabelsInside(layoutFs, "fullscreen 1600x900 playing", true)
+local titleRect = M.GetScreenRect(hud.title)
+H.check(titleRect ~= nil and titleRect.width > 0 and titleRect.height > 0,
+	"HUD title has a nonzero screen rect while playing")
+assertInside(titleRect, layoutFs.hud, 0.5, "HUD title screen rect inside HUD column")
+assertInside(titleRect, layoutFs.frame, 0.5, "HUD title screen rect inside screen")
+H.near(layoutFs.hud.left, layoutFs.playfield.right, 1e-6,
+	"fullscreen HUD column immediately beside playfield while playing")
 assertNoOverlap(layoutFs.playfield, layoutFs.hud, 1e-6,
 	"fullscreen HUD column clears playfield while playing")
 

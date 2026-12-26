@@ -3070,51 +3070,58 @@ function SU.layoutMetrics()
 			overlayScale = winScale,
 			hudScale = winScale,
 			hudOverlay = false,
+			hudTwoColumn = false,
 			frame = frameRect, content = contentRect, view = viewRect,
 			playfield = playfieldRect, hud = hudRect, overlay = overlayRect,
 			header = headerRect, footer = footerRect,
 			bars = { left = 0, right = 0, bottom = 0, top = 0 },
 		}
 	end
-	-- Fullscreen: slim chrome bars reserve only a small fraction of height so
-	-- the playfield can grow close to the full screen height.
+	-- Fullscreen: slim header/footer chrome overlays sit on top of the
+	-- screen edges instead of reserving height, so the 384x448 playfield
+	-- fills the full screen height (1920x1080 -> 925.7x1080 px, width
+	-- = height * 384/448). The HUD column fills the entire remaining
+	-- horizontal space immediately beside the playfield (edge to edge, no
+	-- dead gap); narrow/portrait screens overlay the compact HUD instead.
 	local chromeScale = ph / 1080 * 0.78
 	if chromeScale < 0.62 then chromeScale = 0.62 end
 	if chromeScale > 1.25 then chromeScale = 1.25 end
 	chromeScale = floor(chromeScale * 1000 + 0.5) / 1000
 	local headerH = 34 * chromeScale
 	local footerH = 62 * chromeScale
+	-- Menu cards/submenu panels still fit between the chrome overlays.
 	local availH = ph - headerH - footerH
 	if availH < 1 then availH = 1 end
-	-- Playfield maximised within the available area (aspect preserved). It is
-	-- never shrunk for the HUD: narrow screens overlay the HUD instead.
-	local pfScale = min(availH / PF_H, pw / PF_W)
+	-- Playfield maximised to the full screen (aspect preserved). It is never
+	-- shrunk for the HUD or chrome: narrow screens overlay the compact HUD.
+	local pfScale = min(ph / PF_H, pw / PF_W)
 	if pfScale <= 0 then pfScale = 0.0001 end
 	local pfW, pfH = PF_W * pfScale, PF_H * pfScale
-	local gap = max(2, floor(8 * chromeScale))
-	local sideRoom = pw - pfW - gap
+	local sideRoom = pw - pfW
 	local hudThreshold = max(120, 0.62 * 208 * pfScale)
 	local side = sideRoom >= hudThreshold
 	local pfLeft = side and 0 or (pw - pfW) / 2
-	local pfTop = headerH + (availH - pfH) / 2
+	local pfTop = (ph - pfH) / 2
 	local pfRight = pfLeft + pfW
 	local hudLeft, hudTop, hudW, hudH, hudScale, hudOverlay, hudLogicalW, hudLogicalH
+	local hudTwoColumn = false
 	if side then
 		hudOverlay = false
-		hudLeft = pfRight + gap
-		hudTop = headerH
+		hudLeft = pfRight
+		hudTop = 0
 		local sideW = pw - hudLeft
 		if sideW < 1 then sideW = 1 end
 		hudScale = min(pfScale, sideW / 208)
 		if hudScale <= 0 then hudScale = 0.01 end
 		hudW = sideW
-		hudH = availH
+		hudH = ph
 		hudLogicalW = sideW / hudScale
-		hudLogicalH = availH / hudScale
+		hudLogicalH = ph / hudScale
+		hudTwoColumn = hudLogicalW >= 300
 	else
 		hudOverlay = true
 		local margin = max(2, floor(6 * chromeScale))
-		hudScale = min(pfScale * 0.72, (pfW * 0.55) / 208, (pfH * 0.62) / 400)
+		hudScale = min(pfScale * 0.72, (pfW * 0.55) / 208, (pfH * 0.62) / 448)
 		if hudScale < 0.2 then hudScale = 0.2 end
 		hudLogicalW = 208
 		hudLogicalH = 448
@@ -3148,6 +3155,7 @@ function SU.layoutMetrics()
 		overlayScale = overlayScale,
 		hudScale = hudScale,
 		hudOverlay = hudOverlay,
+		hudTwoColumn = hudTwoColumn,
 		frame = frameRect, content = contentRect,
 		view = makeRect(viewX, viewY, VIEW_W * pfScale, VIEW_H * pfScale, pfScale, VIEW_W, VIEW_H),
 		playfield = makeRect(pfLeft, pfTop, pfW, pfH, pfScale, PF_W, PF_H),
@@ -3157,6 +3165,113 @@ function SU.layoutMetrics()
 		footer = makeRect(0, ph - footerH, pw, footerH, chromeScale, pw / chromeScale, 62),
 		bars = { left = 0, right = 0, bottom = 0, top = 0 },
 	}
+end
+
+-- HUD column label layout. Windowed positions are the original 0.22/0.70
+-- logical coordinates and never change. Fullscreen side mode spreads the
+-- stats and control hints into two columns across the wide right panel (or
+-- one padded column when the side panel is narrow), and the compact overlay
+-- HUD uses a padded single column inside its 208x448 logical box.
+SU.HUD_WINDOWED_POS = {
+	title = { 0, -24 }, sub = { 0, -50 }, scoreCaption = { 0, -86 },
+	score = { 0, -102 }, high = { 0, -124 }, lives = { 0, -142 },
+	power = { 0, -164 }, graze = { 0, -186 }, boss = { 0, -224 },
+	spell = { 0, -246 }, hint1 = { 0, -330 }, hint2 = { 0, -348 },
+	hint3 = { 0, -366 }, hint4 = { 0, -384 },
+}
+SU.HUD_EXTRA_WIDGETS = { "controlsCaption", "hint5", "hint6" }
+SU.hudVisibleWanted = false
+
+SU.applyHudLayout = function(m)
+	local H = SU.layout.hud
+	if not H or not hud or not hud.title then return end
+	local pos, pad, col2X
+	if not m.fullscreen then
+		pos = SU.HUD_WINDOWED_POS
+		SU.layout.hudTwoColumn = false
+	elseif m.hudOverlay then
+		pad = 8
+		pos = {
+			title = { pad, -28 }, sub = { pad, -54 }, scoreCaption = { pad, -90 },
+			score = { pad, -106 }, high = { pad, -128 }, lives = { pad, -146 },
+			power = { pad, -168 }, graze = { pad, -190 }, boss = { pad, -226 },
+			spell = { pad, -248 }, hint1 = { pad, -326 }, hint2 = { pad, -344 },
+			hint3 = { pad, -362 }, hint4 = { pad, -380 },
+		}
+		SU.layout.hudTwoColumn = false
+	elseif m.hudTwoColumn then
+		pad = m.hud.logicalW >= 380 and 28 or 20
+		col2X = max(190, floor((m.hud.logicalW or 208) * 0.48))
+		pos = {
+			title = { pad, -58 }, sub = { pad, -86 }, scoreCaption = { pad, -136 },
+			score = { pad, -162 }, high = { pad, -196 }, lives = { pad, -234 },
+			power = { pad, -262 }, graze = { pad, -290 }, boss = { pad, -334 },
+			spell = { pad, -362 },
+			controlsCaption = { col2X, -136 }, hint1 = { col2X, -166 },
+			hint2 = { col2X, -194 }, hint3 = { col2X, -222 },
+			hint4 = { col2X, -250 }, hint5 = { col2X, -278 },
+			hint6 = { col2X, -306 },
+		}
+		SU.layout.hudTwoColumn = true
+	else
+		pad = 10
+		pos = {
+			title = { pad, -34 }, sub = { pad, -60 }, scoreCaption = { pad, -92 },
+			score = { pad, -108 }, high = { pad, -130 }, lives = { pad, -150 },
+			power = { pad, -172 }, graze = { pad, -194 }, boss = { pad, -232 },
+			spell = { pad, -254 }, hint1 = { pad, -330 }, hint2 = { pad, -348 },
+			hint3 = { pad, -366 }, hint4 = { pad, -384 },
+		}
+		SU.layout.hudTwoColumn = false
+	end
+	for name, p in pairs(pos) do
+		local fs = hud[name]
+		if fs then
+			fs:ClearAllPoints()
+			fs:SetPoint("TOPLEFT", H, "TOPLEFT", p[1], p[2])
+		end
+	end
+	local decor = SU.hudDecor
+	if decor then
+		if m.fullscreen and not m.hudOverlay then
+			local rule = decor.rule
+			if rule then
+				rule:ClearAllPoints()
+				rule:SetPoint("TOPLEFT", H, "TOPLEFT", pad, -112)
+				rule:SetSize(max(40, (m.hud.logicalW or 208) - pad * 2), 1.5)
+			end
+			local div = decor.divider
+			if div and col2X then
+				div:ClearAllPoints()
+				div:SetPoint("TOPLEFT", H, "TOPLEFT", col2X - 12, -132)
+				div:SetSize(1.5, 214)
+			end
+		end
+	end
+end
+
+SU.syncHudDecor = function()
+	local fs = SU.layout.fullscreen == true
+	local side = fs and not SU.layout.hudOverlay
+	local two = side and SU.layout.hudTwoColumn == true
+	local wanted = SU.hudVisibleWanted == true
+	local decor = SU.hudDecor
+	if decor then
+		if decor.rule then
+			if fs and side and wanted then decor.rule:Show() else decor.rule:Hide() end
+		end
+		if decor.divider then
+			if two and wanted then decor.divider:Show() else decor.divider:Hide() end
+		end
+	end
+	if hud then
+		for i = 1, #SU.HUD_EXTRA_WIDGETS do
+			local w = hud[SU.HUD_EXTRA_WIDGETS[i]]
+			if w then
+				if two and wanted then w:Show() else w:Hide() end
+			end
+		end
+	end
 end
 
 SU.applyLayout = function()
@@ -3171,6 +3286,7 @@ SU.applyLayout = function()
 	L.overlayScale = m.overlayScale
 	L.hudScale = m.hudScale
 	L.hudOverlay = m.hudOverlay
+	L.hudTwoColumn = m.hudTwoColumn == true
 	local win = L.window
 	local headerBar, footerBar, hudCol = L.header, L.footer, L.hud
 	if m.fullscreen then
@@ -3188,31 +3304,37 @@ SU.applyLayout = function()
 		end
 		if view and win then
 			local v = m.view
+			-- WoW multiplies SetPoint offsets by the frame's own effective
+			-- scale, so divide the physical UIParent offset by that scale to
+			-- land the scaled container at the exact layout rect.
+			local vs = v.scale > 0 and v.scale or 1
 			view:ClearAllPoints()
-			view:SetPoint("TOPLEFT", win, "TOPLEFT", v.left, -(m.uiH - v.top))
+			view:SetPoint("TOPLEFT", win, "TOPLEFT", v.left / vs, -(m.uiH - v.top) / vs)
 			view:SetSize(VIEW_W, VIEW_H)
-			view:SetScale(v.scale)
+			view:SetScale(vs)
 		end
 		if hudCol and win then
 			local h = m.hud
+			local hs = h.scale > 0 and h.scale or 1
 			hudCol:ClearAllPoints()
-			hudCol:SetPoint("TOPLEFT", win, "TOPLEFT", h.left, -(m.uiH - h.top))
+			hudCol:SetPoint("TOPLEFT", win, "TOPLEFT", h.left / hs, -(m.uiH - h.top) / hs)
 			hudCol:SetSize(h.logicalW, h.logicalH)
-			hudCol:SetScale(h.scale)
+			hudCol:SetScale(hs)
 		end
 		if L.hudBg then
 			if m.hudOverlay then
 				L.hudBg:SetColorTexture(0.015, 0.016, 0.025, 0.78)
 			else
-				L.hudBg:SetColorTexture(0.024, 0.028, 0.040, 0.90)
+				L.hudBg:SetColorTexture(0.024, 0.028, 0.040, 0.94)
 			end
 		end
 		if overlay and win then
 			local o = m.overlay
+			local os = o.scale > 0 and o.scale or 1
 			overlay:ClearAllPoints()
-			overlay:SetPoint("TOPLEFT", win, "TOPLEFT", o.left, -(m.uiH - o.top))
+			overlay:SetPoint("TOPLEFT", win, "TOPLEFT", o.left / os, -(m.uiH - o.top) / os)
 			overlay:SetSize(VIEW_W, VIEW_H)
-			overlay:SetScale(o.scale)
+			overlay:SetScale(os)
 		end
 		if headerBar then
 			headerBar:ClearAllPoints()
@@ -3226,7 +3348,11 @@ SU.applyLayout = function()
 			footerBar:SetSize(m.uiW / m.chromeScale, 62)
 			footerBar:SetScale(m.chromeScale)
 		end
-		if L.footerBg then L.footerBg:Show() end
+		if L.headerBg then L.headerBg:SetColorTexture(0.085, 0.075, 0.095, 0.90) end
+		if L.footerBg then
+			L.footerBg:SetColorTexture(0.085, 0.075, 0.095, 0.92)
+			L.footerBg:Show()
+		end
 		if SU.overlayBackdrop then
 			SU.overlayBackdrop:ClearAllPoints()
 			SU.overlayBackdrop:SetPoint("CENTER", overlay or win, "CENTER", 0, 0)
@@ -3237,6 +3363,8 @@ SU.applyLayout = function()
 			SU.fps.label:ClearAllPoints()
 			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, -6)
 		end
+		SU.applyHudLayout(m)
+		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Show() end
 	else
 		layoutScale = m.windowScale
@@ -3282,6 +3410,7 @@ SU.applyLayout = function()
 			footerBar:SetSize(FRAME_W, 62)
 			footerBar:SetScale(1)
 		end
+		if L.headerBg then L.headerBg:SetColorTexture(0.085, 0.075, 0.095, 0.99) end
 		if L.footerBg then L.footerBg:Hide() end
 		if SU.overlayBackdrop and overlay then
 			SU.overlayBackdrop:ClearAllPoints()
@@ -3291,6 +3420,8 @@ SU.applyLayout = function()
 			SU.fps.label:ClearAllPoints()
 			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, 8)
 		end
+		SU.applyHudLayout(m)
+		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Hide() end
 	end
 	return layoutScale
@@ -3409,6 +3540,7 @@ function Play._GetLayoutState()
 		overlayScale = m.overlayScale,
 		hudScale = m.hudScale,
 		hudOverlay = m.hudOverlay,
+		hudTwoColumn = m.hudTwoColumn == true,
 		frame = SU.copyLayoutRect(f),
 		content = SU.copyLayoutRect(c),
 		playfield = SU.copyLayoutRect(m.playfield),
@@ -3463,12 +3595,14 @@ SU.HUD_WIDGETS = {
 }
 
 function SU.setHudVisible(visible)
+	SU.hudVisibleWanted = visible and true or false
 	for i = 1, #SU.HUD_WIDGETS do
 		local w = hud[SU.HUD_WIDGETS[i]]
 		if w then
 			if visible then w:Show() else w:Hide() end
 		end
 	end
+	SU.syncHudDecor()
 	if not visible then
 		if bossTrack then bossTrack:Hide() end
 		if bossFill then bossFill:Hide() end
@@ -3767,6 +3901,8 @@ function SU.refreshKeyHints()
 	setText(hud.hint2, shoot .. "  shoot    " .. bomb .. "  bomb")
 	setText(hud.hint3, focus .. "  focus")
 	setText(hud.hint4, "Esc / " .. pause .. "  pause")
+	if hud.hint5 then setText(hud.hint5, "Z / Enter  dialogue") end
+	if hud.hint6 then setText(hud.hint6, "Footer  panels") end
 end
 
 function SU.applyToggleSetting(name)
@@ -4817,6 +4953,7 @@ local function buildUI()
 	headerBar:SetSize(FRAME_W, 34)
 	headerBar:SetFrameLevel(frameLevel + 22)
 	local header = headerBar:CreateTexture(nil, "BORDER")
+	SU.layout.headerBg = header
 	header:SetColorTexture(0.085, 0.075, 0.095, 0.99)
 	header:SetPoint("TOPLEFT", headerBar, "TOPLEFT", 0, 0)
 	header:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", 0, 0)
@@ -4922,6 +5059,18 @@ local function buildUI()
 	hud.hint2 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -348, "Z  shoot    X  bomb", COLORS.dim)
 	hud.hint3 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -366, "Shift  focus", COLORS.dim)
 	hud.hint4 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -384, "Esc / P  pause", COLORS.dim)
+	-- Fullscreen two-column extras (hidden in windowed/overlay layouts).
+	hud.controlsCaption = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -136, "CONTROLS", COLORS.gold)
+	hud.hint5 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -278, "Z / Enter  dialogue", COLORS.dim)
+	hud.hint6 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -306, "Footer  panels", COLORS.dim)
+	hud.controlsCaption:Hide(); hud.hint5:Hide(); hud.hint6:Hide()
+	SU.hudDecor = {
+		rule = hudCol:CreateTexture(nil, "BORDER"),
+		divider = hudCol:CreateTexture(nil, "BORDER"),
+	}
+	SU.hudDecor.rule:SetColorTexture(0.24, 0.27, 0.36, 0.85)
+	SU.hudDecor.divider:SetColorTexture(0.24, 0.27, 0.36, 0.85)
+	SU.hudDecor.rule:Hide(); SU.hudDecor.divider:Hide()
 
 	-- Boss health bar across the top of the playfield.
 	bossTrack = uiLayer:CreateTexture(nil, "ARTWORK")

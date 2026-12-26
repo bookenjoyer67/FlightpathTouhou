@@ -188,6 +188,27 @@ function FontString:GetText() return self.text or "" end
 function FontString:SetTextColor(r, g, b, a) self.textColor = { r, g, b, a or 1 } end
 function FontString:SetJustifyH(v) self.justifyH = v end
 function FontString:SetJustifyV(v) self.justifyV = v end
+-- Deterministic rough string metrics (in the font string's local coordinate
+-- units, before scale) so offline tests can verify HUD label bounds.
+local MOCK_FONT_CHAR_W = {
+	GameFontNormalSmall = 5.5,
+	GameFontNormal = 6.5,
+	GameFontNormalLarge = 8.5,
+	GameFontHighlightLarge = 10,
+}
+local MOCK_FONT_H = {
+	GameFontNormalSmall = 11,
+	GameFontNormal = 13,
+	GameFontNormalLarge = 17,
+	GameFontHighlightLarge = 20,
+}
+function FontString:GetStringWidth()
+	local n = #(self.text or "")
+	return n * (MOCK_FONT_CHAR_W[self.template] or 6)
+end
+function FontString:GetStringHeight()
+	return MOCK_FONT_H[self.template] or 13
+end
 
 local Frame = setmetatable({}, { __index = Region })
 Frame.__index = Frame
@@ -287,6 +308,87 @@ UIParent = CreateFrame("Frame", "UIParent", nil)
 UIParent:SetSize(1600, 900)
 UIParent.level = 0
 UIParent:Show()
+
+-- Resolve a frame/region's effective screen rectangle (UIParent units,
+-- bottom-left origin) the way the real client lays out anchors: a frame's
+-- effective scale is the product of its own scale and all parent scales, and
+-- SetPoint x/y offsets are multiplied by that effective scale. This is the
+-- semantics that matters for scaled fullscreen containers (a scaled frame
+-- anchored to an unscaled parent must divide its offsets by its scale).
+local function relPointXY(rect, point)
+	if point == "TOPLEFT" then return rect.left, rect.top
+	elseif point == "TOPRIGHT" then return rect.right, rect.top
+	elseif point == "BOTTOMLEFT" then return rect.left, rect.bottom
+	elseif point == "BOTTOMRIGHT" then return rect.right, rect.bottom
+	elseif point == "TOP" then return (rect.left + rect.right) / 2, rect.top
+	elseif point == "BOTTOM" then return (rect.left + rect.right) / 2, rect.bottom
+	elseif point == "LEFT" then return rect.left, (rect.bottom + rect.top) / 2
+	elseif point == "RIGHT" then return rect.right, (rect.bottom + rect.top) / 2
+	end
+	return (rect.left + rect.right) / 2, (rect.bottom + rect.top) / 2
+end
+
+function M.GetScreenRect(obj)
+	if obj == nil then return nil end
+	if obj == UIParent then
+		local w, h = UIParent:GetWidth(), UIParent:GetHeight()
+		return { left = 0, bottom = 0, right = w, top = h, width = w, height = h, scale = 1 }
+	end
+	local p = obj.points and obj.points[1]
+	if not p then return nil end
+	local rel = p.rel or obj.parent
+	if not rel then rel = UIParent end
+	local pr = M.GetScreenRect(rel)
+	if not pr then return nil end
+	local ownScale = obj.scale or 1
+	local effScale = pr.scale * ownScale
+	local rx, ry = relPointXY(pr, p.relPoint or p.point or "TOPLEFT")
+	local ax = rx + (p.x or 0) * effScale
+	local ay = ry + (p.y or 0) * effScale
+	local w, h
+	if obj.isFontString then
+		w = obj.w
+		h = obj.h
+		if not w or w == 0 then w = obj:GetStringWidth() end
+		if not h or h == 0 then h = obj:GetStringHeight() end
+	elseif obj.isTexture and obj.allPoints then
+		local ar = M.GetScreenRect(obj.allPoints)
+		if ar then return ar end
+		w, h = obj.w, obj.h
+	else
+		w, h = obj.w, obj.h
+	end
+	w = (w or 0) * effScale
+	h = (h or 0) * effScale
+	local left, right, bottom, top
+	local point = p.point or "TOPLEFT"
+	if point == "TOPLEFT" then
+		left, right, top, bottom = ax, ax + w, ay, ay - h
+	elseif point == "TOPRIGHT" then
+		right, left, top, bottom = ax, ax - w, ay, ay - h
+	elseif point == "BOTTOMLEFT" then
+		left, right, bottom, top = ax, ax + w, ay, ay + h
+	elseif point == "BOTTOMRIGHT" then
+		right, left, bottom, top = ax, ax - w, ay, ay + h
+	elseif point == "TOP" then
+		left, right, top, bottom = ax - w / 2, ax + w / 2, ay, ay - h
+	elseif point == "BOTTOM" then
+		left, right, bottom, top = ax - w / 2, ax + w / 2, ay, ay + h
+	elseif point == "LEFT" then
+		left, right = ax, ax + w
+		bottom, top = ay - h / 2, ay + h / 2
+	elseif point == "RIGHT" then
+		right, left = ax, ax - w
+		bottom, top = ay - h / 2, ay + h / 2
+	else
+		left, right = ax - w / 2, ax + w / 2
+		bottom, top = ay - h / 2, ay + h / 2
+	end
+	return {
+		left = left, right = right, bottom = bottom, top = top,
+		width = right - left, height = top - bottom, scale = effScale,
+	}
+end
 
 function GetTime() return nowSec end
 function debugprofilestop() return profileMs end
