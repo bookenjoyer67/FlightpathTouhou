@@ -30,6 +30,7 @@ function PlaySoundFile(path, channel)
 	return true, 1
 end
 M.screenW, M.screenH = 1920, 1080
+M.framerate = 60
 M.apiCostMs = 0.001 -- simulated cost of one texture API call
 M.textureCalls = 0
 M.texcoordCalls = 0
@@ -275,6 +276,7 @@ function time() return M.fixedTime + math.floor(nowSec) end
 function date(fmt, ts) return os.date("!%Y-%m-%d %H:%M:%S", ts or (M.fixedTime + math.floor(nowSec))) end
 function GetScreenWidth() return M.screenW end
 function GetScreenHeight() return M.screenH end
+function GetFramerate() return M.framerate end
 function GetCVar(name)
 	if name == "maxFPS" then return "120" end
 	if name == "maxFPSForeground" then return "120" end

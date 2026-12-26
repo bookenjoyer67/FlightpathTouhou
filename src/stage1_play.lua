@@ -142,6 +142,13 @@ SU.gc = {
 }
 SU.gcFrame = nil
 SU.mem = { luaKB = 0, baselineKB = 0, addonKB = 0, lastClosedKB = 0 }
+-- Optional in-game FPS readout (0.59.0): persistent play.showFps (default
+-- off), 0.5 s throttled GetFramerate poll on a tiny hidden-until-enabled
+-- root ticker, no per-frame churn/allocations and nothing shown while off.
+SU.fps = {
+	label = nil, ticker = nil, timer = 0, interval = 0.5,
+	raw = nil, lastText = "", shown = false, tickerShown = false,
+}
 -- Music room and ending panel widgets/state (tables keep the module within
 -- Lua 5.1's 200-local limit).
 SU.musicUI = { panel = nil, buttons = {}, tracks = {}, index = 1, playing = false, currentPath = nil }
@@ -2621,6 +2628,7 @@ function SU.setHudVisible(visible)
 		if bossFill then bossFill:Hide() end
 		if hitboxDot then hitboxDot:Hide() end
 	end
+	if SU.syncFps then SU.syncFps() end
 end
 
 -- Submenu panels (Settings, Replays, Music, Ending) are opaque panels sized to
@@ -2693,6 +2701,7 @@ function SU.syncMainCardVisibility()
 			end
 		end
 	end
+	if SU.syncFps then SU.syncFps() end
 end
 
 function SU.configureSubmenuPanel(panel, bg, w, h, parent)
@@ -2794,7 +2803,69 @@ SU.SETTING_TOGGLES = {
 	{ key = "sfx", label = "SFX" },
 	{ key = "autoOpen", label = "Auto-open" },
 	{ key = "autoClose", label = "Auto-close" },
+	{ key = "showFps", label = "FPS counter", flag = true },
 }
+
+function SU.settingToggleValue(def)
+	if not T.Settings then return false end
+	if def.flag then return T.Settings.GetFlag(def.key) end
+	return T.Settings.GetBool(def.key)
+end
+
+function SU.readFramerate()
+	if type(GetFramerate) ~= "function" then return 0 end
+	local ok, value = pcall(GetFramerate)
+	if ok and type(value) == "number" and value == value and value >= 0 then
+		return value
+	end
+	return 0
+end
+
+function SU.updateFpsNow()
+	local label = SU.fps.label
+	if not label then return end
+	local fps = SU.readFramerate()
+	SU.fps.raw = fps
+	local text = string.format("FPS %d", floor(fps + 0.5))
+	if SU.fps.lastText ~= text then
+		SU.fps.lastText = text
+		setText(label, text)
+	end
+	SU.fps.timer = 0
+end
+
+function SU.syncFps()
+	local enabled = T.Settings and T.Settings.GetShowFps and T.Settings.GetShowFps() or false
+	local want = enabled and frame ~= nil and phase ~= "hidden"
+		and (phase == "playing" or phase == "menu") and not SU.anySubmenuOpen()
+	if want == SU.fps.shown and want == SU.fps.tickerShown then return end
+	local label, ticker = SU.fps.label, SU.fps.ticker
+	if want then
+		if label and not label:IsShown() then label:Show() end
+		if ticker and not ticker:IsShown() then ticker:Show() end
+		SU.fps.shown, SU.fps.tickerShown = true, true
+		SU.updateFpsNow()
+	else
+		if label and label:IsShown() then label:Hide() end
+		if ticker and ticker:IsShown() then ticker:Hide() end
+		SU.fps.shown, SU.fps.tickerShown = false, false
+		SU.fps.timer = 0
+	end
+end
+
+function SU.fpsTick(elapsed)
+	if not SU.fps.ticker or not SU.fps.ticker:IsShown() then return end
+	if not (T.Settings and T.Settings.GetShowFps and T.Settings.GetShowFps()) then
+		SU.syncFps()
+		return
+	end
+	elapsed = tonumber(elapsed) or 0
+	if elapsed < 0 then elapsed = 0 end
+	SU.fps.timer = SU.fps.timer + elapsed
+	if SU.fps.timer >= SU.fps.interval then
+		SU.updateFpsNow()
+	end
+end
 
 function SU.refreshKeyHints()
 	if not hud or not hud.hint1 then return end
@@ -2810,9 +2881,20 @@ end
 
 function SU.applyToggleSetting(name)
 	if not T.Settings then return end
-	T.Settings.ToggleBool(name)
+	for i = 1, #SU.SETTING_TOGGLES do
+		local def = SU.SETTING_TOGGLES[i]
+		if def.key == name then
+			if def.flag then
+				T.Settings.SetFlag(def.key, not T.Settings.GetFlag(def.key))
+			else
+				T.Settings.ToggleBool(def.key)
+			end
+			break
+		end
+	end
 	SU.refreshSettingsLabels()
 	SU.refreshFooterSafe()
+	SU.syncFps()
 end
 
 function SU.refreshSettingsLabels()
@@ -2821,7 +2903,7 @@ function SU.refreshSettingsLabels()
 		local def = SU.SETTING_TOGGLES[i]
 		local btn = settingsUI.buttons[def.key]
 		if btn then
-			btn:SetLabel(def.label .. ": " .. (T.Settings.GetBool(def.key) and "On" or "Off"))
+			btn:SetLabel(def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off"))
 		end
 	end
 	for action, row in pairs(settingsUI.keyRows) do
@@ -2847,7 +2929,8 @@ function SU.buildSettingsWidgets(parent)
 	local y = 162
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
-		local btn = makeButton(settingsUI.panel, def.label .. ": On", 260, 24, "secondary", function()
+		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
+		local btn = makeButton(settingsUI.panel, initLabel, 260, 24, "secondary", function()
 			SU.applyToggleSetting(def.key)
 		end)
 		btn:SetPoint("CENTER", settingsUI.panel, "CENTER", 0, y)
@@ -3544,6 +3627,12 @@ local function buildUI()
 		if Play.IsEndingOpen() then Play.CloseEnding() else Play.OpenEnding() end
 	end)
 	SU.endingUI.footerBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 504, -540)
+	-- Optional FPS readout on the footer right edge (hidden until enabled).
+	SU.fps.label = label(frame, "GameFontNormalSmall", "TOPRIGHT", -12, -548, "", COLORS.dim)
+	SU.fps.label:Hide()
+	SU.fps.ticker = CreateFrame("Frame")
+	SU.fps.ticker:SetScript("OnUpdate", function(_, elapsed) SU.fpsTick(elapsed) end)
+	SU.fps.ticker:Hide()
 
 	-- Texture pools are created lazily per layer/sheet by getPool().
 	pools = {}
@@ -3573,6 +3662,7 @@ local function buildUI()
 	SU.gcFrame:Hide()
 	SU.refreshKeyHints()
 	SU.refreshSettingsLabels()
+	SU.syncFps()
 	return true
 end
 
@@ -3994,6 +4084,7 @@ local function refreshFooter()
 	else
 		SU.perf.footerSkips = SU.perf.footerSkips + 1
 	end
+	SU.syncFps()
 	updateMusic()
 end
 
@@ -4897,6 +4988,7 @@ function Play.Close(saveReason)
 	SU.musicUI.playing = false
 	SU.musicUI.currentPath = nil
 	SU.endingUI.availableKind = nil
+	SU.syncFps()
 	stopMusicNow()
 	if persist then
 		-- Release every pooled texture/region, warm texture, cache and stage
@@ -7166,6 +7258,7 @@ end
 
 function Play.RefreshSettings()
 	SU.refreshSettingsLabels()
+	SU.syncFps()
 	SU.refreshFooterSafe()
 end
 
@@ -7389,6 +7482,7 @@ function Play._GetSettingsButtons()
 		title = settingsUI.title,
 		music = settingsUI.buttons.music, sfx = settingsUI.buttons.sfx,
 		autoOpen = settingsUI.buttons.autoOpen, autoClose = settingsUI.buttons.autoClose,
+		showFps = settingsUI.buttons.showFps,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
 		keyPrev = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].prev end,
 		keyNext = function(action) return settingsUI.keyRows[action] and settingsUI.keyRows[action].next end,
@@ -7470,6 +7564,19 @@ function Play._GetMenuStyle()
 end
 function Play._GetStatusText() return statusText and statusText:GetText() or "" end
 function Play._GetHud() return hud end
+function Play._GetFpsState()
+	local enabled = T.Settings and T.Settings.GetShowFps and T.Settings.GetShowFps() or false
+	return {
+		enabled = enabled,
+		shown = SU.fps.shown == true,
+		tickerShown = SU.fps.tickerShown == true,
+		text = SU.fps.label and SU.fps.label:GetText() or "",
+		raw = SU.fps.raw,
+		timer = SU.fps.timer,
+		labelVisible = SU.fps.label ~= nil and SU.fps.label:IsShown(),
+		label = SU.fps.label,
+	}
+end
 function Play._GetDialogueShown() return dialogueBox ~= nil and dialogueBox:IsShown() end
 function Play._GetVisual() return visual end
 function Play._GetStageId() return activeStageId end
@@ -7486,8 +7593,9 @@ function Play.GetPerfSummary()
 	local f = p.frames > 0 and p.frames or 1
 	local g = SU.gc
 	local s = Play.GetGCState()
+	local fpsOn = T.Settings and T.Settings.GetShowFps and T.Settings.GetShowFps() or false
 	return string.format(
-		"Render perf: frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
+		"Render perf: fps=%.1f showFps=%s frames=%d bgCells=%.1f/f bgDrawn=%.1f/f bgFogAdd=%.1f/f " ..
 		"bgCulled=%.1f/f bgInstCulled=%.1f/f " ..
 		"bgCoarsened=%d bgDropped=%d bgRefined=%d " ..
 		"drawCalls=%.1f/f point=%.1f/f size=%.1f/f texcoord=%.1f/f color=%.1f/f " ..
@@ -7495,6 +7603,7 @@ function Play.GetPerfSummary()
 		"hudFmt=%.2f/f footerFmt=%d footerSkipped=%d " ..
 		"gcRuns=%d gcFreedPools=%d gcFreedTextures=%d gcFreedWarm=%d gcFreedBgJobs=%d " ..
 		"livePools=%d liveTextures=%d liveFrames=%d liveRegions=%d luaKB=%.0f baselineKB=%.0f",
+		SU.readFramerate(), fpsOn and "on" or "off",
 		p.frames, p.bgCellsTotal / f, p.bgDrawnTotal / f,
 		(p.bgFogAddTotal or 0) / f, (p.bgCulledTotal or 0) / f,
 		(p.bgInstCulledTotal or 0) / f, p.bgCoarsenedTotal, p.bgDroppedTotal,

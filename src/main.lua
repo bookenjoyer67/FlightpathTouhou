@@ -883,10 +883,23 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou " .. cmd .. " on|off")
 		end
+	elseif cmd == "fps" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local arg = (arg or ""):lower()
+		if arg == "on" or arg == "off" or arg == "toggle" then
+			local value
+			if arg == "toggle" then value = T.Settings.ToggleShowFps() else value = T.Settings.SetShowFps(arg == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("fps: " .. (value and "on" or "off"))
+		elseif arg == "" or arg == "status" then
+			T.Print("fps: " .. (T.Settings.GetShowFps() and "on" or "off"))
+		else
+			T.Print("usage: /fpttouhou fps [on|off|toggle]")
+		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, FPS counter and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1125,7 +1138,8 @@ local function stage1Command(message)
 		T.Print("/fpttouhou musicroom [list|play N|stop] - open the music room or play one of the 14 stage/boss tracks (also /fpttouhou music room)")
 		T.Print("/fpttouhou ending [stage6|extra|list|next|prev|close] - list/open endings (unlocked by Stage 6 and Stage 7/Extra clears)")
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
-		T.Print("/fpttouhou settings - open the Settings panel (toggles + key remap)")
+		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
+		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")
 		T.Print("/fpttouhou slots [list|new [name]|select N|rename N [name]|delete N|clear [N]|panel] - manage named run-save slots (also /fpttouhou slots panel)")

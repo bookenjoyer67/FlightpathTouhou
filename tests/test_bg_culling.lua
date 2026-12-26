@@ -11,7 +11,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "0.58.0", "addon version")
+H.eq(T.VERSION, "0.59.0", "addon version")
 
 local KEYS = {
 	"sheet", "x", "y", "w", "h", "u0", "v0", "u1", "v1",

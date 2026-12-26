@@ -40,7 +40,7 @@ local TOGGLE_NAMES = { "autoOpen", "autoClose", "music", "sfx" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
-local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra" }
+local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps" }
 Settings.FLAG_NAMES = FLAG_NAMES
 
 -- Music room: one persisted track selection (1..14) under play.musicRoom.
@@ -182,6 +182,9 @@ function Settings.GetExtraUnlocked() return Settings.GetFlag("extraUnlocked") en
 function Settings.SetExtraUnlocked(value) return Settings.SetFlag("extraUnlocked", value) end
 function Settings.GetPractice() return Settings.GetFlag("practice") end
 function Settings.SetPractice(value) return Settings.SetFlag("practice", value) end
+function Settings.GetShowFps() return Settings.GetFlag("showFps") end
+function Settings.SetShowFps(value) return Settings.SetFlag("showFps", value) end
+function Settings.ToggleShowFps() return Settings.SetShowFps(not Settings.GetShowFps()) end
 
 function Settings.GetGCDelay()
 	local db = rawget(_G, "FlightpathTouhouDB")
