@@ -939,17 +939,9 @@ function Bg.CollectQuads(bg, out)
 		end
 	end
 	if cacheHit then
-		local st = Bg.lastStats
-		local cs = bg._cacheStats
-		st.cells = cs.cells
-		st.coarsened = cs.coarsened
-		st.dropped = cs.dropped
-		st.refined = cs.refined
-		st.culled = cs.culled
-		st.instancesCulled = cs.instancesCulled
-		st.budget = cs.budget
-		st.tolerance = cs.tolerance
-		st.substepTolerance = cs.substepTolerance
+		-- Point lastStats at this background's cached stats directly instead of
+		-- copying nine fields every unchanged frame (0.86.0).
+		Bg.lastStats = bg._cacheStats
 		return out
 	end
 	local floorL = floor
@@ -2609,7 +2601,10 @@ end
 	for i = #out, used + 1, -1 do out[i] = nil end
 	out._bgSorted = false
 	out._bgRev = (out._bgRev or 0) + 1
-	local stats = Bg.lastStats
+	local cs = bg._cacheStats
+	if not cs then cs = {}; bg._cacheStats = cs end
+	Bg.lastStats = cs
+	local stats = cs
 	stats.cells = used
 	stats.coarsened = coarsened
 	stats.dropped = dropped
@@ -2639,11 +2634,6 @@ end
 	bg._cacheSceneRev = bg._sceneRev or 0
 	bg._cacheInstRev = bg._instRev.n
 	bg._cacheObjRev = bg._objRev.n
-	local cs = bg._cacheStats
-	if not cs then cs = {}; bg._cacheStats = cs end
-	cs.cells, cs.coarsened, cs.dropped, cs.refined = stats.cells, stats.coarsened, stats.dropped, stats.refined
-	cs.culled, cs.instancesCulled = stats.culled, stats.instancesCulled
-	cs.budget, cs.tolerance, cs.substepTolerance = stats.budget, stats.tolerance, stats.substepTolerance
 	jobCount = jobCountL
 	return out
 end

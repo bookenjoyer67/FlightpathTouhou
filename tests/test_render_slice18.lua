@@ -17,7 +17,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm = T.Play, T.Anm
-H.eq(T.VERSION, "0.85.0", "addon version")
+H.eq(T.VERSION, "0.86.0", "addon version")
 
 if not hasPack then
 	H.finish("render_slice18")
@@ -214,13 +214,12 @@ local l1 = combat.lasers[1]
 local mtL = getmetatable(l1)
 H.check(mtL ~= nil and mtL.__index ~= nil and mtL.__newindex ~= nil,
 	"active laser has metadata proxy metatable")
-for _, field in ipairs({ "sprite", "color", "width", "startTime", "endTime", "flags" }) do
+for _, field in ipairs({ "sprite", "color", "width", "startTime", "endTime", "flags",
+	"angle", "startOffset", "endOffset", "timer", "state", "inUse", "pos" }) do
 	H.eq(rawget(l1, field), nil, "laser " .. field .. " stored behind proxy")
 end
-H.check(rawget(l1, "pos") ~= nil and rawget(l1, "angle") ~= nil
-	and rawget(l1, "startOffset") ~= nil and rawget(l1, "endOffset") ~= nil
-	and rawget(l1, "timer") ~= nil and rawget(l1, "state") ~= nil,
-	"dynamic laser fields stay raw")
+H.check(l1.pos ~= nil and rawget(l1.pos, "x") == nil and rawget(l1.pos, "y") == nil,
+	"laser position x/y stored behind proxy")
 H.eq(type(l1.sprite), "number", "proxied laser sprite reads through")
 H.eq(type(l1.width), "number", "proxied laser width reads through")
 

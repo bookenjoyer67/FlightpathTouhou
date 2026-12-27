@@ -476,19 +476,30 @@ function Checkpoint.Capture(sim)
 		local l = laserList[i]
 		local out = {}
 		for k, v in pairs(l) do
-			if k ~= "owner" and k ~= "props" and type(v) ~= "function" then
+			if k ~= "owner" and k ~= "props" and k ~= "pos" and type(v) ~= "function" then
 				out[k] = copyPlain(v, 1)
 			end
 		end
-		-- The active-laser render snapshot watcher keeps these render-only
-		-- static fields behind a proxy state table (not raw pairs), so copy
-		-- them explicitly into plain checkpoint data.
+		-- The laser render snapshot watcher keeps all draw fields and the
+		-- position table's x/y behind a proxy state table (not raw pairs),
+		-- so copy them explicitly into plain checkpoint data.
 		out.sprite = copyPlain(l.sprite, 1)
 		out.color = copyPlain(l.color, 1)
 		out.width = copyPlain(l.width, 1)
 		out.startTime = copyPlain(l.startTime, 1)
 		out.endTime = copyPlain(l.endTime, 1)
 		out.flags = copyPlain(l.flags, 1)
+		out.angle = copyPlain(l.angle, 1)
+		out.startOffset = copyPlain(l.startOffset, 1)
+		out.endOffset = copyPlain(l.endOffset, 1)
+		out.timer = copyPlain(l.timer, 1)
+		out.state = copyPlain(l.state, 1)
+		out.inUse = copyPlain(l.inUse, 1)
+		if type(l.pos) == "table" then
+			local pos = { x = copyPlain(l.pos.x, 1), y = copyPlain(l.pos.y, 1) }
+			if l.pos.z ~= nil then pos.z = copyPlain(l.pos.z, 1) end
+			out.pos = pos
+		end
 		out.owner = (type(l.owner) == "table" and enemyIndex[l.owner]) or 0
 		lasersOut[i] = out
 	end

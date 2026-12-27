@@ -3025,25 +3025,49 @@ local function drawDialogueState(v)
 	local d = v.dialogue
 	local show = sim and sim.msgActive and d and d.active and not d.finished
 	if not show then
-		if dialogueBox then dialogueBox:Hide() end
-		if dialogueText then dialogueText:Hide() end
+		if SU.dialogueUiShown then
+			if SU.dialogueBoxShown then
+				SU.dialogueBoxShown = false
+				if dialogueBox then dialogueBox:Hide() end
+			end
+			if SU.dialogueTextShown then
+				SU.dialogueTextShown = false
+				if dialogueText then dialogueText:Hide() end
+			end
+			SU.dialogueUiShown = false
+		end
 		return
 	end
 	-- Box height slides in over the first 60 ticks (source DrawDialogue).
 	local h = 48
 	if d.instrs and d.timer < 60 then h = max(1, floor(d.timer * 48 / 60)) end
 	if dialogueBox then
-		dialogueBox:SetSize(288, h)
-		dialogueBox:Show()
+		if SU.dialogueBoxH ~= h then
+			SU.dialogueBoxH = h
+			dialogueBox:SetSize(288, h)
+		end
+		if not SU.dialogueBoxShown then
+			SU.dialogueBoxShown = true
+			SU.dialogueUiShown = true
+			dialogueBox:Show()
+		end
 	end
 	if d.fallback then
 		if dialogueText then
-			dialogueText:Show()
+			if not SU.dialogueTextShown then
+				SU.dialogueTextShown = true
+				SU.dialogueUiShown = true
+				dialogueText:Show()
+			end
 			setText(dialogueText, "DIALOGUE  -  press Z or Enter to continue")
 		end
 		return
 	end
-	if dialogueText then dialogueText:Hide() end
+	if SU.dialogueTextShown then
+		SU.dialogueTextShown = false
+		if dialogueText then dialogueText:Hide() end
+		if not SU.dialogueBoxShown then SU.dialogueUiShown = false end
+	end
 	-- Portraits (face ANM scripts/positions are in 640x480 view coordinates).
 	for i = 1, 2 do
 		local vm = d.portraits[i]
@@ -4393,9 +4417,9 @@ function SU.setHudVisible(visible)
 	if SU.charVisibleApplied ~= nil then SU.charVisibleApplied = nil end
 	SU.syncHudDecor()
 	if not visible then
-		if bossTrack then bossTrack:Hide() end
-		if bossFill then bossFill:Hide() end
-		if hitboxDot then hitboxDot:Hide() end
+		if SU.bossTrackShown then SU.bossTrackShown = false; if bossTrack then bossTrack:Hide() end end
+		if SU.bossFillShown then SU.bossFillShown = false; if bossFill then bossFill:Hide() end end
+		if SU.hitboxShown then SU.hitboxShown = false; if hitboxDot then hitboxDot:Hide() end end
 	end
 	if SU.syncFps then SU.syncFps() end
 end
@@ -6614,7 +6638,18 @@ SU.refreshFooterSafe = function()
 end
 
 local function hideDialogue()
-	if dialogueBox then dialogueBox:Hide(); dialogueText:Hide() end
+	if SU.dialogueUiShown then
+		if SU.dialogueBoxShown then
+			SU.dialogueBoxShown = false
+			if dialogueBox then dialogueBox:Hide() end
+		end
+		if SU.dialogueTextShown then
+			SU.dialogueTextShown = false
+			if dialogueText then dialogueText:Hide() end
+		end
+		SU.dialogueUiShown = false
+	end
+	SU.dialogueBoxH = nil
 end
 
 -- End replay playback and return to the stage menu with a result summary.
@@ -8521,8 +8556,11 @@ SU.compactVisualLogs = function(v)
 end
 
 local function advanceVisuals()
-	local v = ensureVisual()
-	if not v then return nil end
+	local v = visual
+	if not (v and v.sim == sim) then
+		v = ensureVisual()
+		if not v then return nil end
+	end
 	if v._restored then
 		v._restored = false
 		stepVisualTick(v, v.tick)
@@ -8701,12 +8739,15 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 		local pool = cache.pool
 		if pool and cache.path == pool.path
 			and (cache.fogN == 0 or cache.fogPool == pools[SU.FOG_POOL_KEY]) then
-			stats.bgDrawn = (stats.bgDrawn or 0) + cache.addDrawn
-			stats.bgFogged = (stats.bgFogged or 0) + cache.addFogged
-			stats.bgFogAdd = (stats.bgFogAdd or 0) + cache.addFogAdd
-			drawCounts[pool.id] = (drawCounts[pool.id] or 0) + cache.bgN
-			if cache.fogPool and cache.fogN > 0 then
-				drawCounts[cache.fogPool.id] = (drawCounts[cache.fogPool.id] or 0) + cache.fogN
+			local dc = drawCounts
+			stats.bgDrawn = stats.bgDrawn + cache.addDrawn
+			stats.bgFogged = stats.bgFogged + cache.addFogged
+			stats.bgFogAdd = stats.bgFogAdd + cache.addFogAdd
+			local pid = cache.poolId
+			dc[pid] = dc[pid] + cache.bgN
+			if cache.fogN > 0 then
+				local fpid = cache.fogPid
+				dc[fpid] = dc[fpid] + cache.fogN
 			end
 			return
 		end
@@ -8988,6 +9029,8 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 		cache.bgN = bgN
 		cache.fogN = fogN
 		cache.fogPool = fogPool
+		cache.poolId = poolId
+		cache.fogPid = fogPool and fogPool.id
 	else
 		quads._bgCache = nil
 	end
@@ -9568,31 +9611,52 @@ end
 -- lasers and refreshes the snapshot.
 SU.laserDrawCache = nil
 
--- Active-laser render-metadata watcher (0.85.0): sprite/color/width/startTime/
--- endTime/flags are set once per laser spawn and only read by the draw path,
--- so they sit behind a revision-bump proxy for active lasers; the snapshot
--- validator checks one shared revision plus the dynamic position/angle/range/
--- timer/state fields and the slot object identity. Direct writes still bump
--- the revision and invalidate (same-value writes keep the hit).
+-- Laser render-state watcher (0.85.0, extended 0.86.0): every field the laser
+-- draw path reads (sprite/color/width/startTime/endTime/flags plus the
+-- dynamic angle/startOffset/endOffset/timer/state and inUse) and the position
+-- table's x/y live behind a revision-bump proxy for every laser slot, so the
+-- snapshot validator checks one shared revision plus slot identity instead
+-- of per-laser field comparisons and inactive-slot state reads. All laser
+-- slots are wrapped on capture; setupLaser's slot replacement is caught by
+-- the per-slot identity check, and direct scalar/position writes bump the
+-- revision (same-value writes keep the hit). Laser objects are few (<= 64
+-- slots, <= 8 active) so simulation access through the proxy is negligible.
 SU.laserMetaRev = { n = 0 }
 SU.laserWrap = setmetatable({}, { __mode = "k" })
+SU.laserPosWrap = setmetatable({}, { __mode = "k" })
 SU.LASER_META_FIELDS = {
 	sprite = true, color = true, width = true,
 	startTime = true, endTime = true, flags = true,
+	angle = true, startOffset = true, endOffset = true,
+	timer = true, state = true, inUse = true, pos = true,
 }
+SU.LASER_POS_FIELDS = { x = true, y = true }
+
+function SU.wrapLaserPos(p, rev)
+	if type(p) ~= "table" then return end
+	if SU.laserPosWrap[p] then return end
+	local state = { x = p.x, y = p.y }
+	local h = { watch = true, state = state }
+	SU.makeFxProxy(p, state, SU.LASER_POS_FIELDS, rev, h)
+	SU.laserPosWrap[p] = h
+end
 
 function SU.wrapLaserMeta(l, rev)
 	local h = SU.laserWrap[l]
 	if h then
 		h.watch = true
+		SU.wrapLaserPos(l.pos, rev)
 		return
 	end
 	local state = {
 		sprite = l.sprite, color = l.color, width = l.width,
 		startTime = l.startTime, endTime = l.endTime, flags = l.flags,
+		angle = l.angle, startOffset = l.startOffset, endOffset = l.endOffset,
+		timer = l.timer, state = l.state, inUse = l.inUse, pos = l.pos,
 	}
 	h = { watch = true, state = state }
 	SU.makeFxProxy(l, state, SU.LASER_META_FIELDS, rev, h)
+	SU.wrapLaserPos(l.pos, rev)
 	SU.laserWrap[l] = h
 end
 
@@ -9606,27 +9670,13 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	local cache = SU.laserDrawCache
 	if cache and cache.owner == v and cache.epoch == sheetEpoch and cache.poolId == poolId
 		and cache.startCount == startCount and cache.n == n and cache.valid and cache.sheetValid == SU.drawSheetValid["bullets"] then
-		local snap = cache.snap
 		local refs = cache.refs
-		local activeIdx, inactiveIdx = cache.activeIdx, cache.inactiveIdx
 		local hit = cache.rev == SU.laserMetaRev.n
 		if hit then
-		for j = 1, cache.activeN do
-			local i = activeIdx[j]
-			local l = lasers[i]
-			if not (l and l.inUse) or refs[i] ~= l then hit = false; break end
-			local s = snap[i]
-			if s.px ~= l.pos.x or s.py ~= l.pos.y or s.angle ~= l.angle
-				or s.startOffset ~= l.startOffset or s.endOffset ~= l.endOffset
-				or s.timer ~= l.timer or s.state ~= l.state then
-				hit = false; break
-			end
-		end
-		end
-		if hit then
-			for j = 1, cache.inactiveN do
-				local l = lasers[inactiveIdx[j]]
-				if l and l.inUse then hit = false; break end
+			-- One direct slot-identity pass over the whole array (0.86.0):
+			-- active/inactive index lists are only needed on recapture.
+			for i = 1, n do
+				if lasers[i] ~= refs[i] then hit = false; break end
 			end
 		end
 		if hit then
@@ -9743,11 +9793,11 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	local activeN, inactiveN = 0, 0
 	for i = 1, n do
 		local l = lasers[i]
+		refs[i] = l
+		if l then SU.wrapLaserMeta(l, rev) end
 		if l and l.inUse then
 			activeN = activeN + 1
 			activeIdx[activeN] = i
-			refs[i] = l
-			SU.wrapLaserMeta(l, rev)
 			local s = snap[i]
 			if not s then s = {}; snap[i] = s end
 			s.px, s.py = l.pos.x, l.pos.y
@@ -9755,7 +9805,6 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 			s.startOffset, s.endOffset = l.startOffset, l.endOffset
 			s.timer, s.state = l.timer, l.state
 		else
-			refs[i] = nil
 			inactiveN = inactiveN + 1
 			inactiveIdx[inactiveN] = i
 		end
@@ -9920,6 +9969,8 @@ function Play.Render()
 	if not sim or not combat then
 		-- Menu behind the overlay: blank scene with HUD/help hidden.
 		hideTex(hitboxDot)
+		SU.hitboxShown = false
+		SU.bossTrackShown, SU.bossFillShown = false, false
 		bossTrack:Hide(); bossFill:Hide()
 		bombDark:Hide()
 		hideDialogue()
@@ -9936,24 +9987,32 @@ function Play.Render()
 	end
 	local v = advanceVisuals()
 	if not v then return end
-	SU.setHudVisible(true)
-	syncDialogueState(v)
-	stepDialogueState(v)
+	if SU.hudVisibleWanted ~= true or SU.hudVisibleApplied ~= true then
+		SU.setHudVisible(true)
+	end
+	local dlg = v.dialogue
+	local dlgOn = sim.msgActive or (dlg and dlg.active)
+	if dlgOn then
+		syncDialogueState(v)
+		stepDialogueState(v)
+	end
 	local pl = sim.player
-	local tick = sim.timelineTime
 	local P = SU.perf
-	local p0Point, p0Size, p0TC, p0VC = P.pointUpdates, P.sizeUpdates, P.texcoordUpdates, P.colorUpdates
-	local p0Blend, p0Rot, p0Show, p0Hide = P.blendUpdates, P.rotationUpdates, P.showUpdates, P.hideUpdates
-	local p0Text, p0Pool, p0Draw, p0Hud = P.textUpdates, P.poolCreated, P.drawCalls, P.hudFormats
 	local hudUpdates = 0
 	-- Reuse the render stats table across frames (0.52.0): it has ~45 fields
 	-- (~3 KB/frame of steady allocation churn when recreated). Every field is
-	-- reset to the same defaults as the old per-frame table literal.
+	-- reset to the same defaults as the old per-frame table literal. Perf
+	-- deltas are stored as lazy start snapshots and resolved by
+	-- Play._GetRenderStats (0.86.0), keeping Render's fixed bookkeeping small.
 	local stats = lastRenderStats
 	if not stats then
 		stats = {}
 		lastRenderStats = stats
 	end
+	stats._pPoint, stats._pSize, stats._pTC, stats._pVC = P.pointUpdates, P.sizeUpdates, P.texcoordUpdates, P.colorUpdates
+	stats._pBlend, stats._pRot, stats._pShow, stats._pHide = P.blendUpdates, P.rotationUpdates, P.showUpdates, P.hideUpdates
+	stats._pText, stats._pPool, stats._pDraw, stats._pHud = P.textUpdates, P.poolCreated, P.drawCalls, P.hudFormats
+	stats._pCapped = P.poolCapped or 0
 	stats.player = false
 	stats.bgDrawn = 0
 	stats.bgFogged = 0
@@ -9967,9 +10026,7 @@ function Play.Render()
 	stats.bombPortrait = false
 	stats.bombBar = false
 	stats.bombSprites = nil
-	stats.poolCapped = 0
 	stats.dialogue = not not (sim.msgActive and v.dialogue and v.dialogue.active)
-	local capped0 = P.poolCapped or 0
 
 	-- Source clear colour is the stage sky/fog colour (dark indigo at start).
 	local fogPacked = v.bg.fogColor
@@ -9977,11 +10034,15 @@ function Play.Render()
 		bgFill._fog = fogPacked
 		bgFill:SetColorTexture(v.bg.fogR / 255, v.bg.fogG / 255, v.bg.fogB / 255, 1)
 	end
+	local fogR = v.bg.fogR / 255
+	local fogG = v.bg.fogG / 255
+	local fogB = v.bg.fogB / 255
 
 	-- Stage 1 STD background (perspective-projected, axis-aligned quads).
 	local quads = Bg.CollectQuads(v.bg, v.bgQuads)
-	stats.bgVisible = #quads
-	stats.bgCells = #quads
+	local qn = #quads
+	stats.bgVisible = qn
+	stats.bgCells = qn
 	local bgInfo = Bg.lastStats
 	stats.bgCoarsened = bgInfo.coarsened
 	stats.bgDropped = bgInfo.dropped
@@ -9991,9 +10052,6 @@ function Play.Render()
 	stats.bgBudget = Bg.CELL_BUDGET
 	stats.bgTolerance = Bg.CELL_TOLERANCE
 	stats.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
-	local fogR = v.bg.fogR / 255
-	local fogG = v.bg.fogG / 255
-	local fogB = v.bg.fogB / 255
 	SU.drawBackgroundCells(quads, stats, fogR, fogG, fogB)
 
 	-- Spellcard declaration background (eff01 cloud tiled over the playfield).
@@ -10164,8 +10222,10 @@ function Play.Render()
 
 	-- Enemies (ANM scripts driven by ECL ANM_SET_MAIN / slots / poses).
 	local enemiesN = 0
-	for i = 1, #sim.enemies do
-		local e = sim.enemies[i]
+	local enemies = sim.enemies
+	if #enemies > 0 then
+	for i = 1, #enemies do
+		local e = enemies[i]
 		if not e._dead and not (e.flags and e.flags.isInvisible) then
 			local st = v.enemyVMs[e]
 			if st then
@@ -10179,6 +10239,7 @@ function Play.Render()
 				end
 			end
 		end
+	end
 	end
 	stats.enemies = enemiesN
 
@@ -10216,8 +10277,10 @@ function Play.Render()
 	-- (ReimuA/B: player00 scripts 64..66; MarisaA: player01 64..68;
 	-- MarisaB: player01 64 main shot + 69..71 orb lasers).
 	local playerBulletsN = 0
-	for i = 1, #combat.playerBullets do
-		local b = combat.playerBullets[i]
+	local playerBullets = combat.playerBullets
+	if #playerBullets > 0 then
+	for i = 1, #playerBullets do
+		local b = playerBullets[i]
 		if b.active and b.state ~= "collided" then
 			local entry = v.playerBulletVMs[b]
 			if entry and entry.vm then
@@ -10225,6 +10288,7 @@ function Play.Render()
 			end
 			playerBulletsN = playerBulletsN + 1
 		end
+	end
 	end
 	stats.playerBullets = playerBulletsN
 
@@ -10493,9 +10557,9 @@ function Play.Render()
 		end
 		if dark > 0 then
 			bombDark:SetAlpha(dark / 255)
-			bombDark:Show()
+			if not SU.bombDarkShown then SU.bombDarkShown = true; bombDark:Show() end
 		else
-			bombDark:Hide()
+			if SU.bombDarkShown then SU.bombDarkShown = false; bombDark:Hide() end
 		end
 		local key = combat.shotKey or 0
 		if key == 0 then
@@ -10553,13 +10617,14 @@ function Play.Render()
 			end
 		end
 	else
-		bombDark:Hide()
+		if SU.bombDarkShown then SU.bombDarkShown = false; bombDark:Hide() end
 	end
 
 	-- Spellcard orbit effects (ECL SPELLCARDEFFECT / Enemy::UpdateEffects).
 	local fxCount = 0
 	local tails = 0
 	local orbits = v.orbits
+	if #orbits > 0 then
 	for i = 1, #orbits do
 		local o = orbits[i]
 		local ovm = o.vm
@@ -10567,6 +10632,7 @@ function Play.Render()
 			drawVMDef("fx", ovm, o.pos1x, o.pos1y)
 			fxCount = fxCount + 1
 		end
+	end
 	end
 	-- Particles / effects (etama4 scripts + EffectManager callbacks).
 	local fxAdd, tailAdd = SU.drawFxList(v.fx)
@@ -10578,9 +10644,10 @@ function Play.Render()
 	-- Player bullet collision animations (player00 script 96/97, source
 	-- Player::DrawBulletExplosions; additive 30/20-tick fade).
 	local collisionsN = 0
-	if v.collisions then
-		for i = 1, #v.collisions do
-			local c = v.collisions[i]
+	local collisions = v.collisions
+	if collisions and #collisions > 0 then
+		for i = 1, #collisions do
+			local c = collisions[i]
 			if not c.vm.finished then
 				drawVMDef("fx", c.vm, c.x, c.y)
 				collisionsN = collisionsN + 1
@@ -10672,7 +10739,9 @@ function Play.Render()
 	end
 
 	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
-	drawDialogueState(v)
+	if dlgOn or SU.dialogueUiShown then
+		drawDialogueState(v)
+	end
 
 	finishDraws()
 
@@ -10682,7 +10751,10 @@ function Play.Render()
 		SU.hitDotX, SU.hitDotY = hdx, hdy
 		hitboxDot:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", hdx, -hdy)
 	end
-	if not hitboxDot:IsShown() then hitboxDot:Show() end
+	if not SU.hitboxShown then
+		SU.hitboxShown = true
+		hitboxDot:Show()
+	end
 
 	-- Boss health bar and labels (guarded so unchanged frames do no
 	-- SetWidth/SetText/format work).
@@ -10693,8 +10765,8 @@ function Play.Render()
 	end
 	if boss and (boss.maxLife or 0) > 0 then
 		local frac = clamp((boss.life or 0) / boss.maxLife, 0, 1)
-		if not bossTrack:IsShown() then bossTrack:Show() end
-		if not bossFill:IsShown() then bossFill:Show() end
+		if not SU.bossTrackShown then SU.bossTrackShown = true; bossTrack:Show() end
+		if not SU.bossFillShown then SU.bossFillShown = true; bossFill:Show() end
 		local width = math.max(1, (PF_W - 72) * frac)
 		if hc.bossWidth ~= width then
 			hc.bossWidth = width
@@ -10708,8 +10780,8 @@ function Play.Render()
 			P.hudFormats = P.hudFormats + 1
 		end
 	else
-		if bossTrack:IsShown() then bossTrack:Hide() end
-		if bossFill:IsShown() then bossFill:Hide() end
+		if SU.bossTrackShown then SU.bossTrackShown = false; bossTrack:Hide() end
+		if SU.bossFillShown then SU.bossFillShown = false; bossFill:Hide() end
 		hc.bossWidth, hc.bossPct = nil, nil
 		if hc.bossShown then
 			hc.bossShown = false
@@ -10777,21 +10849,9 @@ function Play.Render()
 		P.hudFormats = P.hudFormats + 1
 	end
 
-	-- Per-frame deterministic API/draw counters (deltas since Render start).
+	-- Per-frame deterministic HUD update counter; perf deltas are resolved
+	-- lazily in Play._GetRenderStats from the start snapshots stored above.
 	stats.hudUpdates = hudUpdates
-	stats.hudFormats = P.hudFormats - p0Hud
-	stats.textUpdates = P.textUpdates - p0Text
-	stats.poolCreated = P.poolCreated - p0Pool
-	stats.drawCalls = P.drawCalls - p0Draw
-	stats.apiPoint = P.pointUpdates - p0Point
-	stats.apiSize = P.sizeUpdates - p0Size
-	stats.apiTexCoord = P.texcoordUpdates - p0TC
-	stats.apiColor = P.colorUpdates - p0VC
-	stats.apiBlend = P.blendUpdates - p0Blend
-	stats.apiRotate = P.rotationUpdates - p0Rot
-	stats.apiShow = P.showUpdates - p0Show
-	stats.apiHide = P.hideUpdates - p0Hide
-	stats.poolCapped = (P.poolCapped or 0) - capped0
 	P.frames = P.frames + 1
 	if phase == "playing" and SU.fps.tickerShown then
 		SU.fps.frames = SU.fps.frames + 1
@@ -11387,7 +11447,26 @@ function Play._GetDialogueShown() return dialogueBox ~= nil and dialogueBox:IsSh
 function Play._GetVisual() return visual end
 function Play._GetStageId() return activeStageId end
 function Play._GetStage() return stageData end
-function Play._GetRenderStats() return lastRenderStats end
+function Play._GetRenderStats()
+	local s = lastRenderStats
+	if s and s._pPoint ~= nil then
+		local P = SU.perf
+		s.hudFormats = P.hudFormats - s._pHud
+		s.textUpdates = P.textUpdates - s._pText
+		s.poolCreated = P.poolCreated - s._pPool
+		s.drawCalls = P.drawCalls - s._pDraw
+		s.apiPoint = P.pointUpdates - s._pPoint
+		s.apiSize = P.sizeUpdates - s._pSize
+		s.apiTexCoord = P.texcoordUpdates - s._pTC
+		s.apiColor = P.colorUpdates - s._pVC
+		s.apiBlend = P.blendUpdates - s._pBlend
+		s.apiRotate = P.rotationUpdates - s._pRot
+		s.apiShow = P.showUpdates - s._pShow
+		s.apiHide = P.hideUpdates - s._pHide
+		s.poolCapped = (P.poolCapped or 0) - s._pCapped
+	end
+	return s
+end
 function Play._GetPerfMetrics() return SU.perf end
 function Play.ResetPerf()
 	for k, v in pairs(SU.perf) do

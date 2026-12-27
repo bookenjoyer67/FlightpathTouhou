@@ -1,4 +1,4 @@
-> **Current status: 0.85.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
+> **Current status: 0.86.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
 >
 > Play Stages 1–7 (and Extra) with all four shot types, Easy–Lunatic difficulties, practice mode, checkpoint saves, named save slots, deterministic replays, in-game Guild/Server leaderboards with replay-backed score verification, music room, endings, fullscreen mode, an optional FPS counter and auto-low graphics.
 >
@@ -25,7 +25,7 @@ A complete, playable bullet-hell game inside World of Warcraft. It runs standalo
 Or copy from source:
 
 - Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
-- Or unzip `dist/FlightpathTouhou-0.85.0.zip` there.
+- Or unzip `dist/FlightpathTouhou-0.86.0.zip` there.
 
 During development you can also skip the zip step entirely by copying/symlinking the repo folder itself into `AddOns/`.
 
