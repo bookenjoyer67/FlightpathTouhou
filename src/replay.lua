@@ -250,10 +250,13 @@ function Replay.Validate(raw, stageExists)
 	if not isInt(continues) or continues < 0 or continues > 99 then return nil, "invalid continues" end
 	if r.campaign ~= nil and type(r.campaign) ~= "boolean" then return nil, "invalid campaign flag" end
 	local campaign = r.campaign == true
-	if campaign and continues > 0 then return nil, "campaign replay cannot be continued" end
+	-- Campaign + practice is a valid unranked run (and may continue like any
+	-- practice run); a ranked campaign run can never be continued.
+	if campaign and continues > 0 and not practice then
+		return nil, "campaign replay cannot be continued"
+	end
 	local seeds = nil
 	if campaign then
-		if practice then return nil, "campaign cannot be practice" end
 		if stage > 6 then return nil, "invalid campaign stage" end
 		if difficulty == 4 then return nil, "invalid campaign difficulty" end
 		if type(r.seeds) ~= "table" then return nil, "missing campaign seeds" end

@@ -540,21 +540,21 @@ local function stage1Command(message)
 		if not T.Play or not T.Play.GetMode then T.Print("Play window module is not loaded.") return end
 		local sub = (arg:lower():match("^%s*(%S*)") or "")
 		if sub == "" or sub == "status" then
-			T.Print("mode: " .. T.Play.GetMode() .. " (use arcade|practice|campaign)")
-		elseif sub == "arcade" or sub == "practice" or sub == "campaign" then
+			T.Print("mode: " .. T.Play.GetMode() .. " (use arcade|campaign)")
+		elseif sub == "arcade" or sub == "campaign" then
 			if T.Play.SetMode(sub) then
 				T.Print("mode: " .. T.Play.GetMode())
 			else
 				T.Print("mode '" .. sub .. "' is not available for the current stage.")
 			end
 		else
-			T.Print("usage: /fpttouhou mode [arcade|practice|campaign]")
+			T.Print("usage: /fpttouhou mode [arcade|campaign]")
 		end
 	elseif cmd == "practice" then
 		if not T.Play or not T.Settings then T.Print("Play window module is not loaded.") return end
 		if arg == "on" or arg == "off" then
 			if arg == "on" and not T.Play.IsPracticeAvailable() then
-				T.Print("Practice mode is not available for Stage 7 (Extra); choose Stages 1-6.")
+				T.Print("Practice toggle is not available for Stage 7 (Extra); choose Stages 1-6.")
 				return
 			end
 			T.Settings.SetPractice(arg == "on")
@@ -1267,8 +1267,8 @@ local function stage1Command(message)
 		T.Print("/fpttouhou shot [reimua|reimub|marisaa|marisab] - select character/shot type")
 		T.Print("/fpttouhou character [reimu|marisa] - select character (keeps shot letter)")
 		T.Print("/fpttouhou difficulty [easy|normal|hard|lunatic] - select difficulty for Stages 1-6")
-		T.Print("/fpttouhou mode [arcade|practice|campaign] - select run mode (Campaign plays Stages 1-6 in sequence)")
-		T.Print("/fpttouhou practice on|off - practice mode (Stages 1-6, no saved run; clears do not unlock Extra)")
+		T.Print("/fpttouhou mode [arcade|campaign] - select run mode (Campaign plays Stages 1-6 in sequence)")
+		T.Print("/fpttouhou practice on|off - independent practice toggle (Stages 1-6): unranked runs (no leaderboard/high scores, no saved run, clears do not unlock Extra)")
 		T.Print("/fpttouhou extra [unlock|lock|status] - Stage 7 (Extra) unlock state")
 		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
 		T.Print("/fpttouhou autoclose on|off - close on landing (off leaves the paused card open)")

@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
 local Save, Replay, Checkpoint = T.Save, T.Replay, T.Checkpoint
-H.eq(T.VERSION, "0.93.0", "addon version")
+H.eq(T.VERSION, "0.94.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 local function readDb() return rawget(_G, "FlightpathTouhouDB") end
 local frame = Play._GetFrame()
@@ -313,6 +313,119 @@ do
 	H.eq(Play.StartReplay(badRec), false, "continued campaign replay cannot start")
 	Play.Close()
 	Play.SetMode("arcade")
+	Settings.SetCampaign(false)
+end
+
+-- ---------------------------------------------------------- campaign + practice continue allowed, unranked
+do
+	Settings.SetCampaign(true)
+	Settings.SetPractice(true)
+	Settings.SetExtraUnlocked(false)
+	Scores.Clear()
+	Scores.SetPlayerName("Tester")
+	M.playerName = "Tester"
+	M.realmName = "TestRealm"
+	if T.Settings.SetEndingUnlocked then
+		T.Settings.SetEndingUnlocked("stage6", false)
+		T.Settings.SetEndingUnlocked("extra", false)
+	end
+	LB._ResetRuntimeForTests()
+	LB.JoinServerChannel()
+	M.sentAddonMessages = {}
+	Play.Close()
+	Play.SetShotName("ReimuA")
+	Play.SetDifficulty("Normal")
+	H.check(Play.SetStage(1), "select Stage 1 for campaign+practice continue")
+	H.check(Play.Open(), "open menu for campaign+practice continue")
+	Play.RefreshMenu()
+	H.eq(Play.GetMode(), "campaign", "campaign mode with practice toggle on")
+	local campHighBefore = Scores.GetCampaignHighScore("ReimuA", "Normal")
+	local arcadeHighBefore = Scores.GetHighScore("ReimuA", "Normal")
+	Play._GetButtons().resume:Click()
+	H.eq(Play._GetPhase(), "playing", "campaign+practice run started")
+	H.check(Play.IsCampaign(), "campaign+practice campaign flag")
+	H.check(Play.IsPractice(), "campaign+practice practice flag")
+	sim, combat = Play._GetSim(), Play._GetCombat()
+	H.eq(db.play.save, nil, "campaign+practice start writes no save")
+	env.step(1 / 60)
+	sim.score = 4321000
+	sim.guiScore = 4321000
+	sim.player.lives = 1
+	sim.player.gameOver = true
+	env.step(1 / 60)
+	H.eq(Play._GetPhase(), "gameover", "campaign+practice game over")
+	H.check(Play._GetButtons().continueRun:IsShown(), "campaign+practice game over shows Continue")
+	H.contains(Play._GetOverlayDesc(), "(Campaign)", "campaign+practice game over marks Campaign")
+	H.contains(Play._GetOverlayDesc(), "(Practice)", "campaign+practice game over marks Practice")
+	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), campHighBefore,
+		"campaign+practice game over never inserts campaign high score")
+	H.eq(Scores.GetHighScore("ReimuA", "Normal"), arcadeHighBefore,
+		"campaign+practice game over never inserts arcade high score")
+	H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), 4321000, "campaign+practice game over updates pscr")
+	H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 0, "campaign+practice game over unranked campaign")
+	H.eq(Scores.GetRankedStageBest("ReimuA", 1, "Normal"), 0, "campaign+practice game over unranked arcade")
+	H.eq(LB.OwnBestForStageDiff(0, 1), 0, "campaign+practice no own campaign board best")
+	H.eq(LB.OwnBestForStageDiff(1, 1), 0, "campaign+practice no own arcade board best")
+	local gameOverRes = Play._GetLastScoreResult()
+	H.check(gameOverRes ~= nil and gameOverRes.practice == true and gameOverRes.campaign == true,
+		"campaign+practice game over result flags")
+	H.eq(LB.OnScoreRecorded(gameOverRes), false, "campaign+practice result cannot broadcast")
+	H.eq(db.play.save, nil, "campaign+practice game over writes no save")
+	H.check(Play.Continue(), "campaign+practice Continue allowed")
+	H.eq(Play._GetPhase(), "playing", "campaign+practice continues playing")
+	sim, combat = Play._GetSim(), Play._GetCombat()
+	H.eq(sim.continues, 1, "campaign+practice continue counted")
+	H.eq(sim.player.lives, 3, "campaign+practice continue revives with 3 lives")
+	H.check(Play.IsCampaign() and Play.IsPractice(), "campaign+practice stays campaign+practice")
+	H.contains(Play._GetHud().sub:GetText(), "Practice", "continued campaign+practice HUD marks Practice")
+	H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), 0, "continue rolls back provisional pscr")
+	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), campHighBefore,
+		"continue keeps campaign high score table untouched")
+	-- Second game over finalizes the continued campaign+practice run unranked.
+	env.step(1 / 60)
+	sim.score = 9999999
+	sim.guiScore = 9999999
+	sim.player.lives = 1
+	sim.player.gameOver = true
+	env.step(1 / 60)
+	H.eq(Play._GetPhase(), "gameover", "continued campaign+practice final game over")
+	H.contains(Play._GetOverlayDesc(), "Continued - score does not count",
+		"continued campaign+practice card marked continued")
+	H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), 0, "continued campaign+practice does not update pscr")
+	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), campHighBefore,
+		"continued campaign+practice adds no campaign high score")
+	H.eq(Scores.GetHighScore("ReimuA", "Normal"), arcadeHighBefore,
+		"continued campaign+practice adds no arcade high score")
+	H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 0,
+		"continued campaign+practice not ranked")
+	H.eq(Settings.GetExtraUnlocked(), false, "campaign+practice no Extra unlock")
+	H.eq(db.play.save, nil, "campaign+practice never writes a save")
+	H.eq(#M.sentAddonMessages, 0, "campaign+practice sends no leaderboard messages")
+	local rec = Replay.GetLatest(readDb())
+	H.check(rec ~= nil and rec.practice == true and rec.campaign == true,
+		"continued campaign+practice replay keeps both flags")
+	H.eq(rec.continues, 1, "continued campaign+practice replay stores continues")
+	H.check(Replay.Validate(rec, function(id) return id >= 1 and id <= 7 end) ~= nil,
+		"continued campaign+practice replay validates")
+	local enc = Replay.EncodeCompact(rec)
+	H.check(enc ~= nil, "continued campaign+practice replay encodes compact")
+	local dec = Replay.DecodeCompact(enc)
+	H.check(dec ~= nil and dec.practice == true and dec.campaign == true and dec.continues == 1,
+		"continued campaign+practice compact roundtrip keeps flags and continues")
+	H.eq(LB.OnReplayAdded(rec), nil, "campaign+practice replay never syncs to leaderboard")
+	Play.Close()
+	Play.SetMode("arcade")
+	Settings.SetPractice(false)
+	Settings.SetCampaign(false)
+	H.check(Play.StartReplay(rec), "continued campaign+practice replay starts")
+	H.eq(Play._GetPhase(), "playing", "campaign+practice replay playing")
+	H.check(Play.IsCampaign(), "playback restores campaign flag")
+	H.check(Play.IsPractice(), "playback restores practice flag")
+	H.contains(Play._GetHud().sub:GetText(), "Campaign", "replay HUD marks Campaign")
+	H.contains(Play._GetHud().sub:GetText(), "Practice", "replay HUD marks Practice")
+	H.eq(Play._GetSim().stageId, 1, "campaign+practice replay starts Stage 1")
+	Play.Close()
+	Settings.SetPractice(false)
 	Settings.SetCampaign(false)
 end
 

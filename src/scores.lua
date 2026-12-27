@@ -376,9 +376,9 @@ function Scores.GetStageBest(shot, stage, diff)
 	return best
 end
 
--- Source GameManager high score for a new run: practice mode uses the stage
--- best (pscr); campaign runs use their own whole-run campaign high score
--- table; arcade single-stage runs use the per-shot/difficulty high table.
+-- Source GameManager high score for a new run: practice runs use the stage
+-- best (pscr); ranked campaign runs use their own whole-run campaign high
+-- score table; arcade single-stage runs use the per-shot/difficulty table.
 function Scores.HighScoreForRun(shot, diff, stage, practice, campaign)
 	shot = Scores.NormalizeShot(shot)
 	diff = Scores.NormalizeDifficulty(diff)
@@ -516,9 +516,11 @@ end
 
 -- Record the end of a run (stage clear or game over).
 --   info = { shot=,"ReimuA"|..., difficulty="Normal"|..., stage=1..7,
---            score=number, practice=bool, name=optional }
--- Practice runs update only the per-stage practice best (pscr) and never
--- insert into the high score table; campaign runs update both.
+--            score=number, practice=bool, campaign=bool, name=optional }
+-- Practice runs (including campaign+practice) update only the per-stage
+-- practice best (pscr, Stages 1-6) and never insert into either the Arcade
+-- high-score table or the Campaign high-score table; ranked campaign runs
+-- update only the Campaign table (never pscr/Arcade).
 function Scores.RecordRun(info)
 	info = info or {}
 	local shot = Scores.NormalizeShot(info.shot)
@@ -564,7 +566,7 @@ function Scores.RecordRun(info)
 		highRank = nil,
 		highEntry = nil,
 	}
-	if not campaign and stage >= 1 and stage <= Scores.PSCR_NUM_STAGES and diff ~= "Extra" then
+	if (not campaign or practice) and stage >= 1 and stage <= Scores.PSCR_NUM_STAGES and diff ~= "Extra" then
 		local current = Scores.GetPscr(shot, stage, diff)
 		result.pscrScore = current
 		if score > current then

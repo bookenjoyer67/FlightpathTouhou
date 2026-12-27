@@ -13,7 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play, Settings = env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.93.0", "addon version")
+H.eq(T.VERSION, "0.94.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local function overlaps(a, b)
@@ -151,12 +151,13 @@ H.check(#fitted < #long and fitted:sub(-3) == "...", "long text is ellipsized")
 H.check(Play._MeasureText(fitted, "GameFontNormal") <= 200, "ellipsized text fits width")
 H.eq(Play._FitText("Short", 200, "GameFontNormal"), "Short", "short text is unchanged")
 
--- Menu with practice mode + saved run + Extra unlocked uses the full text set
+-- Menu with practice toggle + saved run + Extra unlocked uses the full text set
 -- and still wraps within the fixed description box.
 Settings.SetPractice(true)
 Play.SetStage(1)
 Play.RefreshMenu()
-H.contains(Play._GetOverlayDesc(), "[Practice mode", "practice line present")
+H.contains(Play._GetOverlayDesc(), "[Practice ON", "practice line present")
+H.contains(Play._GetOverlayDesc(), "[Arcade mode", "arcade mode line still present with practice")
 Play._GetButtons().resume:Click()
 H.eq(Play._GetPhase(), "playing", "start practice run for save test")
 Play.Pause("paused")

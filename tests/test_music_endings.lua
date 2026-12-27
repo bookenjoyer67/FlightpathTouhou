@@ -16,7 +16,7 @@ local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
 local MusicRoom, Ending = T.MusicRoom, T.Ending
 local db = rawget(_G, "FlightpathTouhouDB")
 
-H.eq(T.VERSION, "0.93.0", "addon version")
+H.eq(T.VERSION, "0.94.0", "addon version")
 H.check(MusicRoom ~= nil, "music room module loaded")
 H.check(Ending ~= nil, "ending module loaded")
 
@@ -418,7 +418,7 @@ H.eq(Settings2.GetEndingUnlocked("stage6"), true, "practice clear did not change
 Settings2.SetEndingUnlocked("stage6", false)
 H.eq(Settings2.GetEndingUnlocked("extra"), false, "practice clear leaves extra ending locked")
 H.check(not Play2._GetButtons().ending:IsShown(), "practice clear hides View Ending")
-H.contains(Play2._GetOverlayDesc(), "not unlocked in practice mode", "practice clear text unchanged")
+H.contains(Play2._GetOverlayDesc(), "Practice run - no saved run was changed", "practice clear text unchanged")
 Play2._GetButtons().closeFooter:Click()
 H.eq(Play2._GetPhase(), "hidden", "closed after practice clear")
 

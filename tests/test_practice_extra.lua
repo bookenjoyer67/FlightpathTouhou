@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Settings = T.Settings
-H.eq(T.VERSION, "0.93.0", "addon version")
+H.eq(T.VERSION, "0.94.0", "addon version")
 
 -- ------------------------------------------------------------ defaults
 H.eq(Settings.GetExtraUnlocked(), false, "Extra locked by default")
@@ -68,10 +68,12 @@ buttons.practice:Click()
 H.eq(Settings.GetPractice(), true, "Practice button turns practice on")
 H.eq(db.play.practice, true, "practice persisted on")
 H.eq(buttons.practice.label:GetText(), "Practice: On", "Practice button label On")
-H.eq(buttons.resume.label:GetText(), "Start Practice Stage 1", "Start label becomes Start Practice")
-H.contains(Play._GetOverlayDesc(), "[Practice mode", "menu description marks practice mode")
+H.eq(buttons.resume.label:GetText(), "Start Stage 1 (Practice)", "Start label shows Practice tag")
+H.contains(Play._GetOverlayDesc(), "[Arcade mode", "Arcade remains the run mode with practice on")
+H.contains(Play._GetOverlayDesc(), "[Practice ON", "menu description marks Practice toggle")
 H.eq(Play._GetHud().sub:GetText(), "Practice  -  Normal  -  ReimuA", "HUD label shows Practice")
-H.contains(Play._GetStatusText(), "practice menu", "footer menu mentions practice")
+H.contains(Play._GetStatusText(), "menu (Arcade)", "footer menu marks Arcade")
+H.contains(Play._GetStatusText(), "Practice", "footer menu mentions Practice")
 env.command("/fpttouhou practice status")
 H.check(H.findMessage(env, "practice: on") ~= nil, "practice status on")
 env.command("/fpttouhou practice off")
@@ -80,7 +82,7 @@ H.eq(buttons.resume.label:GetText(), "Start Stage 1", "Start label restored afte
 H.eq(Play._GetHud().sub:GetText(), "Normal  -  ReimuA", "HUD label restored after practice off")
 env.command("/fpttouhou practice on")
 H.eq(Settings.GetPractice(), true, "practice command turns practice on")
-H.eq(buttons.resume.label:GetText(), "Start Practice Stage 1", "command refresh updates Start label")
+H.eq(buttons.resume.label:GetText(), "Start Stage 1 (Practice)", "command refresh updates Start label")
 H.assertSerializable(db, "DB after practice toggle")
 
 -- Practice run on Stage 2: starts at 64 power, creates NO run save, pause/close
@@ -88,7 +90,7 @@ H.assertSerializable(db, "DB after practice toggle")
 Play.SetStage(2)
 Play.Open()
 buttons = Play._GetButtons()
-H.eq(buttons.resume.label:GetText(), "Start Practice Stage 2", "practice Start Stage 2 label")
+H.eq(buttons.resume.label:GetText(), "Start Stage 2 (Practice)", "practice Start Stage 2 label")
 buttons.resume:Click()
 H.eq(Play._GetPhase(), "playing", "practice run playing")
 H.check(Play.IsPractice(), "Play.IsPractice reports practice run")
@@ -135,7 +137,7 @@ sim.player.invulnerable = 100000
 env.runUntil(function() return Play._GetPhase() ~= "playing" end, 2)
 H.eq(Play._GetPhase(), "clear", "practice Stage 6 clear detected")
 H.eq(Play._GetOverlayTitle(), "STAGE 6 PRACTICE CLEAR", "practice clear card title")
-H.contains(Play._GetOverlayDesc(), "not unlocked in practice mode", "practice clear explains no Extra unlock")
+H.contains(Play._GetOverlayDesc(), "not unlocked", "practice clear explains no Extra unlock")
 H.eq(Settings.GetExtraUnlocked(), false, "practice clear does not unlock Extra")
 H.eq(db.play.extraUnlocked, false, "practice clear keeps persisted Extra locked")
 H.eq(db.play.save, nil, "practice clear writes no save")
@@ -305,8 +307,32 @@ H.eq(T3.Settings.GetPractice(), true, "restored practice setting")
 H.eq(Play3.GetStage(), 7, "restored Stage 7 selection when unlocked")
 H.eq(Play3._GetStageLabel(), "Stage 7 of 7  -  Sister of Scarlet", "restored Stage 7 of 7 label")
 H.eq(Play3._GetButtons().practice.label:GetText(), "Practice: N/A", "restored Stage 7 practice label N/A")
+H.check(not Play3.IsPractice(), "restored Stage 7 is never practice even with practice toggle on")
 H.eq(Play3.GetDifficultyName(), "Extra", "restored Stage 7 Extra label")
 H.assertSerializable(rawget(_G, "FlightpathTouhouDB"), "restored practice/extra DB plain")
+
+-- SavedVariables normalization keeps campaign+practice both true (independent
+-- flags) and exposes only arcade/campaign run modes.
+local envBoth = H.boot({
+	dataPack = true, apiCostMs = 0.00005,
+	seed = { play = { practice = true, campaign = true, stage = 1, difficulty = 1, character = 0, shot = 0 } },
+})
+local TBoth, PlayBoth = envBoth.T, envBoth.T.Play
+H.eq(TBoth.Settings.GetPractice(), true, "both flags: practice preserved")
+H.eq(TBoth.Settings.GetCampaign(), true, "both flags: campaign preserved")
+H.eq(TBoth.Settings.GetRunMode(), "campaign", "both flags: run mode campaign")
+H.eq(PlayBoth.GetMode(), "campaign", "both flags: Play.GetMode campaign")
+H.eq(PlayBoth._GetButtons().mode.label:GetText(), "Mode: Campaign", "both flags: mode label Campaign")
+H.eq(PlayBoth._GetButtons().practice.label:GetText(), "Practice: On", "both flags: practice label On")
+H.contains(PlayBoth._GetOverlayDesc(), "[Campaign mode", "both flags: campaign marker")
+H.contains(PlayBoth._GetOverlayDesc(), "[Practice ON", "both flags: practice marker")
+local dbBoth = rawget(_G, "FlightpathTouhouDB")
+H.eq(dbBoth.play.practice, true, "both flags: persisted practice true")
+H.eq(dbBoth.play.campaign, true, "both flags: persisted campaign true")
+TBoth.Settings.SetPractice(false)
+H.eq(TBoth.Settings.GetCampaign(), true, "both flags: turning practice off keeps campaign")
+H.eq(TBoth.Settings.GetRunMode(), "campaign", "both flags: campaign remains run mode")
+H.assertSerializable(dbBoth, "both flags DB plain")
 
 local env4 = H.boot({
 	dataPack = true, apiCostMs = 0.00005,

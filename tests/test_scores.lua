@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores = env.M, env.T, env.T.Play, env.T.Scores
 local Settings = T.Settings
-H.eq(T.VERSION, "0.93.0", "addon version")
+H.eq(T.VERSION, "0.94.0", "addon version")
 H.check(Scores ~= nil, "scores module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.check(type(db.play.scores) == "table", "scores table created on boot")
@@ -159,6 +159,27 @@ H.eq(r.pscrUpdated, true, "Stage 6 Easy campaign updates pscr")
 H.eq(Scores.GetPscr("ReimuB", 6, "Easy"), 300000, "Stage 6 pscr stored")
 H.check(r.highRank ~= nil and r.highRank >= 1 and r.highRank <= 10, "Stage 6 Easy high score ranks")
 H.eq(Scores.GetHighScores("ReimuB", "Easy")[r.highRank].score, 300000, "ranked entry matches score")
+
+-- Campaign + practice: pscr updates locally, neither high-score table changes.
+local campHighBefore = Scores.GetCampaignHighScore("ReimuA", "Normal")
+local arcadeHighBefore = Scores.GetHighScore("ReimuA", "Normal")
+local arcadeRankedBefore = Scores.GetRankedStageBest("ReimuA", 3, "Normal")
+r = Scores.RecordRun({
+	shot = "ReimuA", difficulty = "Normal", stage = 3, score = 987654,
+	practice = true, campaign = true,
+})
+H.eq(r.practice, true, "campaign+practice result practice flag")
+H.eq(r.campaign, true, "campaign+practice result campaign flag")
+H.eq(r.pscrUpdated, true, "campaign+practice updates pscr")
+H.eq(r.pscrScore, 987654, "campaign+practice pscr score")
+H.eq(r.highRank, nil, "campaign+practice never ranks campaign high score")
+H.eq(r.highEntry, nil, "campaign+practice has no high entry")
+H.eq(Scores.GetPscr("ReimuA", 3, "Normal"), 987654, "campaign+practice pscr stored Stage 3")
+H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), campHighBefore, "campaign high table unchanged")
+H.eq(Scores.GetHighScore("ReimuA", "Normal"), arcadeHighBefore, "arcade high table unchanged")
+H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 0, "campaign+practice not ranked campaign")
+H.eq(Scores.GetRankedStageBest("ReimuA", 3, "Normal"), arcadeRankedBefore,
+	"campaign+practice does not change ranked arcade best")
 
 -- ---------------------------------------------------------- sanitization / validation
 do
@@ -350,7 +371,7 @@ H.eq(Scores.GetRankedStageBest("ReimuA", 1, "Normal"), 2345678, "practice clear 
 H.eq(Scores.GetStageBest("ReimuA", 1, "Normal"), 3000000, "combined stage best still sees pscr")
 H.contains(Play._GetOverlayDesc(), "Practice best Stage 1 (Normal - ReimuA): 3,000,000  (new practice best!)",
 	"practice clear card shows new practice best")
-H.contains(Play._GetOverlayDesc(), "not unlocked in practice mode", "practice clear keeps Extra lock note")
+H.contains(Play._GetOverlayDesc(), "not unlocked", "practice clear keeps Extra lock note")
 H.eq(db.play.save, nil, "practice clear writes no run save")
 H.eq(Settings.GetExtraUnlocked(), false, "practice clear does not unlock Extra")
 

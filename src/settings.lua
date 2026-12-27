@@ -273,15 +273,14 @@ function Settings.Ensure()
 		local name = TOGGLE_NAMES[i]
 		if type(play[name]) ~= "boolean" then play[name] = true end
 	end
-	-- Extra unlock and practice mode are plain booleans, default false;
-	-- anything else (string/number/table/function) is reset on boot.
+	-- Extra unlock, practice toggle and campaign mode are independent plain
+	-- booleans, default false; anything else (string/number/table/function) is
+	-- reset on boot. Campaign + practice is valid (an unranked practice
+	-- campaign run), so both true values are kept as-is.
 	for i = 1, #FLAG_NAMES do
 		local name = FLAG_NAMES[i]
 		if type(play[name]) ~= "boolean" then play[name] = false end
 	end
-	-- Campaign and practice are exclusive run modes; if both survived an old
-	-- or hand-edited SavedVariables file, campaign wins deterministically.
-	if play.campaign == true and play.practice == true then play.practice = false end
 	-- Pending auto-low-graphics snapshot (originals captured before lowering
 	-- and restored on the next login/reload). Keep only a valid active plain
 	-- snapshot of known safe CVars; anything corrupt is dropped.
@@ -377,7 +376,6 @@ function Settings.SetPractice(value)
 	value = value and true or false
 	local play = Settings.Ensure()
 	play.practice = value
-	if value then play.campaign = false end
 	return play.practice
 end
 function Settings.GetCampaign() return Settings.GetFlag("campaign") end
@@ -385,23 +383,18 @@ function Settings.SetCampaign(value)
 	value = value and true or false
 	local play = Settings.Ensure()
 	play.campaign = value
-	if value then play.practice = false end
 	return play.campaign
 end
 function Settings.GetRunMode()
 	if Settings.GetCampaign() then return "campaign" end
-	if Settings.GetPractice() then return "practice" end
 	return "arcade"
 end
 function Settings.SetRunMode(mode)
 	mode = type(mode) == "string" and mode:lower() or ""
 	if mode == "arcade" then
 		local play = Settings.Ensure()
-		play.practice, play.campaign = false, false
+		play.campaign = false
 		return "arcade"
-	elseif mode == "practice" then
-		Settings.SetPractice(true)
-		return "practice"
 	elseif mode == "campaign" then
 		Settings.SetCampaign(true)
 		return "campaign"
@@ -411,7 +404,7 @@ end
 function Settings.CycleRunMode(dir)
 	dir = tonumber(dir) or 1
 	if dir < 0 then dir = -1 else dir = 1 end
-	local order = { "arcade", "practice", "campaign" }
+	local order = { "arcade", "campaign" }
 	local cur = Settings.GetRunMode()
 	local idx = 1
 	for i = 1, #order do if order[i] == cur then idx = i; break end end

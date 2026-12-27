@@ -16,7 +16,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
-H.eq(T.VERSION, "0.93.0", "addon version")
+H.eq(T.VERSION, "0.94.0", "addon version")
 H.check(LB ~= nil, "leaderboard module loaded")
 H.check(Scores ~= nil and Settings ~= nil, "score and settings modules loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
@@ -159,6 +159,55 @@ do
 	local ownRec, ownState = LB.GetOwnReplayFor(1, 1)
 	H.check(ownRec ~= nil and ownState == "available", "ranked replay attached for high score")
 	H.eq(ownRec.practice, false, "attached replay is non-practice")
+end
+-- Campaign + practice is allowed (independent flags) but never ranks on the
+-- Campaign board or Arcade boards: pscr may update locally only.
+do
+	local campHighBefore = Scores.GetCampaignHighScore("ReimuA", "Normal")
+	local arcadeHighBefore = Scores.GetHighScore("ReimuA", "Normal")
+	H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 0, "no ranked campaign best before")
+	local res = Scores.RecordRun({
+		shot = "ReimuA", difficulty = "Normal", stage = 3, score = 8888888,
+		practice = true, campaign = true,
+	})
+	H.check(res ~= nil and res.practice == true and res.campaign == true,
+		"campaign+practice result flagged both")
+	H.eq(res.pscrUpdated, true, "campaign+practice updates local pscr")
+	H.eq(Scores.GetPscr("ReimuA", 3, "Normal"), 8888888, "campaign+practice pscr Stage 3 stored")
+	H.eq(res.highRank, nil, "campaign+practice never inserts campaign high score")
+	H.eq(res.highEntry, nil, "campaign+practice has no high entry")
+	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), campHighBefore,
+		"campaign+practice leaves campaign high score table alone")
+	H.eq(Scores.GetHighScore("ReimuA", "Normal"), arcadeHighBefore,
+		"campaign+practice leaves arcade high score table alone")
+	H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 0,
+		"campaign+practice not a ranked campaign best")
+	H.eq(Scores.GetRankedStageBest("ReimuA", 3, "Normal"), 0,
+		"campaign+practice not a ranked arcade best")
+	H.eq(LB.OwnBestForStageDiff(0, 1), 0, "campaign+practice no own campaign board best")
+	H.eq(LB.OwnBestForStageDiff(3, 1), 0, "campaign+practice no own arcade board best")
+	H.eq(LB.OnScoreRecorded(res), false, "campaign+practice result cannot broadcast")
+	H.eq(LB.SyncOwnReplay(0, 1), nil, "campaign+practice produces no own campaign replay entry")
+	H.eq(LB.SyncOwnReplay(3, 1), nil, "campaign+practice produces no own arcade replay entry")
+	local records = LB.BuildOwnRecords()
+	for i = 1, #records do
+		H.check(not (records[i].stage == 3 and records[i].diff == 1),
+			"campaign+practice never published as own arcade record")
+		H.check(records[i].stage ~= 0, "campaign+practice never published as own campaign record")
+	end
+	local rec, err = T.Replay.Validate({
+		version = 1, stage = 2, difficulty = 1, character = 0, shot = 0,
+		seed = 4660, practice = true, campaign = true, seeds = { 4660 },
+		name = "", ticks = 5, runs = { { t = 0, m = 0 } }, advances = {},
+		score = 8888888, reason = "clear", savedAt = 0,
+	})
+	H.check(rec ~= nil, "campaign+practice replay validates: " .. tostring(err))
+	H.eq(LB.OnReplayAdded(rec), nil, "campaign+practice replay never syncs to leaderboard")
+	H.contains(T.Replay.Describe(rec), "(Practice)", "campaign+practice replay described as practice")
+	local enc = T.Replay.EncodeCompact(rec)
+	local dec = enc and T.Replay.DecodeCompact(enc)
+	H.check(dec ~= nil and dec.practice == true and dec.campaign == true,
+		"campaign+practice replay compact roundtrip keeps both flags")
 end
 
 local function readDb()
