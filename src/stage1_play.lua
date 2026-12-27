@@ -2546,11 +2546,49 @@ end
 -- property guards and counters are identical.
 SU.fxSnap = nil
 
+-- Effect VM render-property watcher (0.84.0): alpha, rotationZ, scaleX and
+-- scaleY are moved behind a tiny revision-bump proxy for effects-list VMs so
+-- the unchanged-frame snapshot validates one revision instead of four fields
+-- per effect. Writes (including direct test/presentation mutation) bump the
+-- shared revision and invalidate exactly like the old comparisons; same-value
+-- writes keep the snapshot hit. Other VM fields stay raw fast keys.
+SU.vmFxRev = { n = 0 }
+SU.vmFxWrap = setmetatable({}, { __mode = "k" })
+
+function SU.wrapVmFx(vm, rev)
+	local h = SU.vmFxWrap[vm]
+	if h then
+		h.watch = true
+		return
+	end
+	local state = { a = vm.a, rotationZ = vm.rotationZ, scaleX = vm.scaleX, scaleY = vm.scaleY }
+	rawset(vm, "a", nil)
+	rawset(vm, "rotationZ", nil)
+	rawset(vm, "scaleX", nil)
+	rawset(vm, "scaleY", nil)
+	h = { watch = true, state = state }
+	setmetatable(vm, {
+		__index = state,
+		__newindex = function(t, k, v)
+			if k == "a" or k == "rotationZ" or k == "scaleX" or k == "scaleY" then
+				local old = state[k]
+				if old ~= v then
+					state[k] = v
+					if h.watch then rev.n = rev.n + 1 end
+				end
+			else
+				rawset(t, k, v)
+			end
+		end,
+	})
+	SU.vmFxWrap[vm] = h
+end
+
 SU.newFxSnap = function()
 	return {
 		valid = false, n = 0, epoch = nil, poolN = 0, tails = 0,
 		pools = {},
-		d = {}, ex = {}, ey = {}, rev = {}, a = {}, rot = {}, sx = {}, sy = {}, tex = {}, tok = {},
+		d = {}, ex = {}, ey = {}, rev = {}, tex = {}, tok = {},
 	}
 end
 
@@ -2574,19 +2612,20 @@ SU.drawFxList = function(fx)
 		end
 		if ok then
 			local dA, ex, ey = snap.d, snap.ex, snap.ey
-			local rev, aA, rot, sxA, syA = snap.rev, snap.a, snap.rot, snap.sx, snap.sy
+			local rev = snap.rev
 			local tx, tok = snap.tex, snap.tok
-			for i = 1, n do
-				local e = fx[i]
-				local vm = e.vm
-				if vm._defCache ~= dA[i] or vm.finished or not vm.visible
-					or e.pos1x ~= ex[i] or e.pos1y ~= ey[i]
-					or vm._geoRev ~= rev[i]
-					or vm.a ~= aA[i] or vm.rotationZ ~= rot[i]
-					or vm.scaleX ~= sxA[i] or vm.scaleY ~= syA[i]
-					or tx[i]._bToken ~= tok[i] then
-					ok = false
-					break
+			if snap.fxRev ~= SU.vmFxRev.n then ok = false end
+			if ok then
+				for i = 1, n do
+					local e = fx[i]
+					local vm = e.vm
+					if vm._defCache ~= dA[i] or vm.finished or not vm.visible
+						or e.pos1x ~= ex[i] or e.pos1y ~= ey[i]
+						or vm._geoRev ~= rev[i]
+						or tx[i]._bToken ~= tok[i] then
+						ok = false
+						break
+					end
 				end
 			end
 			if ok then
@@ -2604,9 +2643,10 @@ SU.drawFxList = function(fx)
 		SU.fxSnap = snap
 	end
 	local sD, sEx, sEy = snap.d, snap.ex, snap.ey
-	local sRev, sA, sRot, sSx, sSy = snap.rev, snap.a, snap.rot, snap.sx, snap.sy
+	local sRev = snap.rev
 	local sTex, sTok = snap.tex, snap.tok
 	local sPools = snap.pools
+	local rev = SU.vmFxRev
 	local cap = n > 0
 	local poolN = 0
 	local fxCount = 0
@@ -2618,6 +2658,7 @@ SU.drawFxList = function(fx)
 			fxCount = fxCount + 1
 			if e.kind == 19 then tails = tails + 1 end
 			if vm.visible then
+				SU.wrapVmFx(vm, rev)
 				local d = vm._defCache
 				if d and d.geoRev == vm._geoRev
 					and d.aIn == vm.a
@@ -2633,8 +2674,7 @@ SU.drawFxList = function(fx)
 						dc[pid] = idx
 						if cap then
 							sD[i], sEx[i], sEy[i] = d, e.pos1x, e.pos1y
-							sRev[i], sA[i], sRot[i] = vm._geoRev, vm.a, vm.rotationZ
-							sSx[i], sSy[i] = vm.scaleX, vm.scaleY
+							sRev[i] = vm._geoRev
 							sTex[i], sTok[i] = tex, d.token
 							local pe
 							for p = 1, poolN do
@@ -2671,6 +2711,7 @@ SU.drawFxList = function(fx)
 		snap.tails = tails
 		snap.poolN = poolN
 		snap.epoch = epoch
+		snap.fxRev = rev.n
 	else
 		snap.valid = false
 	end
@@ -9688,11 +9729,44 @@ end
 -- the shared bullet-pool draw count without re-running the item placement loop.
 SU.itemFrame = nil
 
+-- Item metadata watcher (0.84.0): active/type sit behind a revision-bump proxy
+-- for visible items so the snapshot validator skips those per-item reads while
+-- direct mutations (including despawn/collect/type changes) still invalidate.
+SU.itemMetaRev = { n = 0 }
+SU.itemWrap = setmetatable({}, { __mode = "k" })
+
+function SU.wrapItemMeta(it, rev)
+	local h = SU.itemWrap[it]
+	if h then
+		h.watch = true
+		return
+	end
+	local state = { active = it.active, type = it.type }
+	rawset(it, "active", nil)
+	rawset(it, "type", nil)
+	h = { watch = true, state = state }
+	setmetatable(it, {
+		__index = state,
+		__newindex = function(t, k, v)
+			if k == "active" or k == "type" then
+				local old = state[k]
+				if old ~= v then
+					state[k] = v
+					if h.watch then rev.n = rev.n + 1 end
+				end
+			else
+				rawset(t, k, v)
+			end
+		end,
+	})
+	SU.itemWrap[it] = h
+end
+
 local function newItemFrame()
 	return {
 		valid = false, snapN = 0,
 		r = {}, ty = {}, xs = {}, ys = {},
-		inactive = {}, inactiveN = 0,
+		inactive = {}, inactiveN = 0, itemRev = nil,
 		probeRef = nil, pRef = nil, pType = nil, pX = nil, pY = nil,
 		poolId = nil, epoch = nil, items = nil, len = nil, start = nil,
 		endCount = nil, itemsN = 0,
@@ -9712,14 +9786,14 @@ function SU.itemFrameHit(v, combat, stats, dc, poolId, itemStart, itemsLen)
 	bf.capture = false
 	local items = combat.items
 	if fc.valid and fc.poolId == poolId and fc.start == itemStart
-		and fc.len == itemsLen and fc.items == items then
+		and fc.len == itemsLen and fc.items == items
+		and fc.itemRev == SU.itemMetaRev.n then
 		local r, ty, xs, ys = fc.r, fc.ty, fc.xs, fc.ys
 		local n = fc.snapN
 		local hit = true
 		for i = 1, n do
 			local it = r[i]
-			if not it.active or it.type ~= ty[i]
-				or it.x ~= xs[i] or it.y ~= ys[i] then
+			if it.x ~= xs[i] or it.y ~= ys[i] then
 				hit = false; fc.probeRef = it; break
 			end
 		end
@@ -9771,17 +9845,20 @@ function SU.itemFrameEnd(v, combat, stats, dc, poolId, itemStart, itemsLen, item
 	local r, ty, xs, ys = fc.r, fc.ty, fc.xs, fc.ys
 	local inactive = fc.inactive
 	local nSnap, nInactive = 0, 0
+	local rev = SU.itemMetaRev
 	for i = 1, itemsLen do
 		local it = items[i]
 		if it and it.active and it.type and it.type >= 0 then
 			nSnap = nSnap + 1
 			r[nSnap], ty[nSnap], xs[nSnap], ys[nSnap] = it, it.type, it.x, it.y
+			SU.wrapItemMeta(it, rev)
 		else
 			nInactive = nInactive + 1
 			inactive[nInactive] = i
 		end
 	end
 	fc.snapN, fc.inactiveN = nSnap, nInactive
+	fc.itemRev = rev.n
 	fc.valid = true
 	fc.poolId, fc.epoch = poolId, SU.sheetEpoch
 	fc.items, fc.len = items, itemsLen

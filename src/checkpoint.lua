@@ -512,7 +512,14 @@ function Checkpoint.Capture(sim)
 	for i = 1, ilen do
 		local it = slots[i]
 		if type(it) == "table" and it.active then
-			itemsOut[i] = copyPlain(it, 1)
+			local c = {}
+			for k, v in pairs(it) do
+				if type(v) ~= "function" then c[k] = copyPlain(v, 1) end
+			end
+			-- Render snapshot watcher keeps active/type behind a proxy state.
+			c.active = copyPlain(it.active, 1)
+			c.type = copyPlain(it.type, 1)
+			itemsOut[i] = c
 		else
 			itemsOut[i] = false
 		end
