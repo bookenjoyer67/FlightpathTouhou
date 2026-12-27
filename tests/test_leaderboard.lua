@@ -16,7 +16,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
-H.eq(T.VERSION, "0.82.0", "addon version")
+H.eq(T.VERSION, "0.83.0", "addon version")
 H.check(LB ~= nil, "leaderboard module loaded")
 H.check(Scores ~= nil and Settings ~= nil, "score and settings modules loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
@@ -843,12 +843,31 @@ do
 	H.check(not Play._GetMainCardWidgets().title:IsShown(), "main card hidden while board open in fullscreen")
 	local fb = bb.footer
 	H.check(fb ~= nil, "footer board button exists in fullscreen")
-	-- Board button logical hitbox is x=572..628, y=26..54 inside the 62-high footer bar.
-	local bx1, by1 = Play.FooterToScreen(572, 26)
-	local bx2, by2 = Play.FooterToScreen(572 + 56, 26 + 28)
-	H.check(math.min(bx1, bx2) >= fs.footer.left - 1e-6 and math.max(bx1, bx2) <= fs.footer.right + 1e-6
-		and math.min(by1, by2) >= fs.footer.bottom - 1e-6 and math.max(by1, by2) <= fs.footer.top + 1e-6,
-		"footer board button inside fullscreen footer bar")
+	-- Fullscreen has no header/footer strips: the Board button is relocated
+	-- into the right side panel chrome area (or compact chrome card on narrow
+	-- screens) and its real screen rect stays inside that panel and screen.
+	H.eq(fs.headerHidden, true, "fullscreen header hidden")
+	H.eq(fs.footerHidden, true, "fullscreen footer hidden")
+	H.check(fs.chrome ~= nil and fs.chrome.width > 0, "fullscreen chrome panel exists")
+	local br = M.GetScreenRect(fb)
+	H.check(br ~= nil and br.width > 0 and br.height > 0, "board button real screen rect valid")
+	H.check(br.left >= fs.chrome.left - 1e-6 and br.right <= fs.chrome.right + 1e-6
+		and br.bottom >= fs.chrome.bottom - 1e-6 and br.top <= fs.chrome.top + 1e-6,
+		"board button inside fullscreen chrome area")
+	H.check(br.left >= fs.frame.left - 1e-6 and br.right <= fs.frame.right + 1e-6
+		and br.bottom >= fs.frame.bottom - 1e-6 and br.top <= fs.frame.top + 1e-6,
+		"board button inside fullscreen screen bounds")
+	if fs.sideColumns then
+		H.check(br.left >= fs.hud.left - 1e-6 and br.right <= fs.hud.right + 1e-6
+			and br.bottom >= fs.hud.bottom - 1e-6 and br.top <= fs.hud.top + 1e-6,
+			"board button inside fullscreen side stats panel")
+	end
+	local layB = Play._GetChromeLayout().buttons.board
+	H.check(layB ~= nil, "board button chrome layout exists")
+	local bx1, by1 = Play.ChromeToScreen(layB.x + layB.w / 2, layB.y + layB.h / 2)
+	H.check(bx1 >= br.left - 1e-3 and bx1 <= br.right + 1e-3
+		and by1 >= br.bottom - 1e-3 and by1 <= br.top + 1e-3,
+		"board button center matches chrome hit-mapping helper")
 	env.keyDown(bb.panel, "ESCAPE")
 	H.check(not Play.IsLeaderboardOpen(), "Esc closes board in fullscreen")
 	env.command("/fpttouhou fullscreen off")

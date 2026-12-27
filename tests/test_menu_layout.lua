@@ -13,7 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play, Settings = env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.82.0", "addon version")
+H.eq(T.VERSION, "0.83.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local function overlaps(a, b)

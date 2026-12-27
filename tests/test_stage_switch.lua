@@ -30,7 +30,7 @@ local highCvars = {
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005, cvars = highCvars })
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings = T.Settings
-H.eq(T.VERSION, "0.82.0", "addon version")
+H.eq(T.VERSION, "0.83.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "play menu auto-opened")
 H.check(Play.SetExtraUnlocked(true), "unlock Extra for stage switch checks")
 

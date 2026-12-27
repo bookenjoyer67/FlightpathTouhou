@@ -3257,34 +3257,31 @@ function SU.layoutMetrics()
 			bars = { left = 0, right = 0, bottom = 0, top = 0 },
 		}
 	end
-	-- Fullscreen: slim header/footer chrome bars occupy the screen edges and
-	-- the 384x448 playfield fits strictly inside the safe area between them
-	-- (aspect preserved, never overlapped by the bars, horizontally centered).
-	-- The leftover left/right regions are the character identity panel (left)
-	-- and game-stats/help panel (right), vertically spanning the same safe
-	-- area. On narrow/portrait/square screens compact translucent character
-	-- and HUD cards sit inside the playfield between the bars.
+	-- Fullscreen: NO full-width header/footer bars. The 384x448 playfield
+	-- fills the full screen height (width-limited screens center it both
+	-- ways) and is centered horizontally. The leftover left/right regions
+	-- are full-height side panels: left character identity card and right
+	-- stats/controls/chrome panel. On narrow/portrait/square screens compact
+	-- translucent character, HUD and chrome cards sit inside the playfield.
 	local chromeScale = ph / 1080 * 0.78
 	if chromeScale < 0.62 then chromeScale = 0.62 end
 	if chromeScale > 1.25 then chromeScale = 1.25 end
 	chromeScale = floor(chromeScale * 1000 + 0.5) / 1000
-	local headerH = 34 * chromeScale
-	local footerH = 62 * chromeScale
-	local availH = ph - headerH - footerH
+	local availH = ph
 	if availH < 1 then availH = 1 end
-	-- Playfield fits between the chrome bars (aspect preserved) and is
-	-- centered horizontally and vertically inside the safe area.
 	local pfScale = min(availH / PF_H, pw / PF_W)
 	if pfScale <= 0 then pfScale = 0.0001 end
 	local pfW, pfH = PF_W * pfScale, PF_H * pfScale
 	local pfLeft = (pw - pfW) / 2
-	local pfTop = headerH + (availH - pfH) / 2
+	local pfTop = (availH - pfH) / 2
 	local pfRight = pfLeft + pfW
 	local sideW = pfLeft
 	local sideThreshold = max(120, 0.70 * 208 * pfScale)
 	local side = sideW >= sideThreshold
+	local margin = max(2, floor(6 * chromeScale))
 	local hudLeft, hudTop, hudW, hudH, hudScale, hudOverlay, hudLogicalW, hudLogicalH
 	local charLeft, charTop, charW, charH, charScale, charOverlay, charLogicalW, charLogicalH
+	local chromeLeft, chromeTop, chromeW, chromeH, chromeScaleVal, chromeOverlay, chromeLogicalW, chromeLogicalH
 	local hudTwoColumn = false
 	if side then
 		hudOverlay = false
@@ -3294,23 +3291,27 @@ function SU.layoutMetrics()
 		if colScale <= 0 then colScale = 0.01 end
 		hudScale = colScale
 		charScale = colScale
-		-- Side panels span the safe area between header and footer bars.
+		-- Side panels span the full screen height with no chrome bars.
 		hudLeft = pw - sideW
-		hudTop = headerH
+		hudTop = 0
 		hudW = sideW
 		hudH = availH
 		hudLogicalW = sideW / colScale
 		hudLogicalH = availH / colScale
 		charLeft = 0
-		charTop = headerH
+		charTop = 0
 		charW = sideW
 		charH = availH
 		charLogicalW = sideW / colScale
 		charLogicalH = availH / colScale
+		-- Chrome widgets live directly inside the right side panel area.
+		chromeOverlay = false
+		chromeScaleVal = colScale
+		chromeLeft, chromeTop, chromeW, chromeH = hudLeft, hudTop, hudW, hudH
+		chromeLogicalW, chromeLogicalH = hudLogicalW, hudLogicalH
 	else
 		hudOverlay = true
 		charOverlay = true
-		local margin = max(2, floor(6 * chromeScale))
 		hudScale = min(pfScale * 0.72, (pfW * 0.55) / 208, (pfH * 0.62) / 448)
 		if hudScale < 0.2 then hudScale = 0.2 end
 		hudLogicalW = 208
@@ -3318,21 +3319,38 @@ function SU.layoutMetrics()
 		hudW = 208 * hudScale
 		hudH = 448 * hudScale
 		hudLeft = pfLeft + pfW - margin - hudW
-		local overlayTop = pfTop + margin
-		hudTop = overlayTop
+		local cardTop = pfTop + margin
+		hudTop = cardTop
 		charScale = hudScale
 		charLogicalW = 208
 		charLogicalH = 272
 		charW = 208 * charScale
 		charH = 272 * charScale
 		charLeft = pfLeft + margin
-		charTop = overlayTop
+		charTop = cardTop
+		-- Compact chrome card docked below the HUD card in the top-right
+		-- column (never a full-width strip, clear of the bottom player area).
+		chromeOverlay = true
+		chromeLogicalW, chromeLogicalH = 208, 168
+		chromeScaleVal = hudScale
+		local availBelow = (pfTop + pfH - margin) - (hudTop + hudH + margin)
+		if availBelow > 0 then
+			local fitH = availBelow / chromeLogicalH
+			if fitH < chromeScaleVal then chromeScaleVal = fitH end
+		end
+		if chromeScaleVal < 0.15 then chromeScaleVal = 0.15 end
+		chromeW = chromeLogicalW * chromeScaleVal
+		chromeH = chromeLogicalH * chromeScaleVal
+		chromeLeft = hudLeft + hudW - chromeW
+		chromeTop = hudTop + hudH + margin
 	end
-	local overlayScale = min(pw / VIEW_W, availH / VIEW_H)
+	-- Card/panel overlay is keep within the centered playfield footprint so
+	-- menus/panels never cover the full-height side panels or chrome.
+	local overlayScale = min(pfW / VIEW_W, availH / VIEW_H)
 	if overlayScale <= 0 then overlayScale = 0.0001 end
 	local ovW, ovH = VIEW_W * overlayScale, VIEW_H * overlayScale
-	local ovLeft = (pw - ovW) / 2
-	local ovTop = headerH + (availH - ovH) / 2
+	local ovLeft = pfLeft + (pfW - ovW) / 2
+	local ovTop = pfTop + (pfH - ovH) / 2
 	local viewX = pfLeft - PF_X * pfScale
 	local viewY = pfTop - PF_Y * pfScale
 	local frameRect = {
@@ -3343,16 +3361,26 @@ function SU.layoutMetrics()
 		left = 0, bottom = 0, width = pw, height = ph,
 		right = pw, top = ph, scale = 1, logicalW = pw, logicalH = ph,
 	}
+	local function zeroRect()
+		return {
+			left = 0, bottom = 0, width = 0, height = 0,
+			right = 0, top = 0, scale = 1, logicalW = 0, logicalH = 0,
+			hidden = true,
+		}
+	end
 	return {
 		fullscreen = true,
 		uiW = pw, uiH = ph,
 		windowScale = winScale,
 		contentScale = pfScale,
-		chromeScale = chromeScale,
 		playfieldScale = pfScale,
 		overlayScale = overlayScale,
 		hudScale = hudScale,
 		charScale = charScale,
+		chromeScale = chromeScaleVal,
+		chromeOverlay = chromeOverlay,
+		chromeLogicalW = chromeLogicalW,
+		chromeLogicalH = chromeLogicalH,
 		hudOverlay = hudOverlay,
 		charOverlay = charOverlay,
 		sideColumns = side,
@@ -3362,9 +3390,10 @@ function SU.layoutMetrics()
 		playfield = makeRect(pfLeft, pfTop, pfW, pfH, pfScale, PF_W, PF_H),
 		hud = makeRect(hudLeft, hudTop, hudW, hudH, hudScale, hudLogicalW, hudLogicalH),
 		char = makeRect(charLeft, charTop, charW, charH, charScale, charLogicalW, charLogicalH),
+		chrome = makeRect(chromeLeft, chromeTop, chromeW, chromeH, chromeScaleVal, chromeLogicalW, chromeLogicalH),
 		overlay = makeRect(ovLeft, ovTop, ovW, ovH, overlayScale, VIEW_W, VIEW_H),
-		header = makeRect(0, 0, pw, headerH, chromeScale, pw / chromeScale, 34),
-		footer = makeRect(0, ph - footerH, pw, footerH, chromeScale, pw / chromeScale, 62),
+		header = zeroRect(),
+		footer = zeroRect(),
 		bars = { left = 0, right = 0, bottom = 0, top = 0 },
 	}
 end
@@ -3385,6 +3414,56 @@ SU.HUD_WINDOWED_POS = {
 SU.HUD_EXTRA_WIDGETS = { "controlsCaption", "statusCaption", "hint5", "hint6" }
 SU.hudVisibleWanted = false
 
+-- Fullscreen right side panel layout (single shared coordinate system for
+-- the HUD stats/controls labels and the chrome widgets that moved out of the
+-- removed header/footer bars: title, badge, 3x3 footer buttons, status and
+-- FPS). Minimum logical height is 448; taller 16:10 panels absorb spare
+-- height in the gap above the bottom-anchored button/status/FPS block.
+SU.sidePanelMetrics = function(m)
+	local logicalW = (m and m.hud and m.hud.logicalW) or 208
+	local logicalH = (m and m.hud and m.hud.logicalH) or 448
+	local safeTop = 8
+	local safeBottom = logicalH - 8
+	if safeBottom < safeTop + 200 then safeBottom = safeTop + 200 end
+	local pad = logicalW >= 300 and 30 or 14
+	local contentW = logicalW - pad * 2
+	local top = safeTop
+	local y = {
+		headerTitle = top,
+		headerBadge = top + 18,
+		title = top + 31,
+		sub = top + 49,
+		rule = top + 64,
+		scoreCaption = top + 67,
+		score = top + 79,
+		high = top + 100,
+		lives = top + 112,
+		power = top + 126,
+		graze = top + 140,
+		sep = top + 153.5,
+		statusCaption = top + 157,
+		boss = top + 169,
+		spell = top + 183,
+		controlsCaption = top + 199,
+		hint1 = top + 212,
+	}
+	local hintStep = 12
+	local fpsTop = safeBottom - 11
+	local statusH = 44
+	local statusTop = fpsTop - 4 - statusH
+	local btnGap = 3
+	local btnH = 22
+	local btnRows = 3
+	local btnTop = statusTop - 5 - (btnH * btnRows + btnGap * (btnRows - 1))
+	return {
+		logicalW = logicalW, logicalH = logicalH,
+		safeTop = safeTop, safeBottom = safeBottom,
+		pad = pad, contentW = contentW, y = y, hintStep = hintStep,
+		fpsTop = fpsTop, statusTop = statusTop, statusH = statusH,
+		btnTop = btnTop, btnH = btnH, btnGap = btnGap, btnRows = btnRows,
+	}
+end
+
 SU.applyHudLayout = function(m)
 	local H = SU.layout.hud
 	if not H or not hud or not hud.title then return end
@@ -3404,50 +3483,28 @@ SU.applyHudLayout = function(m)
 		}
 		SU.layout.hudTwoColumn = false
 	else
-		-- Fullscreen side stats/help column: balanced top/middle/bottom
-		-- sections spread inside the side panel (which already spans the
-		-- safe area between the header and footer bars).
-		local logicalW = m.hud.logicalW or 208
-		local logicalH = m.hud.logicalH or 448
-		local safeTop = 8
-		local safeBottom = logicalH - 8
-		if safeBottom < safeTop + 120 then safeBottom = safeTop + 120 end
-		local usable = safeBottom - safeTop
-		pad = logicalW >= 300 and 30 or 14
-		-- Header block.
-		local titleY = safeTop
-		local subY = titleY + 22
-		ruleY = subY + 19
-		-- Main stats block.
-		local scoreCapY = safeTop + usable * 0.155
-		local scoreY = scoreCapY + 15
-		local highY = scoreY + 27
-		local livesY = highY + 28
-		local powerY = livesY + 25
-		local grazeY = powerY + 25
-		sepY = grazeY + 24
-		-- Boss/spell indicators.
-		local statusCapY = safeTop + usable * 0.57
-		local bossY = statusCapY + 17
-		local spellY = bossY + 24
-		-- Controls block anchored above the footer overlay.
-		local controlsCapY = safeBottom - 102
-		local hintY = controlsCapY + 18
-		local hintStep = 14.5
+		-- Fullscreen side stats/controls column sharing the panel with the
+		-- moved chrome widgets (title/badge/buttons/status/FPS).
+		local sp = SU.sidePanelMetrics(m)
+		local y = sp.y
+		pad = sp.pad
+		ruleY = y.rule
+		sepY = y.sep
+		local hintStep = sp.hintStep
 		pos = {
-			title = { pad, -titleY }, sub = { pad, -subY },
-			scoreCaption = { pad, -scoreCapY }, score = { pad, -scoreY },
-			high = { pad, -highY }, lives = { pad, -livesY },
-			power = { pad, -powerY }, graze = { pad, -grazeY },
-			statusCaption = { pad, -statusCapY },
-			boss = { pad, -bossY }, spell = { pad, -spellY },
-			controlsCaption = { pad, -controlsCapY },
-			hint1 = { pad, -hintY },
-			hint2 = { pad, -(hintY + hintStep) },
-			hint3 = { pad, -(hintY + hintStep * 2) },
-			hint4 = { pad, -(hintY + hintStep * 3) },
-			hint5 = { pad, -(hintY + hintStep * 4) },
-			hint6 = { pad, -(hintY + hintStep * 5) },
+			title = { pad, -y.title }, sub = { pad, -y.sub },
+			scoreCaption = { pad, -y.scoreCaption }, score = { pad, -y.score },
+			high = { pad, -y.high }, lives = { pad, -y.lives },
+			power = { pad, -y.power }, graze = { pad, -y.graze },
+			statusCaption = { pad, -y.statusCaption },
+			boss = { pad, -y.boss }, spell = { pad, -y.spell },
+			controlsCaption = { pad, -y.controlsCaption },
+			hint1 = { pad, -y.hint1 },
+			hint2 = { pad, -(y.hint1 + hintStep) },
+			hint3 = { pad, -(y.hint1 + hintStep * 2) },
+			hint4 = { pad, -(y.hint1 + hintStep * 3) },
+			hint5 = { pad, -(y.hint1 + hintStep * 4) },
+			hint6 = { pad, -(y.hint1 + hintStep * 5) },
 		}
 		SU.layout.hudTwoColumn = false
 	end
@@ -3472,6 +3529,188 @@ SU.applyHudLayout = function(m)
 			decor.divider:SetSize(contentW, 1.5)
 		end
 	end
+end
+
+-- Chrome widgets moved from the removed fullscreen header/footer bars into
+-- the right side panel (or a compact card below the HUD card on narrow
+-- screens). Kept in SU.chrome so no new top-level locals are added.
+SU.chrome = {
+	mode = "windowed",
+	title = nil, badge = nil, status = nil, fps = nil,
+	buttons = {}, layout = nil, contentW = nil,
+}
+SU.CHROME_BUTTON_KEYS = {
+	"pause", "restart", "close", "slots", "settings",
+	"replays", "music", "ending", "board",
+}
+SU.CHROME_BUTTON_WINDOWED = {
+	pause = { x = 8, top = 26, w = 70, h = 28 },
+	restart = { x = 80, top = 26, w = 76, h = 28 },
+	close = { x = 158, top = 26, w = 62, h = 28 },
+	slots = { x = 222, top = 26, w = 62, h = 28 },
+	settings = { x = 286, top = 26, w = 76, h = 28 },
+	replays = { x = 364, top = 26, w = 72, h = 28 },
+	music = { x = 438, top = 26, w = 64, h = 28 },
+	ending = { x = 504, top = 26, w = 64, h = 28 },
+	board = { x = 572, top = 26, w = 56, h = 28 },
+}
+
+SU.updateHeaderTitle = function()
+	if not headerTitle then return end
+	local full = SU.headerTitleFull or headerTitle:GetText() or ""
+	local C = SU.chrome
+	if C and C.mode and C.mode ~= "windowed" and C.contentW then
+		setText(headerTitle, SU.fitText(full, C.contentW, "GameFontNormalLarge"))
+	else
+		setText(headerTitle, full)
+	end
+end
+
+SU.applyChromeLayout = function(m)
+	local C = SU.chrome
+	local chromeFrame = SU.layout.chrome
+	local headerBar, footerBar = SU.layout.header, SU.layout.footer
+	local title, badge, status, fps = C.title, C.badge, C.status, C.fps
+	local buttons = C.buttons or {}
+	if not chromeFrame or not title then return end
+	local function attach(w, parent)
+		if not w or not parent then return end
+		local shown = true
+		if fps and w == fps then shown = SU.fps.shown == true end
+		w:ClearAllPoints()
+		if w.SetParent then w:SetParent(parent) end
+		if w.SetFrameLevel then w:SetFrameLevel(parent:GetFrameLevel() + 1) end
+		if shown then w:Show() else w:Hide() end
+	end
+	if not m.fullscreen then
+		C.mode = "windowed"
+		C.contentW = nil
+		C.layout = { mode = "windowed" }
+		chromeFrame:Hide()
+		if SU.layout.chromeBg then SU.layout.chromeBg:Hide() end
+		attach(title, headerBar)
+		attach(badge, headerBar)
+		attach(status, footerBar)
+		attach(fps, footerBar)
+		if title and headerBar then
+			title:SetPoint("TOPLEFT", headerBar, "TOPLEFT", 12, -10)
+			title:SetWidth(0)
+			title:SetHeight(0)
+		end
+		if badge and headerBar then
+			badge:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", -12, -11)
+			badge:SetWidth(0)
+			badge:SetHeight(0)
+		end
+		if status and footerBar then
+			status:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 9, -5)
+			status:SetWidth(0)
+			status:SetHeight(0)
+			if status.SetWordWrap then pcall(status.SetWordWrap, status, false) end
+		end
+		if fps and footerBar then
+			fps:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, 8)
+			fps:SetWidth(0)
+			fps:SetHeight(0)
+		end
+		for i = 1, #SU.CHROME_BUTTON_KEYS do
+			local key = SU.CHROME_BUTTON_KEYS[i]
+			local b = buttons[key]
+			local spec = SU.CHROME_BUTTON_WINDOWED[key]
+			attach(b, footerBar)
+			if b and spec and footerBar then
+				b:SetSize(spec.w, spec.h)
+				b:SetPoint("TOPLEFT", footerBar, "TOPLEFT", spec.x, -spec.top)
+			end
+		end
+		SU.updateHeaderTitle()
+		return
+	end
+	local overlayMode = m.chromeOverlay == true
+	local logicalW, logicalH, pad, contentW
+	local yTitle, yBadge, yStatus, yFps, statusH
+	local btnTop, btnH, btnGap, btnRows
+	if overlayMode then
+		C.mode = "overlay"
+		logicalW = m.chromeLogicalW or 208
+		logicalH = m.chromeLogicalH or 164
+		pad = 12
+		contentW = logicalW - pad * 2
+		yTitle, yBadge = 5, 23
+		btnTop, btnH, btnGap, btnRows = 37, 20, 2, 3
+		yStatus, statusH = 103, 44
+		yFps = 150
+	else
+		C.mode = "side"
+		local sp = SU.sidePanelMetrics(m)
+		logicalW, logicalH = sp.logicalW, sp.logicalH
+		pad, contentW = sp.pad, sp.contentW
+		yTitle = sp.y.headerTitle
+		yBadge = sp.y.headerBadge
+		btnTop, btnH, btnGap, btnRows = sp.btnTop, sp.btnH, sp.btnGap, sp.btnRows
+		yStatus, statusH = sp.statusTop, sp.statusH
+		yFps = sp.fpsTop
+	end
+	C.contentW = contentW
+	chromeFrame:Show()
+	if SU.layout.chromeBg then
+		if overlayMode then
+			SU.layout.chromeBg:SetColorTexture(0.015, 0.016, 0.025, 0.78)
+			SU.layout.chromeBg:Show()
+		else
+			SU.layout.chromeBg:Hide()
+		end
+	end
+	attach(title, chromeFrame)
+	attach(badge, chromeFrame)
+	attach(status, chromeFrame)
+	attach(fps, chromeFrame)
+	if title then
+		title:SetWidth(contentW)
+		title:SetHeight(0)
+		title:SetPoint("TOPLEFT", chromeFrame, "TOPLEFT", pad, -yTitle)
+	end
+	if badge then
+		badge:SetWidth(contentW)
+		badge:SetHeight(0)
+		badge:SetPoint("TOPLEFT", chromeFrame, "TOPLEFT", pad, -yBadge)
+	end
+	if status then
+		status:SetWidth(contentW)
+		status:SetHeight(statusH)
+		if status.SetWordWrap then pcall(status.SetWordWrap, status, true) end
+		status:SetPoint("TOPLEFT", chromeFrame, "TOPLEFT", pad, -yStatus)
+	end
+	if fps then
+		fps:SetWidth(contentW)
+		fps:SetHeight(0)
+		fps:SetPoint("TOPLEFT", chromeFrame, "TOPLEFT", pad, -yFps)
+	end
+	local layout = {
+		mode = C.mode, logicalW = logicalW, logicalH = logicalH,
+		pad = pad, contentW = contentW, buttons = {},
+		title = { x = pad, y = yTitle, w = contentW, h = 17 },
+		badge = { x = pad, y = yBadge, w = contentW, h = 11 },
+		status = { x = pad, y = yStatus, w = contentW, h = statusH },
+		fps = { x = pad, y = yFps, w = contentW, h = 11 },
+	}
+	local colW = (contentW - btnGap * 2) / 3
+	for i = 1, #SU.CHROME_BUTTON_KEYS do
+		local key = SU.CHROME_BUTTON_KEYS[i]
+		local b = buttons[key]
+		local col = (i - 1) % 3
+		local row = floor((i - 1) / 3)
+		local x = pad + col * (colW + btnGap)
+		local y = btnTop + row * (btnH + btnGap)
+		attach(b, chromeFrame)
+		if b then
+			b:SetSize(colW, btnH)
+			b:SetPoint("TOPLEFT", chromeFrame, "TOPLEFT", x, -y)
+		end
+		layout.buttons[key] = { x = x, y = y, w = colW, h = btnH }
+	end
+	C.layout = layout
+	SU.updateHeaderTitle()
 end
 
 -- Left character card layout. Side mode centers a group (caption, face
@@ -3593,7 +3832,7 @@ SU.applyLayout = function()
 	L.sideColumns = m.sideColumns == true
 	L.hudTwoColumn = m.hudTwoColumn == true
 	local win = L.window
-	local headerBar, footerBar, hudCol, charCol = L.header, L.footer, L.hud, L.char
+	local headerBar, footerBar, hudCol, charCol, chromeFrame = L.header, L.footer, L.hud, L.char, L.chrome
 	if m.fullscreen then
 		layoutScale = m.playfieldScale
 		if frame.SetClampedToScreen then frame:SetClampedToScreen(false) end
@@ -3657,35 +3896,38 @@ SU.applyLayout = function()
 			overlay:SetSize(VIEW_W, VIEW_H)
 			overlay:SetScale(os)
 		end
+		if chromeFrame and win then
+			local ch = m.chrome
+			local cs = ch.scale > 0 and ch.scale or 1
+			chromeFrame:ClearAllPoints()
+			chromeFrame:SetPoint("TOPLEFT", win, "TOPLEFT", ch.left / cs, -(m.uiH - ch.top) / cs)
+			chromeFrame:SetSize(ch.logicalW, ch.logicalH)
+			chromeFrame:SetScale(cs)
+			chromeFrame:Show()
+		end
+		-- No full-width header/footer bars in fullscreen: hide the frames
+		-- and their backgrounds, remove their anchors/sizes, and move every
+		-- child widget into the right side panel or compact overlay card.
 		if headerBar then
 			headerBar:ClearAllPoints()
-			headerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
-			headerBar:SetSize(m.uiW / m.chromeScale, 34)
-			headerBar:SetScale(m.chromeScale)
+			headerBar:SetSize(0, 0)
+			headerBar:Hide()
 		end
 		if footerBar then
 			footerBar:ClearAllPoints()
-			footerBar:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 0, 0)
-			footerBar:SetSize(m.uiW / m.chromeScale, 62)
-			footerBar:SetScale(m.chromeScale)
+			footerBar:SetSize(0, 0)
+			footerBar:Hide()
 		end
-		if L.headerBg then L.headerBg:SetColorTexture(0.085, 0.075, 0.095, 0.90) end
-		if L.footerBg then
-			L.footerBg:SetColorTexture(0.085, 0.075, 0.095, 0.92)
-			L.footerBg:Show()
-		end
+		if L.headerBg then L.headerBg:Hide() end
+		if L.headerAccent then L.headerAccent:Hide() end
+		if L.footerBg then L.footerBg:Hide() end
 		if SU.overlayBackdrop then
 			SU.overlayBackdrop:ClearAllPoints()
-			SU.overlayBackdrop:SetPoint("CENTER", overlay or win, "CENTER", 0, 0)
-			local pad = 2 * max(m.header.height or 0, m.footer.height or 0) + 8
-			SU.overlayBackdrop:SetSize((m.uiW + pad) / m.overlayScale, (m.uiH + pad) / m.overlayScale)
-		end
-		if SU.fps.label and footerBar then
-			SU.fps.label:ClearAllPoints()
-			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, -6)
+			SU.overlayBackdrop:SetAllPoints(overlay)
 		end
 		SU.applyHudLayout(m)
 		SU.applyCharLayout(m)
+		SU.applyChromeLayout(m)
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Show() end
 	else
@@ -3728,30 +3970,37 @@ SU.applyLayout = function()
 			overlay:SetSize(VIEW_W, VIEW_H)
 			overlay:SetScale(1)
 		end
+		if chromeFrame then
+			chromeFrame:ClearAllPoints()
+			chromeFrame:Hide()
+		end
 		if headerBar then
 			headerBar:ClearAllPoints()
 			headerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
 			headerBar:SetSize(FRAME_W, 34)
 			headerBar:SetScale(1)
+			headerBar:Show()
 		end
 		if footerBar then
 			footerBar:ClearAllPoints()
 			footerBar:SetPoint("TOPLEFT", win, "TOPLEFT", 0, -514)
 			footerBar:SetSize(FRAME_W, 62)
 			footerBar:SetScale(1)
+			footerBar:Show()
 		end
-		if L.headerBg then L.headerBg:SetColorTexture(0.085, 0.075, 0.095, 0.99) end
+		if L.headerBg then
+			L.headerBg:SetColorTexture(0.085, 0.075, 0.095, 0.99)
+			L.headerBg:Show()
+		end
+		if L.headerAccent then L.headerAccent:Show() end
 		if L.footerBg then L.footerBg:Hide() end
 		if SU.overlayBackdrop and overlay then
 			SU.overlayBackdrop:ClearAllPoints()
 			SU.overlayBackdrop:SetAllPoints(overlay)
 		end
-		if SU.fps.label and footerBar then
-			SU.fps.label:ClearAllPoints()
-			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, 8)
-		end
 		SU.applyHudLayout(m)
 		SU.applyCharLayout(m)
+		SU.applyChromeLayout(m)
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Hide() end
 	end
@@ -3944,13 +4193,35 @@ function Play.ScreenToChar(sx, sy)
 	return cx, cy, inside
 end
 
+-- Fullscreen legacy helper names map to the relocated chrome panel (header
+-- and footer content share the right side panel / compact card there);
+-- windowed mode keeps the original header/footer bar mappings.
+function Play.ChromeToScreen(cx, cy)
+	local m = SU.layoutMetrics()
+	local c = m.chrome or m.footer
+	return c.left + (cx or 0) * c.scale, c.top - (cy or 0) * c.scale
+end
+
+function Play.ScreenToChrome(sx, sy)
+	local m = SU.layoutMetrics()
+	local c = m.chrome or m.footer
+	local cx = (sx - c.left) / c.scale
+	local cy = (c.top - sy) / c.scale
+	local e = 1e-6
+	local inside = cx >= -e and cx <= (c.logicalW or 0) + e
+		and cy >= -e and cy <= (c.logicalH or 0) + e
+	return cx, cy, inside
+end
+
 function Play.FooterToScreen(fx, fy)
-	local f = SU.layoutMetrics().footer
+	local m = SU.layoutMetrics()
+	local f = m.fullscreen and (m.chrome or m.footer) or m.footer
 	return f.left + (fx or 0) * f.scale, f.top - (fy or 0) * f.scale
 end
 
 function Play.HeaderToScreen(hx, hy)
-	local h = SU.layoutMetrics().header
+	local m = SU.layoutMetrics()
+	local h = m.fullscreen and (m.chrome or m.header) or m.header
 	return h.left + (hx or 0) * h.scale, h.top - (hy or 0) * h.scale
 end
 
@@ -3971,7 +4242,10 @@ function Play._GetLayoutState()
 		layoutScale = layoutScale,
 		windowScale = m.windowScale,
 		contentScale = m.contentScale,
-		chromeScale = m.chromeScale,
+		chromeScale = m.chrome and m.chrome.scale or m.chromeScale,
+		chromeOverlay = m.chromeOverlay == true,
+		chromeLogicalW = m.chromeLogicalW,
+		chromeLogicalH = m.chromeLogicalH,
 		playfieldScale = m.playfieldScale,
 		overlayScale = m.overlayScale,
 		hudScale = m.hudScale,
@@ -3980,12 +4254,15 @@ function Play._GetLayoutState()
 		charOverlay = m.charOverlay,
 		sideColumns = m.sideColumns == true,
 		hudTwoColumn = m.hudTwoColumn == true,
+		headerHidden = m.fullscreen == true,
+		footerHidden = m.fullscreen == true,
 		frame = SU.copyLayoutRect(f),
 		content = SU.copyLayoutRect(c),
 		playfield = SU.copyLayoutRect(m.playfield),
 		view = SU.copyLayoutRect(m.view),
 		hud = SU.copyLayoutRect(m.hud),
 		char = SU.copyLayoutRect(m.char),
+		chrome = m.chrome and SU.copyLayoutRect(m.chrome) or nil,
 		charPortrait = SU.layout.charPortrait and {
 			top = SU.layout.charPortrait.top,
 			width = SU.layout.charPortrait.width,
@@ -4144,7 +4421,10 @@ function SU.configureSubmenuPanel(panel, bg, w, h, parent)
 	panel:ClearAllPoints()
 	panel:SetPoint("CENTER", parent, "CENTER", 0, 0)
 	if panel.SetFrameLevel then
-		panel:SetFrameLevel(parent:GetFrameLevel() + 1)
+		-- Raised above the card overlay AND above the fullscreen chrome
+		-- panel so narrow-screen panels never sit under the compact chrome
+		-- card when their rects overlap.
+		panel:SetFrameLevel(parent:GetFrameLevel() + 3)
 	end
 	bg:SetAllPoints(panel)
 	bg:SetColorTexture(0.015, 0.018, 0.030, 1.0)
@@ -5500,13 +5780,15 @@ local function buildUI()
 	header:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", 0, 0)
 	header:SetHeight(34)
 	local accent = headerBar:CreateTexture(nil, "BORDER")
+	SU.layout.headerAccent = accent
 	accent:SetColorTexture(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 1)
 	accent:SetPoint("TOPLEFT", headerBar, "TOPLEFT", 0, 0)
 	accent:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", 0, 0)
 	accent:SetHeight(3)
 	local sid, shortName = stageInfo()
+	SU.headerTitleFull = "STAGE " .. sid .. "  -  " .. string.upper(shortName)
 	headerTitle = label(headerBar, "GameFontNormalLarge", "TOPLEFT", 12, -10,
-		"STAGE " .. sid .. "  -  " .. string.upper(shortName), COLORS.text)
+		SU.headerTitleFull, COLORS.text)
 	headerBadge = label(headerBar, "GameFontNormal", "TOPRIGHT", -12, -11, "PLAYABLE PREVIEW  -  v" .. T.VERSION, COLORS.dim)
 
 	view = CreateFrame("Frame", nil, win)
@@ -5749,10 +6031,34 @@ local function buildUI()
 	end)
 	SU.boardUI.buttons.footer:SetPoint("TOPLEFT", footerBar, "TOPLEFT", 572, -26)
 	-- Optional FPS readout (hidden until enabled). Windowed position matches
-	-- the original above-footer right edge; fullscreen moves it inside the
-	-- slim footer bar in applyLayout.
+	-- the original above-footer right edge; fullscreen reparents it into the
+	-- right side panel / compact chrome card in applyChromeLayout.
 	SU.fps.label = label(footerBar, "GameFontNormalSmall", "TOPRIGHT", -12, 8, "", COLORS.dim)
 	SU.fps.label:Hide()
+	-- Fullscreen chrome container: hosts the header/footer content relocated
+	-- into the right stats side panel (or the compact top-right card on narrow
+	-- screens). Hidden in windowed mode, where headerBar/footerBar keep the
+	-- original widgets.
+	local chromeFrame = CreateFrame("Frame", nil, win)
+	SU.layout.chrome = chromeFrame
+	chromeFrame:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
+	chromeFrame:SetSize(208, 164)
+	chromeFrame:SetFrameLevel(frameLevel + 15)
+	SU.layout.chromeBg = chromeFrame:CreateTexture(nil, "BACKGROUND")
+	SU.layout.chromeBg:SetAllPoints(chromeFrame)
+	SU.layout.chromeBg:SetColorTexture(0.015, 0.016, 0.025, 0.78)
+	SU.layout.chromeBg:Hide()
+	chromeFrame:Hide()
+	SU.chrome.title = headerTitle
+	SU.chrome.badge = headerBadge
+	SU.chrome.status = statusText
+	SU.chrome.fps = SU.fps.label
+	SU.chrome.buttons = {
+		pause = pauseBtn, restart = restartBtn, close = closeBtn,
+		slots = SU.slotUI.footerBtn, settings = settingsUI.footerBtn,
+		replays = replayUI.footerBtn, music = SU.musicUI.footerBtn,
+		ending = SU.endingUI.footerBtn, board = SU.boardUI.buttons.footer,
+	}
 	SU.fps.ticker = CreateFrame("Frame")
 	SU.fps.ticker:SetScript("OnUpdate", function(_, elapsed) SU.fpsTick(elapsed) end)
 	SU.fps.ticker:Hide()
@@ -5808,7 +6114,10 @@ end
 local function refreshStageLabels()
 	if not frame then return end
 	local sid, shortName = stageInfo()
-	if headerTitle then setText(headerTitle, "STAGE " .. sid .. "  -  " .. string.upper(shortName)) end
+	if headerTitle then
+		SU.headerTitleFull = "STAGE " .. sid .. "  -  " .. string.upper(shortName)
+		if SU.updateHeaderTitle then SU.updateHeaderTitle() else setText(headerTitle, SU.headerTitleFull) end
+	end
 	if hud.title then setText(hud.title, "STAGE " .. sid) end
 	if hud.sub then setText(hud.sub, SU.hudTag(sid)) end
 	refreshStageChoice()
@@ -10625,6 +10934,22 @@ function Play._GetCharFrame() return SU.layout.char end
 function Play._GetCharUI() return SU.charUI end
 function Play._GetHeaderFrame() return SU.layout.header end
 function Play._GetFooterFrame() return SU.layout.footer end
+function Play._GetChromeFrame() return SU.layout.chrome end
+function Play._GetChromeLayout()
+	local lay = SU.chrome and SU.chrome.layout
+	return lay or {}
+end
+function Play._GetChromeWidgets()
+	return {
+		title = SU.chrome and SU.chrome.title or nil,
+		badge = SU.chrome and SU.chrome.badge or nil,
+		status = SU.chrome and SU.chrome.status or nil,
+		fps = SU.chrome and SU.chrome.fps or nil,
+		buttons = SU.chrome and SU.chrome.buttons or {},
+		frame = SU.layout.chrome,
+		bg = SU.layout.chromeBg,
+	}
+end
 function Play._GetLayoutScale() return layoutScale end
 function Play._GetPhase() return phase end
 function Play._GetSim() return sim end
