@@ -496,6 +496,10 @@ function Checkpoint.Capture(sim)
 			for k, v in pairs(b) do
 				if k ~= "tpl" and type(v) ~= "function" then c[k] = copyPlain(v, 1) end
 			end
+			-- The render snapshot watcher keeps sprite/spriteOffset behind a
+			-- proxy state table (not raw pairs), so copy them explicitly.
+			c.sprite = copyPlain(b.sprite, 1)
+			c.spriteOffset = copyPlain(b.spriteOffset, 1)
 			bulletsOut[i] = c
 		else
 			bulletsOut[i] = false
