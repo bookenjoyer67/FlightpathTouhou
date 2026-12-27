@@ -4978,6 +4978,20 @@ function SU.boardReplayMarker(state, vr)
 	return "[no replay]"
 end
 
+function SU.boardFetchState()
+	if T.Leaderboard and T.Leaderboard.GetReplayFetchState then
+		return T.Leaderboard.GetReplayFetchState() or { active = false }
+	end
+	return { active = false }
+end
+
+function SU.boardFetchFailure(board, key, stage, diff)
+	if T.Leaderboard and T.Leaderboard.GetReplayFailure then
+		return T.Leaderboard.GetReplayFailure(board, key, stage, diff)
+	end
+	return nil
+end
+
 function SU.boardWatchStatus(q)
 	local ui = SU.boardUI
 	if not q then return "No Replay", false, nil, nil, nil end
@@ -4995,7 +5009,20 @@ function SU.boardWatchStatus(q)
 	if state == "checksum failed" then return "Checksum Failed", false, row, key, state end
 	if state == "replay invalid" then return "Replay Invalid", false, row, key, state end
 	if state == "available" then return "Watch Replay", true, row, key, state end
-	if state == "remote" then return "Fetch Replay", true, row, key, state end
+	if state == "remote" then
+		local fetch = SU.boardFetchState()
+		if fetch.active then
+			if fetch.board == ui.board and fetch.stage == q.stage and fetch.diff == q.difficulty
+				and fetch.key == row.key then
+				return "Fetching...", false, row, key, state
+			end
+			return "Fetch Busy", false, row, key, state
+		end
+		if SU.boardFetchFailure(ui.board, row.key, q.stage, q.difficulty) then
+			return "Retry Replay", true, row, key, state
+		end
+		return "Fetch Replay", true, row, key, state
+	end
 	if state == "unavailable" then return "Replay Too Large", false, row, key, state end
 	return "No Replay", false, row, key, state
 end
@@ -5071,6 +5098,20 @@ function SU.refreshBoardPanel()
 	local status = string.format("%d players cached, %d records  -  last sync: %s  -  Share: %s",
 		q.entryCount or 0, q.recordCount or 0, lastText, q.share and "On" or "Off")
 	if not q.share then status = status .. " (cached only)" end
+	local fetch = SU.boardFetchState()
+	if fetch.active then
+		if fetch.count and fetch.count > 0 then
+			status = status .. string.format("  -  Fetching %d/%d from %s",
+				fetch.got or 0, fetch.count, tostring(fetch.name or "?"))
+		else
+			status = status .. "  -  Waiting for replay from " .. tostring(fetch.name or "?") .. "..."
+		end
+	end
+	local selRow = q.rows and q.rows[ui.selected] or nil
+	local selFailure = selRow and SU.boardFetchFailure(ui.board, selRow.key, q.stage, q.difficulty) or nil
+	if selFailure and not fetch.active then
+		status = status .. "  -  Fetch failed: " .. tostring(selFailure) .. " (Retry available)"
+	end
 	if ui.flash and ui.flash ~= "" then status = status .. "  -  " .. ui.flash end
 	setText(ui.status, status)
 	setText(ui.pageLabel, "Page " .. tostring(q.page) .. " of " .. tostring(q.pageCount) ..
@@ -5083,6 +5124,8 @@ function SU.refreshBoardPanel()
 		ui.watch:SetLabel(label)
 		ui.watch:SetEnabled(enabled)
 	end
+	if ui.cancel then ui.cancel:SetEnabled(fetch.active == true) end
+	if ui.retry then ui.retry:SetEnabled((selFailure ~= nil) and not fetch.active) end
 end
 
 function SU.boardSelectRow(index)
@@ -5101,7 +5144,7 @@ function SU.boardSelectRow(index)
 	return true
 end
 
-function SU.boardWatchSelected()
+function SU.boardWatchSelected(forceRetry)
 	local ui = SU.boardUI
 	local q = ui.lastQuery or SU.boardQuery()
 	if not q then
@@ -5117,19 +5160,31 @@ function SU.boardWatchSelected()
 	end
 	local stage, diff = q.stage, q.difficulty
 	if state == "remote" then
-		local ok, err = T.Leaderboard.RequestReplay(ui.board, row.name, row.realm, stage, diff)
+		local fetch = SU.boardFetchState()
+		if fetch.active then
+			ui.flash = "Replay fetch already in progress - cancel it first"
+			SU.refreshBoardPanel()
+			return false, "fetch busy"
+		end
+		local failure = SU.boardFetchFailure(ui.board, row.key, stage, diff)
+		local force = forceRetry == true or failure ~= nil
+		local ok, err = T.Leaderboard.RequestReplay(ui.board, row.name, row.realm, stage, diff, force)
 		if ok then
-			ui.flash = "Replay requested from " .. tostring(row.name) .. "..."
+			ui.flash = (force and "Retrying replay from " or "Replay requested from ")
+				.. tostring(row.name) .. "...  (Cancel available)"
 		elseif err == "sharing off" then
 			ui.flash = "Sharing is off - cannot request replay"
 		elseif err == "already pending" then
 			ui.flash = "Replay request already pending"
+		elseif err == "fetch busy" then
+			ui.flash = "Replay fetch already in progress - cancel it first"
 		else
 			ui.flash = "Replay request throttled - try again shortly"
 		end
 		SU.refreshBoardPanel()
-		return false, err or "request"
+		return ok, err or "request"
 	end
+	-- Non-remote rows never start a fetch; cancel any stale fetch state is separate.
 	local rec, rstate, checksum
 	if row.isOwn then
 		rec, rstate, checksum = T.Leaderboard.GetOwnReplayFor(stage, diff)
@@ -5190,6 +5245,28 @@ function SU.boardWatchSelected()
 		return false, "start failed"
 	end
 	return true, metaStatus
+end
+
+function SU.boardRetrySelected()
+	local ui = SU.boardUI
+	local q = ui.lastQuery or SU.boardQuery()
+	if not q or not q.rows then return false, "no query" end
+	local row = q.rows[ui.selected]
+	if not row then return false, "no row" end
+	if (row.replayState or "none") ~= "remote" then return false, "no retry" end
+	return SU.boardWatchSelected(true)
+end
+
+function SU.boardCancelFetch()
+	if not (T.Leaderboard and T.Leaderboard.CancelReplayFetch) then return false end
+	local ok = T.Leaderboard.CancelReplayFetch()
+	if ok then
+		SU.boardUI.flash = "Replay fetch cancelled"
+	else
+		SU.boardUI.flash = "No replay fetch active"
+	end
+	SU.refreshBoardPanel()
+	return ok
 end
 
 function SU.boardSetTab(board)
@@ -5310,17 +5387,29 @@ function SU.buildBoardWidgets(parent)
 	end
 
 	ui.status = label(ui.panel, "GameFontNormalSmall", "CENTER", 0, -92, "", COLORS.dim, 590)
-	ui.pageLabel = label(ui.panel, "GameFontNormal", "CENTER", -148, -120, "Page 1 of 1", COLORS.gold, 150)
-	local pagePrev = makeButton(ui.panel, "<", 36, 24, "secondary", function() SU.boardSetPage(-1) end)
-	pagePrev:SetPoint("CENTER", ui.panel, "CENTER", -258, -120)
-	local pageNext = makeButton(ui.panel, ">", 36, 24, "secondary", function() SU.boardSetPage(1) end)
-	pageNext:SetPoint("CENTER", ui.panel, "CENTER", -48, -120)
-	local watchBtn = makeButton(ui.panel, "Watch Replay", 180, 24, "secondary", function()
+	ui.pageLabel = label(ui.panel, "GameFontNormal", "CENTER", -196, -120, "Page 1 of 1", COLORS.gold, 112)
+	local pagePrev = makeButton(ui.panel, "<", 32, 24, "secondary", function() SU.boardSetPage(-1) end)
+	pagePrev:SetPoint("CENTER", ui.panel, "CENTER", -272, -120)
+	local pageNext = makeButton(ui.panel, ">", 32, 24, "secondary", function() SU.boardSetPage(1) end)
+	pageNext:SetPoint("CENTER", ui.panel, "CENTER", -124, -120)
+	local watchBtn = makeButton(ui.panel, "Watch Replay", 132, 24, "secondary", function()
 		SU.boardWatchSelected()
 	end)
-	watchBtn:SetPoint("CENTER", ui.panel, "CENTER", 110, -120)
+	watchBtn:SetPoint("CENTER", ui.panel, "CENTER", -32, -120)
 	watchBtn:SetEnabled(false)
 	ui.watch = watchBtn
+	local cancelBtn = makeButton(ui.panel, "Cancel", 76, 24, "secondary", function()
+		SU.boardCancelFetch()
+	end)
+	cancelBtn:SetPoint("CENTER", ui.panel, "CENTER", 74, -120)
+	cancelBtn:SetEnabled(false)
+	ui.cancel = cancelBtn
+	local retryBtn = makeButton(ui.panel, "Retry Replay", 112, 24, "secondary", function()
+		SU.boardRetrySelected()
+	end)
+	retryBtn:SetPoint("CENTER", ui.panel, "CENTER", 172, -120)
+	retryBtn:SetEnabled(false)
+	ui.retry = retryBtn
 
 	local refreshBtn = makeButton(ui.panel, "Refresh", 120, 26, "primary", function()
 		Play.RequestLeaderboardRefresh()
@@ -5342,7 +5431,7 @@ function SU.buildBoardWidgets(parent)
 		stagePrev = stagePrev, stageNext = stageNext,
 		diffPrev = diffPrev, diffNext = diffNext,
 		pagePrev = pagePrev, pageNext = pageNext,
-		watch = watchBtn,
+		watch = watchBtn, cancel = cancelBtn, retry = retryBtn,
 		refresh = refreshBtn, share = shareBtn, back = backBtn,
 	}
 	ui.panel:SetScript("OnKeyDown", function(_, key)
@@ -10425,6 +10514,10 @@ function Play.SelectLeaderboardRow(index)
 	return SU.boardSelectRow(index)
 end
 
+function Play.CancelLeaderboardReplayFetch()
+	return SU.boardCancelFetch()
+end
+
 -- Select a row (default current selection / 1) and watch/fetch its replay.
 -- Opens the board panel when hidden; prints/returns the resulting status.
 function Play.WatchLeaderboardRow(index)
@@ -10664,7 +10757,8 @@ function Play._GetLeaderboardButtons()
 		pagePrev = ui.buttons.pagePrev, pageNext = ui.buttons.pageNext,
 		refresh = ui.buttons.refresh, share = ui.buttons.share,
 		back = ui.buttons.back, note = ui.note,
-		watch = ui.watch, rowButtons = ui.rowButtons,
+		watch = ui.watch, cancel = ui.cancel, retry = ui.retry,
+		rowButtons = ui.rowButtons,
 		selectHighlight = ui.selectHighlight,
 	}
 end
@@ -10692,6 +10786,11 @@ function Play._GetLeaderboardState()
 		end
 	end
 	local label, enabled, selRow, selKey, selState = SU.boardWatchStatus(q)
+	local fetchState = SU.boardFetchState()
+	local selFailure = nil
+	if selRow and q then
+		selFailure = SU.boardFetchFailure(ui.board, selRow.key, q.stage, q.difficulty)
+	end
 	local results = {}
 	for k, v in pairs(ui.verifyResults) do
 		results[k] = T.CopyPlain and T.CopyPlain(v) or v
@@ -10710,6 +10809,11 @@ function Play._GetLeaderboardState()
 		selected = ui.selected or 1,
 		selectedRow = selRow,
 		watchLabel = label, watchEnabled = enabled == true,
+		fetch = fetchState, fetchActive = fetchState.active == true,
+		fetchGot = fetchState.got or 0, fetchCount = fetchState.count or 0,
+		cancelEnabled = fetchState.active == true,
+		retryEnabled = (selFailure ~= nil) and fetchState.active ~= true,
+		selectedFailure = selFailure,
 		verifyResults = results,
 		verificationActive = replayUI.verify ~= nil,
 		lastVerification = replayUI.lastVerification,

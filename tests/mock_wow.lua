@@ -415,6 +415,8 @@ function GetNormalizedRealmName() return M.realmName end
 -- Addon-message and custom-channel mock (C_ChatInfo modern path + globals).
 M.addonPrefixes = {}
 M.sentAddonMessages = {}
+M.addonSendAttempts = {}
+M.addonSendPlan = {}
 M.channels = {}
 M.channelLog = {}
 M.channelNextId = 1
@@ -424,9 +426,15 @@ function RegisterAddonMessagePrefix(prefix)
 	return true
 end
 function SendAddonMessage(prefix, text, chatType, target)
-	M.sentAddonMessages[#M.sentAddonMessages + 1] = {
+	local entry = {
 		prefix = prefix, text = text, channel = chatType, target = target,
 	}
+	M.addonSendAttempts[#M.addonSendAttempts + 1] = entry
+	if #M.addonSendPlan > 0 then
+		local res = table.remove(M.addonSendPlan, 1)
+		if res ~= true then return res end
+	end
+	M.sentAddonMessages[#M.sentAddonMessages + 1] = entry
 	return true
 end
 function JoinChannelByName(name)

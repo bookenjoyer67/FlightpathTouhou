@@ -956,6 +956,15 @@ local function stage1Command(message)
 			T.Print(T.Leaderboard.StatusLine("server"))
 			return
 		end
+		if sub == "cancel" then
+			if T.Play.CancelLeaderboardReplayFetch then
+				local ok = T.Play.CancelLeaderboardReplayFetch()
+				T.Print(ok and "Replay fetch cancelled." or "No active replay fetch.")
+			else
+				T.Print("Replay fetch cancel unavailable.")
+			end
+			return
+		end
 		if sub == "watch" or sub == "verify" or sub == "replay" or sub == "fetch" then
 			local rank = 1
 			if rest ~= "" then
@@ -974,7 +983,7 @@ local function stage1Command(message)
 		if sub == "guild" then which = "guild"
 		elseif sub == "server" or sub == "channel" then which = "server"
 		elseif sub ~= "" then
-			T.Print("usage: /fpttouhou board [guild|server|status|watch [row]|fetch [row]]")
+			T.Print("usage: /fpttouhou board [guild|server|status|watch [row]|fetch [row]|cancel]")
 			return
 		end
 		if T.Play.OpenLeaderboard(which) then
@@ -1246,7 +1255,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
 		T.Print("/fpttouhou fullscreen [on|off|toggle|status] - fullscreen play window filling UIParent with aspect-preserving letterbox bars (also in the Settings panel)")
 		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
-		T.Print("/fpttouhou board [guild|server|status|watch [row]|fetch [row]] - open the in-game leaderboard panel (Guild/Server tabs), watch/fetch an entry's replay to verify its score, or print status; no backend, cached peers only")
+		T.Print("/fpttouhou board [guild|server|status|watch [row]|fetch [row]|cancel] - open the in-game leaderboard panel (Guild/Server tabs), watch/fetch/cancel an entry's replay to verify its score, or print status; no backend, cached peers only")
 		T.Print("/fpttouhou shareboard [on|off|toggle|status] - opt in/out of broadcasting your best scores and answering leaderboard requests (also in Settings)")
 		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + leaderboard sharing + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")

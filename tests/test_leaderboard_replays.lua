@@ -16,13 +16,13 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Replay, Settings =
 	env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Replay, env.T.Settings
-H.eq(T.VERSION, "0.79.0", "addon version")
+H.eq(T.VERSION, "0.80.0", "addon version")
 H.check(LB ~= nil and Replay ~= nil, "leaderboard and replay modules loaded")
 H.eq(LB.REPLAY_MAX_BYTES, 12288, "replay encoded hard cap")
-H.eq(LB.REPLAY_CHUNK_PAYLOAD, 190, "replay chunk payload cap")
-H.eq(LB.REPLAY_MAX_CHUNKS, 65, "replay max chunk count")
+H.eq(LB.REPLAY_CHUNK_PAYLOAD, 212, "replay chunk payload cap (255-byte message worst case)")
+H.eq(LB.REPLAY_MAX_CHUNKS, 58, "replay max chunk count")
 H.eq(LB.MAX_CACHED_REPLAYS, 16, "cached peer replay count cap")
-H.eq(LB.MAX_REPLAY_CACHE_BYTES, 65536, "cached peer replay byte cap")
+H.eq(LB.MAX_REPLAY_CACHE_BYTES, 1024 * 1024, "cached peer replay byte cap")
 H.check(LB.PROTOCOL == 1, "protocol version stays 1 (additive kinds)")
 
 local db = rawget(_G, "FlightpathTouhouDB")
@@ -108,7 +108,7 @@ do
 	H.eq(dec.ticks, 13000, "roundtrip ticks")
 	H.eq(dec.score, 7654321, "roundtrip score")
 	H.eq(dec.reason, "clear", "roundtrip reason")
-	H.eq(dec.savedAt, 1791234567, "roundtrip savedAt")
+	H.eq(dec.savedAt, 0, "savedAt is local-only and decodes as 0")
 	H.eq(#dec.runs, #runs, "roundtrip run count")
 	for _, idx in ipairs({ 1, 2, 600, #runs }) do
 		H.eq(dec.runs[idx].t, runs[idx].t, "roundtrip run tick " .. idx)
@@ -164,7 +164,7 @@ do
 	local count = math.ceil(#enc / LB.REPLAY_CHUNK_PAYLOAD)
 	H.eq(#chunks, count, "chunk count matches payload length")
 	for i = 1, #chunks do
-		H.check(#chunks[i] <= LB.MAX_MESSAGE, "replay chunk covers <= 240 bytes")
+		H.check(#chunks[i] <= LB.MAX_MESSAGE, "replay chunk covers <= 255 bytes")
 		H.check(chunks[i]:find("^FPTT|1|RPL|xr9|" .. i .. "|" .. count .. "|" .. sum .. "|") ~= nil,
 			"replay chunk header seq/count/checksum")
 	end
@@ -333,7 +333,7 @@ do
 	-- Oversized local best replay is marked unavailable rather than blocking.
 	local hugeRec = Replay.Add(readDb(), makeReplay({
 		stage = 6, difficulty = 1, character = 0, shot = 0, seed = 9,
-		ticks = 60100, runs = makeRuns(6000, 10), advances = {},
+		ticks = 130000, runs = makeRuns(12000, 10), advances = {},
 		score = 450000, reason = "clear", savedAt = 1790000200,
 	}), stageExists)
 	H.check(hugeRec ~= nil, "huge replay record valid in replay storage")
@@ -357,20 +357,21 @@ do
 	local chunksObserved = {}
 	emitGuild("FPTT", "FPTT|1|RREQ|rq1|Tester|TestRealm|4|2", "Asker-Realm")
 	H.check(LB._GetStats().replaysSent == 1, "RREQ targeting own best answered")
-	H.check(LB._GetStats().replayChunksSent > 1, "multi-chunk replay response queued")
 	local expectedChunks = math.ceil(#longEnc / LB.REPLAY_CHUNK_PAYLOAD)
-	H.eq(LB._GetStats().replayChunksSent, expectedChunks, "all replay chunks queued")
-	H.check(LB._GetStats().queued >= expectedChunks, "chunks queued through throttle")
+	H.check(expectedChunks > 1, "long replay spans multiple chunks")
+	local outState = LB._GetReplayOutState()
+	H.eq(#outState, 1, "one active outbound transfer per requester")
+	H.eq(outState[1].count, expectedChunks, "outbound transfer knows chunk count")
 	-- Immediate duplicate RREQ within cooldown/active transfer is ignored.
 	local beforeDup = LB._GetStats().replaysSent
 	emitGuild("FPTT", "FPTT|1|RREQ|rq2|Tester|TestRealm|4|2", "Asker-Realm")
 	H.eq(LB._GetStats().replaysSent, beforeDup, "duplicate RREQ ignored (cooldown/active transfer)")
-	-- Throttled: first message after <=0.6 s, then at most one per interval.
+	-- Throttled: first message immediately, then at most one per interval.
 	advance(0.3)
 	local sentEarly = #M.sentAddonMessages
 	H.check(sentEarly <= 1, "no burst before throttle interval")
 	local lastCount = sentEarly
-	for i = 1, math.ceil((expectedChunks * LB.SEND_INTERVAL + 1) / 0.1) do
+	for i = 1, math.ceil((expectedChunks * LB.SEND_INTERVAL * 1.2 + 3) / 0.1) do
 		env.step(0.1)
 		local nowCount = #M.sentAddonMessages
 		H.check(nowCount - lastCount <= 1, "at most one replay chunk per step/tick")
@@ -378,13 +379,14 @@ do
 	end
 	advance(0.5)
 	for _, msg in ipairs(M.sentAddonMessages) do
-		H.check(#msg.text <= 250, "owner replay chunk under 250 bytes")
+		H.check(#msg.text <= LB.MAX_MESSAGE, "owner replay chunk under 255 bytes")
 		H.check(msg.channel == "GUILD", "owner response uses same board")
 		if msg.text:find("|RPL|", 1, true) then
 			chunksObserved[#chunksObserved + 1] = msg
 		end
 	end
 	H.eq(#chunksObserved, expectedChunks, "all replay chunks actually sent")
+	H.eq(LB._GetStats().replayChunksSent, expectedChunks, "sent chunk counter matches")
 	H.eq(#M.sentAddonMessages, expectedChunks, "replay response is chunks only")
 	for i = 1, #chunksObserved do
 		H.contains(chunksObserved[i].text, "FPTT|1|RPL|x", "RPL kind")
@@ -543,7 +545,7 @@ do
 		"FPTT|1|RPL|bad id|1|1|deadbeef|AAAA",
 		"FPTT|1|RPL|x|0|1|deadbeef|AAAA",
 		"FPTT|1|RPL|x|2|1|deadbeef|AAAA",
-		"FPTT|1|RPL|x|1|66|deadbeef|AAAA",
+		"FPTT|1|RPL|x|1|59|deadbeef|AAAA",
 		"FPTT|1|RPL|x|1|1|BADSUM|AAAA",
 		"FPTT|1|RPL|x|1|1|deadbeef|AA*A",
 		"FPTT|1|RPL|x|1|1|deadbeef|" .. string.rep("A", LB.REPLAY_CHUNK_PAYLOAD + 1),
@@ -614,32 +616,37 @@ do
 	emitGuild("FPTT", other, "Mismatch-Realm")
 	H.eq(LB._GetReplayPendingCount(), 0, "mismatched continuation drops pending")
 
-	-- Inbound oversize assembled transfer (65 chunks * 190 > 12288 bytes) dropped.
+	-- Max-size inbound transfer decodes as invalid and is dropped cleanly.
 	seedPeer("Oversize", "Realm", 1250000, goodChecksum)
 	H.check(LB.RequestReplay("guild", "Oversize", "Realm", 1, 1), "request Oversize replay")
-	advance(1)
+	advance(0.5)
 	local bigChunks = LB.EncodeReplayChunks(string.rep("A", LB.REPLAY_MAX_BYTES), LB.ChecksumHex(string.rep("A", LB.REPLAY_MAX_BYTES)), "xbig")
-	H.check(bigChunks ~= nil and #bigChunks > 60, "max-size payload spans 65 chunks")
+	H.check(bigChunks ~= nil and #bigChunks == LB.REPLAY_MAX_CHUNKS, "max-size payload spans max chunks")
 	for i = 1, #bigChunks do
 		emitGuild("FPTT", bigChunks[i], "Oversize-Realm")
 		if LB._GetReplayPendingCount() == 0 and i < #bigChunks then break end
 	end
-	H.eq(LB._GetReplayPendingCount(), 0, "oversize inbound replay dropped")
-	H.eq(stateEntries()["oversize|realm"].guild["1:1"].replay, nil, "oversize replay not cached")
+	H.eq(LB._GetReplayPendingCount(), 0, "max-size invalid inbound replay dropped")
+	H.eq(stateEntries()["oversize|realm"].guild["1:1"].replay, nil, "invalid replay not cached")
 
-	-- Flood cap: many replay pending from different requesters bounded.
-	for i = 1, 10 do
-		local name = "Flood" .. i
-		H.check(LB.RequestReplay("guild", name, "Realm", 1, 1), "request flood " .. i)
+	-- Only one active viewer fetch at a time; subsequent requests report busy.
+	H.check(LB.RequestReplay("guild", "Flood1", "Realm", 1, 1), "first flood request queued")
+	for i = 2, 10 do
+		local ok, err = LB.RequestReplay("guild", "Flood" .. i, "Realm", 1, 1)
+		H.eq(ok, false, "additional viewer fetch refused")
+		H.eq(err, "fetch busy", "one-at-a-time busy reason")
 	end
-	advance(1.2)
-	-- no peer entry for Flood but request waiting allows RPL pending; send first chunk from each
+	advance(0.5)
+	-- Send first chunk from several senders: only the active target's chunk is accepted.
 	for i = 1, 10 do
 		local name = "Flood" .. i
 		local chunks2 = LB.EncodeReplayChunks(longEnc, longChecksum, "xfl" .. i)
 		emitGuild("FPTT", chunks2[1], name .. "-Realm")
 	end
+	H.eq(LB._GetReplayPendingCount(), 1, "only active fetch chunk accepted")
 	H.check(LB._GetReplayPendingCount() <= LB.MAX_REPLAY_PENDING, "replay pending count capped")
+	H.check(LB.CancelReplayFetch(), "cancel active flood fetch")
+	H.eq(LB._GetReplayPendingCount(), 0, "cancel clears partial pending")
 	H.assertSerializable(readDb(), "DB plain after replay flood")
 	resetNet()
 end

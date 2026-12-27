@@ -13,11 +13,14 @@ LB.VERSION = 1
 LB.PREFIX = "FPTT"
 LB.PROTOCOL = 1
 LB.CHANNEL_NAME = "FlightpathTouhou"
-LB.MAX_MESSAGE = 240
+LB.MAX_MESSAGE = 255
 LB.MAX_RECORDS = 500
 LB.MAX_PLAYERS = 500
 LB.PRUNE_SECONDS = 30 * 86400
 LB.SEND_INTERVAL = 0.6
+LB.SEND_JITTER = 0.1
+LB.SEND_BACKOFF_MAX_LEVEL = 4
+LB.LOGIN_BROADCAST_JITTER = 10
 LB.REQUEST_DELAY = 1.5
 LB.RESPONSE_COOLDOWN = 3
 LB.REASSEMBLY_TIMEOUT = 10
@@ -34,17 +37,29 @@ LB.MAX_STAGE = 7
 LB.MAX_DIFF = 4
 LB.BOARDS = { "guild", "server" }
 LB.SHOT_NAMES = { "ReimuA", "ReimuB", "MarisaA", "MarisaB" }
--- Replay verification transport/storage caps (0.74.0): compact base64url
--- replay payloads <= 12 KB encoded, 190 payload chars per <250-byte RPL chunk,
+-- Replay verification transport/storage caps: compact base64url replay
+-- payloads <= 12 KB encoded; RPL chunks use the full WoW 255-byte addon
+-- message allowance with the header width computed per message; one active
+-- viewer fetch; per-sender RREQ cooldown, bounded active outbound transfers,
 -- bounded reassembly and a capped peer replay cache (pruned with records).
+LB.MAX_XFER_ID = 16
+local function replayChunkHeaderWidth(xferId, checksum, seq, count)
+	return #LB.PREFIX + 1 + #tostring(LB.PROTOCOL) + 1 + 3 + 1 + #tostring(xferId) + 1
+		+ #tostring(seq) + 1 + #tostring(count) + 1 + #checksum + 1
+end
+LB.ReplayChunkHeaderWidth = replayChunkHeaderWidth
 LB.REPLAY_MAX_BYTES = 12288
-LB.REPLAY_CHUNK_PAYLOAD = 190
+-- Worst-case header: 16-char xfer id, 8-char checksum, protocol digits and
+-- 2-digit seq/count (max chunks remains below 100; asserted by tests).
+LB.REPLAY_CHUNK_PAYLOAD = LB.MAX_MESSAGE - replayChunkHeaderWidth("xxxxxxxxxxxxxxxx", "deadbeef", 58, 58)
 LB.REPLAY_MAX_CHUNKS = math.ceil(LB.REPLAY_MAX_BYTES / LB.REPLAY_CHUNK_PAYLOAD)
 LB.REPLAY_REQUEST_TIMEOUT = 30
-LB.REPLAY_COOLDOWN = 3
+LB.REPLAY_COOLDOWN = 45
+LB.REPLAY_TRANSFER_EXPIRY = 30
+LB.MAX_REPLAY_OUT = 4
 LB.MAX_REPLAY_PENDING = 4
 LB.MAX_CACHED_REPLAYS = 16
-LB.MAX_REPLAY_CACHE_BYTES = 65536
+LB.MAX_REPLAY_CACHE_BYTES = 1024 * 1024
 LB.MAX_OWN_REPLAYS = 32
 
 local function isFinite(v)
@@ -217,12 +232,64 @@ function LB.OwnBestForStageDiff(stage, diff)
 	return best, bestShot
 end
 
+local function migrateCompactToV2(enc, checksum)
+	if not (T.Replay and T.Replay.DecodeCompact and T.Replay.EncodeCompact) then
+		return nil, "replay invalid"
+	end
+	local ver = T.Replay.CompactVersion and T.Replay.CompactVersion(enc) or nil
+	if ver == T.Replay.COMPACT_VERSION then return enc, checksum, false end
+	if ver ~= 1 then return nil, "replay invalid" end
+	local rec = T.Replay.DecodeCompact(enc, remoteStageExists)
+	if not rec then return nil, "replay invalid" end
+	local newEnc = T.Replay.EncodeCompact(rec, remoteStageExists)
+	if not newEnc or #newEnc < 1 or #newEnc > LB.REPLAY_MAX_BYTES then
+		return nil, "unavailable"
+	end
+	return newEnc, LB.ChecksumHex(newEnc), true
+end
+
+local function envelopeMatchesChecksum(env, checksum)
+	if type(env) ~= "table" or not validChecksum(checksum) then return false end
+	return env.checksum == checksum or env.sourceChecksum == checksum
+end
+LB.EnvelopeMatchesChecksum = envelopeMatchesChecksum
+
+-- Small runtime-only validation cache keyed by the encoded string reference
+-- (no string copying): repeated Ensure/Query calls reuse a completed decode
+-- instead of re-decoding every cached peer/own replay payload. Bounded and
+-- never persisted; corrupting a payload changes its string/checksum.
+local validatedEnvelopes = {}
+local validatedEnvelopeCount = 0
+local function rememberValidatedEnvelope(enc, checksum, stage, diff, rec)
+	if validatedEnvelopes[enc] then return end
+	if validatedEnvelopeCount >= 64 then
+		validatedEnvelopes = {}
+		validatedEnvelopeCount = 0
+	end
+	validatedEnvelopes[enc] = {
+		checksum = checksum, stage = stage, diff = diff,
+		score = rec.score, shotKey = (rec.character or 0) * 2 + (rec.shot or 0),
+		ticks = rec.ticks,
+	}
+	validatedEnvelopeCount = validatedEnvelopeCount + 1
+end
+local function lookupValidatedEnvelope(enc, checksum, stage, diff)
+	local c = validatedEnvelopes[enc]
+	if type(c) == "table" and c.checksum == checksum and c.stage == stage and c.diff == diff then
+		return c
+	end
+	return nil
+end
+
 -- Validate a cached peer/own replay envelope { checksum, enc, at }. Encoded
 -- text must match its checksum, decode strictly, and describe the same
 -- stage/diff as the record (score may differ: that is shown as a mismatch).
-local function sanitizeReplayEnvelope(raw, stage, diff)
+-- Stored v1 payloads are re-encoded to current compact v2 when possible;
+-- an oversize re-encode is marked unavailable cleanly.
+local function sanitizeReplayEnvelope(raw, stage, diff, opts)
 	if type(raw) ~= "table" then return nil, "replay invalid" end
-	local checksum = raw.checksum
+	local origChecksum = raw.checksum
+	local checksum = origChecksum
 	local enc = raw.enc
 	if not validChecksum(checksum) or type(enc) ~= "string" then return nil, "replay invalid" end
 	if #enc < 1 or #enc > LB.REPLAY_MAX_BYTES or not validReplayChars(enc) then
@@ -230,12 +297,28 @@ local function sanitizeReplayEnvelope(raw, stage, diff)
 	end
 	if LB.ChecksumHex(enc) ~= checksum then return nil, "checksum failed" end
 	if not (T.Replay and T.Replay.DecodeCompact) then return nil, "replay invalid" end
-	local rec = T.Replay.DecodeCompact(enc, remoteStageExists)
-	if not rec then return nil, "replay invalid" end
-	if rec.stage ~= stage or rec.difficulty ~= diff then return nil, "replay invalid" end
+	local newEnc, newChecksum, migrated = migrateCompactToV2(enc, checksum)
+	if not newEnc then return nil, newChecksum or "replay invalid" end
+	enc, checksum = newEnc, newChecksum
+	local meta = lookupValidatedEnvelope(enc, checksum, stage, diff)
+	if not meta then
+		local rec = T.Replay.DecodeCompact(enc, remoteStageExists)
+		if not rec then return nil, "replay invalid" end
+		if rec.stage ~= stage or rec.difficulty ~= diff then return nil, "replay invalid" end
+		rememberValidatedEnvelope(enc, checksum, stage, diff, rec)
+		meta = validatedEnvelopes[enc]
+	end
 	local at = raw.at
 	if not isFinite(at) or at < 0 then at = 0 end
-	return { checksum = checksum, enc = enc, at = math.floor(at) }, nil
+	local env = { checksum = checksum, enc = enc, at = math.floor(at) }
+	if not (opts and opts.keepSourceChecksum == false) then
+		if validChecksum(raw.sourceChecksum) then
+			env.sourceChecksum = raw.sourceChecksum
+		elseif migrated then
+			env.sourceChecksum = origChecksum
+		end
+	end
+	return env, nil, meta
 end
 LB.SanitizeReplayEnvelope = sanitizeReplayEnvelope
 
@@ -243,17 +326,26 @@ function LB.EnforceReplayLimits(state, now)
 	now = now or nowTime()
 	local list = {}
 	local totalBytes = 0
+	local checksumCounts = {}
 	for key, entry in pairs(state.entries or {}) do
 		for _, src in ipairs(LB.BOARDS) do
 			local recs = entry[src]
 			if type(recs) == "table" then
 				for rk, rec in pairs(recs) do
 					if type(rec) == "table" and type(rec.replay) == "table" then
-						local size = type(rec.replay.enc) == "string" and #rec.replay.enc or 0
+						local env = rec.replay
+						local size = type(env.enc) == "string" and #env.enc or 0
 						totalBytes = totalBytes + size
+						local ck = env.checksum
+						if type(ck) == "string" then
+							checksumCounts[ck] = (checksumCounts[ck] or 0) + 1
+						end
+						local stale = validChecksum(rec.replayChecksum)
+							and not envelopeMatchesChecksum(env, rec.replayChecksum)
 						list[#list + 1] = {
-							rec = rec, at = (rec.replay.at or 0), size = size,
-							key = key, src = src, rk = rk,
+							rec = rec, at = (env.at or 0), size = size,
+							key = key, src = src, rk = rk, checksum = ck,
+							stale = stale,
 						}
 					end
 				end
@@ -262,7 +354,11 @@ function LB.EnforceReplayLimits(state, now)
 	end
 	if #list <= LB.MAX_CACHED_REPLAYS and totalBytes <= LB.MAX_REPLAY_CACHE_BYTES then return state end
 	table.sort(list, function(a, b)
+		if a.stale ~= b.stale then return a.stale == true end
 		if a.at ~= b.at then return a.at < b.at end
+		local ar = type(a.checksum) == "string" and (checksumCounts[a.checksum] or 0) > 1 or false
+		local br = type(b.checksum) == "string" and (checksumCounts[b.checksum] or 0) > 1 or false
+		if ar ~= br then return ar == true end
 		if a.size ~= b.size then return a.size < b.size end
 		if a.key ~= b.key then return tostring(a.key) < tostring(b.key) end
 		if a.src ~= b.src then return a.src < b.src end
@@ -443,7 +539,8 @@ local function sanitizeRecord(raw, stage, diff)
 		local envelope, err = sanitizeReplayEnvelope(raw.replay, stage, diff)
 		if envelope then out.replay = envelope
 		else out.replayError = err or "replay invalid" end
-	elseif raw.replayError == "checksum failed" or raw.replayError == "replay invalid" then
+	elseif raw.replayError == "checksum failed" or raw.replayError == "replay invalid"
+		or raw.replayError == "unavailable" then
 		out.replayError = raw.replayError
 	end
 	return out
@@ -594,7 +691,8 @@ function LB.Ensure(db)
 									if r.replay then kept.replay = r.replay end
 									if r.replayError then kept.replayError = r.replayError end
 									if ex and ex.replay and r.score == ex.score
-										and (not kept.replay) and ex.replay.checksum == kept.replayChecksum then
+										and (not kept.replay)
+										and envelopeMatchesChecksum(ex.replay, kept.replayChecksum) then
 										kept.replay = ex.replay
 										kept.replayError = nil
 									end
@@ -625,19 +723,19 @@ function LB.Ensure(db)
 							clean.unavailable = true
 							state.ownReplays[key] = clean
 						else
-							local envelope = sanitizeReplayEnvelope({
+							local envelope, verr, meta = sanitizeReplayEnvelope({
 								checksum = entry.checksum, enc = entry.enc, at = entry.updated,
-							}, stage, diff)
+							}, stage, diff, { keepSourceChecksum = false })
 							if envelope then
-								local rec = T.Replay and T.Replay.DecodeCompact and
-									T.Replay.DecodeCompact(envelope.enc, remoteStageExists)
-								if rec and rec.score == clean.score and rec.stage == stage
-									and rec.difficulty == diff
-									and ((rec.character or 0) * 2 + (rec.shot or 0)) == clean.shot then
+								if meta and meta.score == clean.score and meta.stage == stage
+									and meta.diff == diff and meta.shotKey == clean.shot then
 									clean.checksum = envelope.checksum
 									clean.enc = envelope.enc
 									state.ownReplays[key] = clean
 								end
+							elseif verr == "unavailable" then
+								clean.unavailable = true
+								state.ownReplays[key] = clean
 							end
 						end
 					end
@@ -695,7 +793,7 @@ function LB.MergeRecords(state, name, realm, class, board, records, now)
 				elseif r.score == ex.score then
 					if rc and ex.replayChecksum ~= rc then
 						ex.replayChecksum = rc
-						if not (ex.replay and ex.replay.checksum == rc) then
+						if not (ex.replay and envelopeMatchesChecksum(ex.replay, rc)) then
 							ex.replay = nil
 							ex.replayError = nil
 						end
@@ -953,13 +1051,23 @@ function LB.EncodeRecords(records, xferId, class)
 end
 
 ------------------------------------------------------------------------ runtime
+local function newQueue()
+	return { items = {}, head = 1, tail = 0 }
+end
+
 local rt = {
 	prefixRegistered = false,
 	frame = nil,
-	queue = {},
-	queueHead = 1,
-	queueTail = 0,
+	queues = { normal = newQueue(), prio = newQueue() },
 	sendTimer = 0,
+	sendWait = LB.SEND_INTERVAL,
+	sendBackoff = 0,
+	sendFailures = 0,
+	sendSuccesses = 0,
+	lastSendInterval = LB.SEND_INTERVAL,
+	lastSendOk = nil,
+	lastSendReason = nil,
+	jitterSeed = 1234567,
 	pending = {},
 	pendingCount = 0,
 	replayPending = {},
@@ -968,12 +1076,17 @@ local rt = {
 	replayCooldown = {},
 	replayReqCooldown = {},
 	replayOut = {},
+	replayOutList = {},
+	replayOutLast = nil,
+	replayFailures = {},
+	lastBroadcast = {},
 	xferSeq = 0,
 	reqSeq = 0,
 	replayReqSeq = 0,
 	respCooldown = {},
 	lastRequest = {},
 	loginDelay = nil,
+	loginBroadcastDelay = nil,
 	worldReady = false,
 	joined = false,
 	channelId = nil,
@@ -983,6 +1096,7 @@ local rt = {
 		replayRequests = 0, replaysSent = 0, replaysRecv = 0,
 		replaysStored = 0, replayChunksSent = 0, replayDropped = 0,
 		replayTimeouts = 0, replayAbandoned = 0, replayChecksumFail = 0,
+		replayCancelled = 0, sendFailed = 0,
 	},
 }
 
@@ -1006,17 +1120,19 @@ end
 
 local function apiSend(prefix, text, chatType, target)
 	local cc = getCC()
-	local ok, res
+	local ok, res, extra
 	if cc and type(cc.SendAddonMessage) == "function" then
-		ok, res = pcall(cc.SendAddonMessage, prefix, text, chatType, target)
-		return ok and res ~= false
+		ok, res, extra = pcall(cc.SendAddonMessage, prefix, text, chatType, target)
+	else
+		local fn = rawget(_G, "SendAddonMessage")
+		if type(fn) ~= "function" then return false, "unavailable" end
+		ok, res, extra = pcall(fn, prefix, text, chatType, target)
 	end
-	local fn = rawget(_G, "SendAddonMessage")
-	if type(fn) == "function" then
-		ok, res = pcall(fn, prefix, text, chatType, target)
-		return ok and res ~= false
-	end
-	return false
+	if not ok then return false, "error" end
+	if res == false then return false, "rejected" end
+	if type(res) == "string" and res ~= "" then return false, "throttled" end
+	if type(extra) == "string" and extra ~= "" then return false, "throttled" end
+	return true, res
 end
 
 local function channelFn(name)
@@ -1037,22 +1153,74 @@ local function getChannelId(name)
 	return 0
 end
 
-local function queueCount()
-	if rt.queueTail < rt.queueHead then return 0 end
-	return rt.queueTail - rt.queueHead + 1
+local function qLen(q)
+	if q.tail < q.head then return 0 end
+	return q.tail - q.head + 1
+end
+
+local function qPush(q, item)
+	if qLen(q) == 0 then
+		q.items = {}
+		q.head, q.tail = 1, 0
+	end
+	q.tail = q.tail + 1
+	q.items[q.tail] = item
+end
+
+local function qPop(q)
+	if qLen(q) == 0 then return nil end
+	local item = q.items[q.head]
+	q.items[q.head] = nil
+	if q.head == q.tail then
+		q.items = {}
+		q.head, q.tail = 1, 0
+	else
+		q.head = q.head + 1
+	end
+	return item
+end
+
+local function normalCount() return qLen(rt.queues.normal) end
+local function prioCount() return qLen(rt.queues.prio) end
+local function queueCount() return normalCount() + prioCount() end
+local function hasWork() return queueCount() > 0 or #rt.replayOutList > 0 end
+
+-- Runtime PRNG for deterministic bounded jitter (small send pacing jitter and
+-- the 0-10 s initial login best-broadcast spread).
+local function nextRandom()
+	rt.jitterSeed = (rt.jitterSeed * 1103515245 + 12345) % 2147483648
+	return rt.jitterSeed / 2147483648
+end
+
+local function nextSendInterval()
+	local base = LB.SEND_INTERVAL * (2 ^ rt.sendBackoff)
+	local factor = 1 + (nextRandom() * 2 - 1) * LB.SEND_JITTER
+	return base * factor
+end
+
+local function wakeSend()
+	if not hasWork() then return end
+	if rt.sendBackoff == 0 then
+		if rt.sendWait < LB.SEND_INTERVAL then rt.sendWait = LB.SEND_INTERVAL end
+		rt.sendTimer = rt.sendWait
+	else
+		rt.sendWait = nextSendInterval()
+		rt.sendTimer = 0
+	end
 end
 
 local function updateTicker()
 	if not rt.frame then return end
 	if queueCount() > 0 or rt.pendingCount > 0 or rt.replayPendingCount > 0
-		or rt.loginDelay ~= nil or next(rt.replayWaiting) ~= nil then
+		or rt.loginDelay ~= nil or rt.loginBroadcastDelay ~= nil
+		or next(rt.replayWaiting) ~= nil or #rt.replayOutList > 0 then
 		if not rt.frame:IsShown() then rt.frame:Show() end
 	else
 		if rt.frame:IsShown() then rt.frame:Hide() end
 	end
 end
 
-local function enqueue(board, text)
+local function enqueue(board, text, priority, meta)
 	if type(text) ~= "string" or #text == 0 or #text > LB.MAX_MESSAGE then
 		rt.stats.dropped = rt.stats.dropped + 1
 		return false
@@ -1071,14 +1239,13 @@ local function enqueue(board, text)
 		rt.stats.dropped = rt.stats.dropped + 1
 		return false
 	end
-	local wasEmpty = queueCount() == 0
-	if wasEmpty then
-		rt.queue = {}
-		rt.queueHead, rt.queueTail = 1, 0
-	end
-	rt.queueTail = rt.queueTail + 1
-	rt.queue[rt.queueTail] = { board = board, target = target, channel = channelArg, text = text }
-	if wasEmpty and rt.sendTimer < LB.SEND_INTERVAL then rt.sendTimer = LB.SEND_INTERVAL end
+	local wasIdle = not hasWork()
+	local q = priority and rt.queues.prio or rt.queues.normal
+	qPush(q, {
+		board = board, target = target, channel = channelArg, text = text,
+		priority = priority == true, meta = meta,
+	})
+	if wasIdle then wakeSend() end
 	updateTicker()
 	return true
 end
@@ -1099,8 +1266,45 @@ local function queueSpace()
 	return LB.MAX_QUEUE - queueCount()
 end
 
--- Split a compact ASCII replay payload into bounded RPL addon messages:
--- FPTT|1|RPL|<xferId>|<seq>|<count>|<fnv8>|<payload>
+function LB.ReplayChunkCapacity(xferId, checksum, seq, count)
+	if type(xferId) ~= "string" or not validChecksum(checksum) then return nil end
+	if type(seq) ~= "number" or type(count) ~= "number" then return nil end
+	local header = replayChunkHeaderWidth(xferId, checksum, seq, count)
+	local cap = LB.MAX_MESSAGE - header
+	if cap < 1 then return nil end
+	return cap
+end
+
+-- Build one bounded RPL addon message with the real header width:
+-- FPTT|<proto>|RPL|<xferId>|<seq>|<count>|<fnv8>|<payload>
+function LB.EncodeReplayChunk(encoded, checksum, xferId, seq, count)
+	if type(encoded) ~= "string" or #encoded < 1 or #encoded > LB.REPLAY_MAX_BYTES then
+		return nil, "replay too large or empty"
+	end
+	if not validReplayChars(encoded) then return nil, "invalid replay payload" end
+	if not validChecksum(checksum) then return nil, "invalid checksum" end
+	if type(xferId) ~= "string" or not parseId(xferId) then return nil, "invalid xfer id" end
+	if not isInt(seq) or not isInt(count) or count < 1 or count > LB.REPLAY_MAX_CHUNKS
+		or seq < 1 or seq > count then
+		return nil, "invalid chunk position"
+	end
+	local headerWidth = replayChunkHeaderWidth(xferId, checksum, seq, count)
+	local capacity = LB.MAX_MESSAGE - headerWidth
+	if capacity < 1 then return nil, "chunk header too large" end
+	local first = (seq - 1) * LB.REPLAY_CHUNK_PAYLOAD + 1
+	local last = math.min(#encoded, first + LB.REPLAY_CHUNK_PAYLOAD - 1)
+	local payload = encoded:sub(first, last)
+	if #payload > capacity then return nil, "chunk too large" end
+	local header = string.format("%s|%d|RPL|%s|%d|%d|%s|",
+		LB.PREFIX, LB.PROTOCOL, xferId, seq, count, checksum)
+	if #header ~= headerWidth then return nil, "chunk header mismatch" end
+	local msg = header .. payload
+	if #msg > LB.MAX_MESSAGE then return nil, "chunk too large" end
+	return msg
+end
+
+-- Split a compact ASCII replay payload into bounded RPL addon messages
+-- (full message <= 255 bytes including the computed header).
 function LB.EncodeReplayChunks(encoded, checksum, xferId)
 	if type(encoded) ~= "string" or #encoded < 1 or #encoded > LB.REPLAY_MAX_BYTES then
 		return nil, "replay too large or empty"
@@ -1112,11 +1316,8 @@ function LB.EncodeReplayChunks(encoded, checksum, xferId)
 	if count < 1 or count > LB.REPLAY_MAX_CHUNKS then return nil, "too many chunks" end
 	local messages = {}
 	for seq = 1, count do
-		local first = (seq - 1) * LB.REPLAY_CHUNK_PAYLOAD + 1
-		local last = math.min(#encoded, first + LB.REPLAY_CHUNK_PAYLOAD - 1)
-		local msg = string.format("%s|%d|RPL|%s|%d|%d|%s|%s",
-			LB.PREFIX, LB.PROTOCOL, xferId, seq, count, checksum, encoded:sub(first, last))
-		if #msg > LB.MAX_MESSAGE then return nil, "chunk too large" end
+		local msg, err = LB.EncodeReplayChunk(encoded, checksum, xferId, seq, count)
+		if not msg then return nil, err or "chunk too large" end
 		messages[seq] = msg
 	end
 	return messages
@@ -1157,10 +1358,26 @@ function LB.LeaveServerChannel()
 	rt.channelId = nil
 end
 
+local function removeReplayOut(senderKey)
+	if rt.replayOut[senderKey] then rt.replayOut[senderKey] = nil end
+	for i = 1, #rt.replayOutList do
+		if rt.replayOutList[i] == senderKey then
+			table.remove(rt.replayOutList, i)
+			break
+		end
+	end
+	if rt.replayOutLast == senderKey then rt.replayOutLast = nil end
+end
+
 local function clearOutgoing()
-	rt.queue = {}
-	rt.queueHead, rt.queueTail = 1, 0
+	rt.queues.normal = newQueue()
+	rt.queues.prio = newQueue()
 	rt.sendTimer = 0
+	rt.sendWait = LB.SEND_INTERVAL
+	rt.sendBackoff = 0
+	rt.lastSendInterval = LB.SEND_INTERVAL
+	rt.lastSendOk = nil
+	rt.lastSendReason = nil
 	rt.pending = {}
 	rt.pendingCount = 0
 	rt.replayPending = {}
@@ -1169,11 +1386,28 @@ local function clearOutgoing()
 	rt.replayCooldown = {}
 	rt.replayReqCooldown = {}
 	rt.replayOut = {}
+	rt.replayOutList = {}
+	rt.replayOutLast = nil
+	rt.replayFailures = {}
 	rt.loginDelay = nil
+	rt.loginBroadcastDelay = nil
+end
+
+local function hasOwnBestRecords()
+	for stage = 1, LB.MAX_STAGE do
+		local firstDiff, lastDiff = 0, 3
+		if stage == 7 then firstDiff, lastDiff = 4, 4 end
+		for diff = firstDiff, lastDiff do
+			local score, shot = LB.OwnBestForStageDiff(stage, diff)
+			if score > 0 and shot ~= nil then return true end
+		end
+	end
+	return false
 end
 
 function LB.OnLogout()
 	clearOutgoing()
+	rt.lastBroadcast = {}
 	rt.respCooldown = {}
 	rt.lastRequest = {}
 	rt.worldReady = false
@@ -1187,6 +1421,9 @@ function LB.OnLoginWorld()
 	if LB.ShareEnabled() then
 		LB.JoinServerChannel()
 		rt.loginDelay = LB.REQUEST_DELAY
+		if hasOwnBestRecords() then
+			rt.loginBroadcastDelay = nextRandom() * LB.LOGIN_BROADCAST_JITTER
+		end
 		updateTicker()
 	else
 		LB.LeaveServerChannel()
@@ -1215,6 +1452,9 @@ function LB.OnShareChanged()
 	if LB.ShareEnabled() then
 		LB.JoinServerChannel()
 		rt.loginDelay = LB.REQUEST_DELAY
+		if hasOwnBestRecords() then
+			rt.loginBroadcastDelay = nextRandom() * LB.LOGIN_BROADCAST_JITTER
+		end
 		updateTicker()
 	else
 		clearOutgoing()
@@ -1255,13 +1495,49 @@ function LB.SendRecords(board, records)
 	return queued
 end
 
-function LB.BroadcastBest(stage, diff)
+local function recordSignatureModified(stage, diff, rec, now)
+	local key = tostring(stage) .. ":" .. tostring(diff)
+	rt.lastBroadcast[key] = {
+		score = rec.score, shot = rec.shot, checksum = rec.replayChecksum,
+		at = now or nowTime(),
+	}
+end
+
+function LB.BroadcastAllBest(force)
+	if not LB.ShareEnabled() then return false end
+	local records = LB.BuildOwnRecords()
+	if #records == 0 then return false end
+	local picked = {}
+	for i = 1, #records do
+		local r = records[i]
+		local key = tostring(r.stage) .. ":" .. tostring(r.diff)
+		local last = rt.lastBroadcast[key]
+		if force or not last or r.score > last.score then
+			picked[#picked + 1] = r
+		end
+	end
+	if #picked == 0 then return false end
+	local a = LB.SendRecords("guild", picked)
+	local b = LB.SendRecords("server", picked)
+	if a or b then
+		local now = nowTime()
+		for i = 1, #picked do
+			recordSignatureModified(picked[i].stage, picked[i].diff, picked[i], now)
+		end
+	end
+	return a or b
+end
+
+function LB.BroadcastBest(stage, diff, force)
 	if not LB.ShareEnabled() then return false end
 	stage = tonumber(stage)
 	diff = LB.DifficultyIndex(diff)
 	if not stage or not diff or not validStageDiff(stage, diff) then return false end
 	local score, shot = LB.OwnBestForStageDiff(stage, diff)
 	if score <= 0 or shot == nil then return false end
+	local key = tostring(stage) .. ":" .. tostring(diff)
+	local last = rt.lastBroadcast[key]
+	if not force and last and last.score >= score then return false, "unchanged" end
 	local own = LB.SyncOwnReplay(stage, diff)
 	local rec = { shot = shot, stage = stage, diff = diff, score = score }
 	if own and own.score == score and own.shot == shot and type(own.enc) == "string"
@@ -1271,6 +1547,7 @@ function LB.BroadcastBest(stage, diff)
 	local records = { rec }
 	local a = LB.SendRecords("guild", records)
 	local b = LB.SendRecords("server", records)
+	if a or b then recordSignatureModified(stage, diff, rec) end
 	return a or b
 end
 
@@ -1281,14 +1558,113 @@ function LB.OnScoreRecorded(result)
 	if not stage or stage < 1 or stage > LB.MAX_STAGE then return false end
 	local diff = LB.DifficultyIndex(result.difficulty)
 	if not diff or not validStageDiff(stage, diff) then return false end
+	local best, shot = LB.OwnBestForStageDiff(stage, diff)
+	if best <= 0 or shot == nil then return false end
+	-- Only broadcast when the run improved (or matched) the stage/diff best;
+	-- non-improving top-10 entries do not re-broadcast the old best.
+	if type(result.score) == "number" and result.score < best then return false end
 	LB.SyncOwnReplay(stage, diff)
 	return LB.BroadcastBest(stage, diff)
 end
 
+local function failureKey(board, key, stage, diff)
+	return tostring(board) .. "|" .. tostring(key) .. "|" .. tostring(stage) .. ":" .. tostring(diff)
+end
+
+local function failureLabel(reason)
+	if reason == "checksum" or reason == "checksum failed" then return "checksum failed" end
+	if reason == "oversize" or reason == "replay too large" then return "replay too large" end
+	if reason == "timeout" then return "timeout" end
+	if reason == "cancelled" then return "cancelled" end
+	if reason == "invalid" or reason == "incomplete" or reason == "mismatch"
+		or reason == "replay invalid" then
+		return "replay invalid"
+	end
+	return tostring(reason or "failed")
+end
+
+local function setFetchFailure(board, key, stage, diff, reason, now)
+	if not validBoard(board) or type(key) ~= "string" then return end
+	rt.replayFailures[failureKey(board, key, stage, diff)] = {
+		reason = failureLabel(reason), raw = reason, at = now or nowTime(),
+	}
+end
+
+function LB.GetReplayFailure(board, key, stage, diff)
+	if not validBoard(board) or type(key) ~= "string"
+		or not isInt(stage) or not isInt(diff) or not validStageDiff(stage, diff) then
+		return nil
+	end
+	local f = rt.replayFailures[failureKey(board, key, stage, diff)]
+	if type(f) == "table" then return f.reason, f.at end
+	return nil
+end
+
+function LB.GetReplayFetchState()
+	local now = nowTime()
+	local activeKey, wait = nil, nil
+	for key, w in pairs(rt.replayWaiting) do
+		if type(w) == "table" and (now - (w.at or now)) <= LB.REPLAY_REQUEST_TIMEOUT then
+			activeKey, wait = key, w
+			break
+		end
+	end
+	if not wait then return { active = false } end
+	local pg = nil
+	for _, p in pairs(rt.replayPending) do
+		if p.senderKey == activeKey then pg = p; break end
+	end
+	return {
+		active = true, key = activeKey, name = wait.name, realm = wait.realm,
+		board = wait.board, stage = wait.stage, diff = wait.diff,
+		reqId = wait.reqId, at = wait.at,
+		got = pg and pg.got or wait.got or 0,
+		count = pg and pg.count or wait.count or 0,
+		bytes = pg and pg.bytes or wait.bytes or 0,
+		receiving = pg ~= nil,
+	}
+end
+
+-- Cancel the single active viewer replay fetch (waiting request and/or
+-- partial reassembly). The failed target gets a retryable cancelled marker.
+function LB.CancelReplayFetch()
+	local now = nowTime()
+	local cancelled = false
+	local pkeys = {}
+	for pkey, pg in pairs(rt.replayPending) do
+		if type(pg) == "table" then
+			setFetchFailure(pg.board, pg.senderKey, pg.stage, pg.diff, "cancelled", now)
+			if pg.senderKey then rt.replayWaiting[pg.senderKey] = nil end
+		end
+		pkeys[#pkeys + 1] = pkey
+	end
+	for i = 1, #pkeys do
+		rt.replayPending[pkeys[i]] = nil
+		rt.replayPendingCount = rt.replayPendingCount - 1
+		cancelled = true
+	end
+	local wkeys = {}
+	for key, wait in pairs(rt.replayWaiting) do
+		if type(wait) == "table" then
+			setFetchFailure(wait.board, key, wait.stage, wait.diff, "cancelled", now)
+			cancelled = true
+		end
+		wkeys[#wkeys + 1] = key
+	end
+	for i = 1, #wkeys do rt.replayWaiting[wkeys[i]] = nil end
+	if cancelled then
+		rt.stats.replayCancelled = rt.stats.replayCancelled + 1
+		if LB.OnChanged then pcall(LB.OnChanged) end
+	end
+	updateTicker()
+	return cancelled
+end
+
 -- Ask a peer (by name/realm) for the compact replay attached to their
--- stage/difficulty best. Requests are throttled, queued through the normal
--- outgoing ticker, and only accepted back while the request is live.
-function LB.RequestReplay(board, name, realm, stage, diff)
+-- stage/difficulty best. Only one viewer fetch may be active at a time;
+-- requests are throttled/queued through the normal outgoing ticker and only
+-- accepted back while the request is live.
+function LB.RequestReplay(board, name, realm, stage, diff, force)
 	if not LB.ShareEnabled() then return false, "sharing off" end
 	if not validBoard(board) then return false, "bad board" end
 	local targetName = cleanText(name, LB.MAX_NAME, nil)
@@ -1301,12 +1677,23 @@ function LB.RequestReplay(board, name, realm, stage, diff)
 	end
 	local now = nowTime()
 	local targetKey = targetName:lower() .. "|" .. targetRealm:lower()
+	local staleWaiting = {}
+	for key, wait in pairs(rt.replayWaiting) do
+		if now - (wait.at or now) > LB.REPLAY_REQUEST_TIMEOUT then
+			staleWaiting[#staleWaiting + 1] = key
+		end
+	end
+	for i = 1, #staleWaiting do rt.replayWaiting[staleWaiting[i]] = nil end
 	local waiting = rt.replayWaiting[targetKey]
 	if waiting and (now - (waiting.at or now)) <= LB.REPLAY_REQUEST_TIMEOUT then
 		return false, "already pending"
 	end
+	for key in pairs(rt.replayWaiting) do
+		if key ~= targetKey then return false, "fetch busy" end
+	end
+	if rt.replayPendingCount > 0 then return false, "fetch busy" end
 	local last = rt.replayReqCooldown[targetKey]
-	if last and (now - last) < 1 then return false, "throttled" end
+	if not force and last and (now - last) < 1 then return false, "throttled" end
 	if board == "server" then LB.JoinServerChannel() end
 	local reqId = nextReplayReqId()
 	local msg = string.format("%s|%d|RREQ|%s|%s|%s|%d|%d",
@@ -1316,47 +1703,116 @@ function LB.RequestReplay(board, name, realm, stage, diff)
 	rt.replayWaiting[targetKey] = {
 		name = targetName, realm = targetRealm, stage = stage, diff = diff,
 		board = board, at = now, reqId = reqId,
+		got = 0, count = 0, bytes = 0, state = "requesting",
 	}
+	rt.replayFailures[failureKey(board, targetKey, stage, diff)] = nil
 	rt.stats.replayRequests = rt.stats.replayRequests + 1
+	if LB.OnChanged then pcall(LB.OnChanged) end
 	return true, nil, reqId
 end
 
--- Queue an owner's replay response for one RREQ. All chunks are queued in
--- one go only when the bounded outgoing queue has room; otherwise the
--- transfer is abandoned (never partially queued).
+-- Create one active outbound replay transfer for one requester. Chunks are
+-- produced lazily in round-robin order by the send loop (never all queued at
+-- once) so one requester cannot flood the outgoing queue.
 local function serveOwnReplay(board, senderKey, stage, diff)
-	local enc
+	if rt.replayOut[senderKey] then return false, "active transfer" end
+	if #rt.replayOutList >= LB.MAX_REPLAY_OUT then
+		rt.stats.replayAbandoned = rt.stats.replayAbandoned + 1
+		return false, "busy"
+	end
 	local rec, state = LB.GetOwnReplayFor(stage, diff)
 	if rec then
 		local st = LB.GetState()
 		local ex = type(st.ownReplays) == "table" and st.ownReplays[tostring(stage) .. ":" .. tostring(diff)] or nil
-		if ex and ex.score == rec.score and ex.shot ~= nil and type(ex.enc) == "string" then
-			enc = ex.enc
-			local checksum = ex.checksum
-			local xferId = nextXferId()
-			local msgs = LB.EncodeReplayChunks(enc, checksum, xferId)
-			if msgs then
-				if queueSpace() < #msgs then
-					rt.stats.replayAbandoned = rt.stats.replayAbandoned + 1
-					return false, "queue full"
+		if ex and ex.score == rec.score and ex.shot ~= nil and type(ex.enc) == "string"
+			and validChecksum(ex.checksum) then
+			local enc, checksum = ex.enc, ex.checksum
+			local count = math.ceil(#enc / LB.REPLAY_CHUNK_PAYLOAD)
+			if count >= 1 and count <= LB.REPLAY_MAX_CHUNKS then
+				local xferId = nextXferId()
+				local probe = LB.EncodeReplayChunk(enc, checksum, xferId, 1, count)
+				if probe then
+					local idle = not hasWork()
+					local now = nowTime()
+					local tr = {
+						senderKey = senderKey, board = board, xferId = xferId,
+						encoded = enc, checksum = checksum, count = count,
+						nextSeq = 1, created = now, updated = now,
+						stage = stage, diff = diff,
+					}
+					rt.replayOut[senderKey] = tr
+					rt.replayOutList[#rt.replayOutList + 1] = senderKey
+					if idle then wakeSend() end
+					rt.stats.replaysSent = rt.stats.replaysSent + 1
+					updateTicker()
+					return true
 				end
-				for i = 1, #msgs do
-					if not enqueue(board, msgs[i]) then
-						rt.stats.replayAbandoned = rt.stats.replayAbandoned + 1
-						return false, "enqueue failed"
-					end
-				end
-				rt.replayOut[senderKey] = {
-					xferId = xferId, chunks = #msgs,
-					untilAt = nowTime() + #msgs * LB.SEND_INTERVAL,
-				}
-				rt.stats.replaysSent = rt.stats.replaysSent + 1
-				rt.stats.replayChunksSent = rt.stats.replayChunksSent + #msgs
-				return true
 			end
 		end
 	end
 	return false, state or "unavailable"
+end
+
+local function pickReplayOut()
+	local list = rt.replayOutList
+	if #list == 0 then return nil end
+	local startIdx = 1
+	if rt.replayOutLast then
+		for i = 1, #list do
+			if list[i] == rt.replayOutLast then startIdx = i + 1; break end
+		end
+	end
+	if startIdx > #list then startIdx = 1 end
+	for offset = 0, #list - 1 do
+		local idx = ((startIdx - 1 + offset) % #list) + 1
+		local key = list[idx]
+		local tr = rt.replayOut[key]
+		if tr and tr.nextSeq <= tr.count then
+			rt.replayOutLast = key
+			return tr
+		end
+	end
+	return nil
+end
+
+local function pumpReplayOutChunk()
+	if prioCount() > 0 then return end
+	if #rt.replayOutList == 0 then return end
+	local tr = pickReplayOut()
+	if not tr then return end
+	local msg = LB.EncodeReplayChunk(tr.encoded, tr.checksum, tr.xferId, tr.nextSeq, tr.count)
+	if not msg then
+		removeReplayOut(tr.senderKey)
+		rt.stats.replayAbandoned = rt.stats.replayAbandoned + 1
+		return
+	end
+	local meta = { transfer = true, senderKey = tr.senderKey, seq = tr.nextSeq }
+	enqueue(tr.board, msg, true, meta)
+end
+
+local function advanceReplayOut(meta, now)
+	local tr = rt.replayOut[meta.senderKey]
+	if not tr or tr.nextSeq ~= meta.seq then return end
+	tr.nextSeq = tr.nextSeq + 1
+	tr.updated = now
+	rt.stats.replayChunksSent = rt.stats.replayChunksSent + 1
+	if tr.nextSeq > tr.count then removeReplayOut(meta.senderKey) end
+end
+
+local function expireReplayOuts(now)
+	if #rt.replayOutList == 0 then return end
+	local expired = {}
+	for i = 1, #rt.replayOutList do
+		local key = rt.replayOutList[i]
+		local tr = rt.replayOut[key]
+		if tr and (now - (tr.updated or tr.created or now)) > LB.REPLAY_TRANSFER_EXPIRY then
+			expired[#expired + 1] = key
+		end
+	end
+	for i = 1, #expired do
+		removeReplayOut(expired[i])
+		rt.stats.replayAbandoned = rt.stats.replayAbandoned + 1
+	end
 end
 
 local function dropReplayPending(key, reason)
@@ -1364,10 +1820,14 @@ local function dropReplayPending(key, reason)
 	if not pg then return false end
 	rt.replayPending[key] = nil
 	rt.replayPendingCount = rt.replayPendingCount - 1
-	if pg.senderKey then rt.replayWaiting[pg.senderKey] = nil end
+	if pg.senderKey then
+		rt.replayWaiting[pg.senderKey] = nil
+		setFetchFailure(pg.board, pg.senderKey, pg.stage, pg.diff, reason)
+	end
 	rt.stats.replayDropped = rt.stats.replayDropped + 1
 	if reason == "checksum" then rt.stats.replayChecksumFail = rt.stats.replayChecksumFail + 1 end
 	rt.stats.dropped = rt.stats.dropped + 1
+	if LB.OnChanged then pcall(LB.OnChanged) end
 	return true
 end
 
@@ -1400,9 +1860,25 @@ local function finishReplayPending(key, now)
 		dropReplayPending(key, "invalid")
 		return false
 	end
+	-- Stored payloads are always current compact v2; a v1 payload from an
+	-- older peer is re-encoded on store and keeps its original advertised
+	-- checksum as sourceChecksum for merge matching.
+	local storedEnc, storedChecksum, storedSource = enc, pg.checksum, nil
+	local ver = T.Replay.CompactVersion and T.Replay.CompactVersion(enc) or nil
+	if ver ~= T.Replay.COMPACT_VERSION then
+		local newEnc = T.Replay.EncodeCompact(rec, remoteStageExists)
+		if not newEnc or #newEnc > LB.REPLAY_MAX_BYTES then
+			dropReplayPending(key, "oversize")
+			return false
+		end
+		storedEnc = newEnc
+		storedChecksum = LB.ChecksumHex(newEnc)
+		storedSource = pg.checksum
+	end
 	rt.replayPending[key] = nil
 	rt.replayPendingCount = rt.replayPendingCount - 1
 	rt.replayWaiting[pg.senderKey] = nil
+	rt.replayFailures[failureKey(pg.board, pg.senderKey, pg.stage, pg.diff)] = nil
 	local state = LB.GetState()
 	local entry = state.entries[pg.senderKey]
 	local recs = type(entry) == "table" and entry[pg.board] or nil
@@ -1411,9 +1887,12 @@ local function finishReplayPending(key, now)
 	if type(target) ~= "table" then
 		rt.stats.replayDropped = rt.stats.replayDropped + 1
 		rt.stats.dropped = rt.stats.dropped + 1
+		setFetchFailure(pg.board, pg.senderKey, pg.stage, pg.diff, "replay invalid", now)
 		return false
 	end
-	target.replay = { checksum = pg.checksum, enc = enc, at = now or nowTime() }
+	local env = { checksum = storedChecksum, enc = storedEnc, at = now or nowTime() }
+	if storedSource and storedSource ~= storedChecksum then env.sourceChecksum = storedSource end
+	target.replay = env
 	target.replayError = nil
 	target.replayChecksum = pg.checksum
 	LB.EnforceReplayLimits(state, now or nowTime())
@@ -1537,19 +2016,7 @@ local function handleAddonMessage(prefix, text, channel, sender, target, zoneCha
 		if not ownKey or targetKey ~= ownKey then return end
 		local last = rt.replayCooldown[senderKey]
 		if last and (now - last) < LB.REPLAY_COOLDOWN then return end
-		local out = rt.replayOut[senderKey]
-		if out then
-			if out.untilAt and now < out.untilAt then return end
-			if out.xferId then
-				local marker = "|RPL|" .. tostring(out.xferId) .. "|"
-				for qi = rt.queueHead, rt.queueTail do
-					local item = rt.queue[qi]
-					if item and type(item.text) == "string" and item.text:find(marker, 1, true) then
-						return
-					end
-				end
-			end
-		end
+		if rt.replayOut[senderKey] then return end
 		rt.replayCooldown[senderKey] = now
 		serveOwnReplay(board, senderKey, stage, diff)
 		return
@@ -1577,7 +2044,10 @@ local function handleAddonMessage(prefix, text, channel, sender, target, zoneCha
 		end
 		if now - (wait.at or now) > LB.REPLAY_REQUEST_TIMEOUT then
 			rt.replayWaiting[senderKey] = nil
+			setFetchFailure(board, senderKey, wait.stage, wait.diff, "timeout", now)
+			rt.stats.replayTimeouts = rt.stats.replayTimeouts + 1
 			rt.stats.dropped = rt.stats.dropped + 1
+			if LB.OnChanged then pcall(LB.OnChanged) end
 			return
 		end
 		wait.at = now
@@ -1616,8 +2086,15 @@ local function handleAddonMessage(prefix, text, channel, sender, target, zoneCha
 			pg.got = pg.got + 1
 		end
 		pg.updated = now
+		wait.got = pg.got
+		wait.count = pg.count
+		wait.bytes = pg.bytes
+		wait.state = pg.got > 0 and "receiving" or "requesting"
 		if pg.got == pg.count then
-			finishReplayPending(pkey, now)
+			local ok = finishReplayPending(pkey, now)
+			if not ok and LB.OnChanged then pcall(LB.OnChanged) end
+		elseif LB.OnChanged then
+			pcall(LB.OnChanged)
 		end
 		updateTicker()
 		return
@@ -1700,6 +2177,19 @@ function LB.OnAddonMessage(prefix, text, channel, sender, ...)
 	end
 end
 
+local function popNextQueueItem()
+	while prioCount() > 0 do
+		local item = qPop(rt.queues.prio)
+		if item then
+			if not (item.meta and item.meta.transfer) then return item end
+			local tr = rt.replayOut[item.meta.senderKey]
+			if tr and tr.nextSeq == item.meta.seq then return item end
+		end
+	end
+	if normalCount() > 0 then return qPop(rt.queues.normal) end
+	return nil
+end
+
 function LB.ProcessTick(elapsed)
 	elapsed = tonumber(elapsed) or 0
 	if elapsed < 0 then elapsed = 0 end
@@ -1711,6 +2201,13 @@ function LB.ProcessTick(elapsed)
 				LB.RequestSync("guild", true)
 				LB.RequestSync("server", true)
 			end
+		end
+	end
+	if rt.loginBroadcastDelay ~= nil then
+		rt.loginBroadcastDelay = rt.loginBroadcastDelay - elapsed
+		if rt.loginBroadcastDelay <= 0 then
+			rt.loginBroadcastDelay = nil
+			if LB.ShareEnabled() then LB.BroadcastAllBest() end
 		end
 	end
 	if rt.pendingCount > 0 then
@@ -1725,6 +2222,7 @@ function LB.ProcessTick(elapsed)
 			rt.stats.dropped = rt.stats.dropped + 1
 		end
 	end
+	local replayChanged = false
 	if rt.replayPendingCount > 0 or next(rt.replayWaiting) ~= nil then
 		local now = nowTime()
 		local expired = {}
@@ -1732,10 +2230,9 @@ function LB.ProcessTick(elapsed)
 			if now - (pg.updated or now) > LB.REASSEMBLY_TIMEOUT then expired[#expired + 1] = key end
 		end
 		for i = 1, #expired do
-			local pg = rt.replayPending[expired[i]]
-			if pg and pg.senderKey then rt.replayWaiting[pg.senderKey] = nil end
 			dropReplayPending(expired[i], "timeout")
 			rt.stats.replayTimeouts = rt.stats.replayTimeouts + 1
+			replayChanged = true
 		end
 		local stale = {}
 		for senderKey, wait in pairs(rt.replayWaiting) do
@@ -1743,31 +2240,57 @@ function LB.ProcessTick(elapsed)
 				stale[#stale + 1] = senderKey
 			end
 		end
-		for i = 1, #stale do rt.replayWaiting[stale[i]] = nil end
+		for i = 1, #stale do
+			local wait = rt.replayWaiting[stale[i]]
+			if wait then setFetchFailure(wait.board, stale[i], wait.stage, wait.diff, "timeout", now) end
+			rt.replayWaiting[stale[i]] = nil
+			rt.stats.replayTimeouts = rt.stats.replayTimeouts + 1
+			replayChanged = true
+		end
+		if replayChanged and LB.OnChanged then pcall(LB.OnChanged) end
 	end
-	local qcount = queueCount()
-	if qcount > 0 then
+	expireReplayOuts(nowTime())
+	pumpReplayOutChunk()
+	if hasWork() then
 		rt.sendTimer = rt.sendTimer + elapsed
-		if rt.sendTimer >= LB.SEND_INTERVAL then
+		local wait = rt.sendWait
+		if wait <= 0 then wait = LB.SEND_INTERVAL end
+		if rt.sendTimer >= wait then
 			rt.sendTimer = 0
-			local item = nil
-			if qcount == 1 then
-				item = rt.queue[rt.queueHead]
-				rt.queue = {}
-				rt.queueHead, rt.queueTail = 1, 0
-			else
-				item = rt.queue[rt.queueHead]
-				rt.queue[rt.queueHead] = nil
-				rt.queueHead = rt.queueHead + 1
-			end
+			local item = popNextQueueItem()
 			if item then
-				local ok = apiSend(LB.PREFIX, item.text, item.target, item.channel)
-				if ok then rt.stats.sent = rt.stats.sent + 1
-				else rt.stats.dropped = rt.stats.dropped + 1 end
+				local ok, reason = apiSend(LB.PREFIX, item.text, item.target, item.channel)
+				local now = nowTime()
+				if ok then
+					rt.stats.sent = rt.stats.sent + 1
+					rt.sendSuccesses = rt.sendSuccesses + 1
+					if rt.sendBackoff > 0 then rt.sendBackoff = rt.sendBackoff - 1 end
+					rt.lastSendOk = true
+					rt.lastSendReason = nil
+					if item.meta and item.meta.transfer then
+						advanceReplayOut(item.meta, now)
+					end
+				else
+					rt.stats.dropped = rt.stats.dropped + 1
+					rt.stats.sendFailed = rt.stats.sendFailed + 1
+					rt.sendFailures = rt.sendFailures + 1
+					rt.lastSendOk = false
+					rt.lastSendReason = reason
+					if rt.sendBackoff < LB.SEND_BACKOFF_MAX_LEVEL then
+						rt.sendBackoff = rt.sendBackoff + 1
+					end
+				end
+				rt.sendWait = nextSendInterval()
+				rt.lastSendInterval = rt.sendWait
+			else
+				rt.sendWait = nextSendInterval()
+				rt.lastSendInterval = rt.sendWait
 			end
 		end
 	else
 		rt.sendTimer = 0
+		local base = LB.SEND_INTERVAL * (2 ^ rt.sendBackoff)
+		if rt.sendWait ~= base then rt.sendWait = base end
 	end
 	updateTicker()
 end
@@ -1805,6 +2328,7 @@ function LB._GetStats()
 		queued = queueCount(), pending = rt.pendingCount,
 		joined = rt.joined == true, channelId = rt.channelId,
 		loginDelay = rt.loginDelay,
+		loginBroadcastDelay = rt.loginBroadcastDelay,
 		tickerShown = rt.frame ~= nil and rt.frame:IsShown(),
 		replayRequests = rt.stats.replayRequests,
 		replaysSent = rt.stats.replaysSent,
@@ -1815,8 +2339,19 @@ function LB._GetStats()
 		replayTimeouts = rt.stats.replayTimeouts,
 		replayAbandoned = rt.stats.replayAbandoned,
 		replayChecksumFail = rt.stats.replayChecksumFail,
+		replayCancelled = rt.stats.replayCancelled,
 		replayPending = rt.replayPendingCount,
 		replayWaiting = (next(rt.replayWaiting) ~= nil) and true or false,
+		replayOutActive = #rt.replayOutList,
+		replayFetch = LB.GetReplayFetchState(),
+		sendBackoff = rt.sendBackoff,
+		sendFailures = rt.sendFailures,
+		sendSuccesses = rt.sendSuccesses,
+		lastSendInterval = rt.lastSendInterval,
+		sendWait = rt.sendWait,
+		lastSendOk = rt.lastSendOk,
+		lastSendReason = rt.lastSendReason,
+		jitterSeed = rt.jitterSeed,
 	}
 end
 
@@ -1824,11 +2359,31 @@ function LB._GetReplayPendingCount()
 	return rt.replayPendingCount
 end
 
+function LB._GetReplayOutState()
+	local out = {}
+	for i = 1, #rt.replayOutList do
+		local key = rt.replayOutList[i]
+		local tr = rt.replayOut[key]
+		if tr then
+			out[#out + 1] = {
+				senderKey = key, xferId = tr.xferId, board = tr.board,
+				nextSeq = tr.nextSeq, count = tr.count,
+				stage = tr.stage, diff = tr.diff, updated = tr.updated,
+			}
+		end
+	end
+	return out
+end
+
 function LB._GetQueue()
 	local out = {}
-	for i = rt.queueHead, rt.queueTail do
-		if rt.queue[i] then out[#out + 1] = rt.queue[i].text end
+	local function add(q)
+		for i = q.head, q.tail do
+			if q.items[i] then out[#out + 1] = q.items[i].text end
+		end
 	end
+	add(rt.queues.prio)
+	add(rt.queues.normal)
 	return out
 end
 
@@ -1840,8 +2395,9 @@ function LB._GetTickerFrame()
 	return rt.frame
 end
 
-function LB._ResetRuntimeForTests()
+function LB._ResetRuntimeForTests(seed)
 	clearOutgoing()
+	rt.lastBroadcast = {}
 	rt.respCooldown = {}
 	rt.lastRequest = {}
 	rt.worldReady = false
@@ -1850,6 +2406,16 @@ function LB._ResetRuntimeForTests()
 	rt.xferSeq = 0
 	rt.reqSeq = 0
 	rt.replayReqSeq = 0
+	rt.sendTimer = 0
+	rt.sendWait = LB.SEND_INTERVAL
+	rt.sendBackoff = 0
+	rt.sendFailures = 0
+	rt.sendSuccesses = 0
+	rt.lastSendInterval = LB.SEND_INTERVAL
+	rt.lastSendOk = nil
+	rt.lastSendReason = nil
+	rt.jitterSeed = tonumber(seed) or 1234567
+	if rt.jitterSeed == 0 then rt.jitterSeed = 1 end
 	for k in pairs(rt.stats) do
 		if type(rt.stats[k]) == "number" then rt.stats[k] = 0 end
 	end

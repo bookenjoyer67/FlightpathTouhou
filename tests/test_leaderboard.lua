@@ -16,7 +16,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
-H.eq(T.VERSION, "0.79.0", "addon version")
+H.eq(T.VERSION, "0.80.0", "addon version")
 H.check(LB ~= nil, "leaderboard module loaded")
 H.check(Scores ~= nil and Settings ~= nil, "score and settings modules loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
@@ -43,7 +43,7 @@ H.check(#M.sentAddonMessages >= 1, "delayed login request queued")
 local sawGuildReq, sawServerReq = false, false
 for _, msg in ipairs(M.sentAddonMessages) do
 	H.eq(msg.prefix, "FPTT", "outgoing prefix")
-	H.check(#msg.text <= 250, "outgoing message under 250 bytes")
+	H.check(#msg.text <= LB.MAX_MESSAGE, "outgoing message under hard limit")
 	H.check(msg.text:find("^FPTT|1|REQ|", 1) ~= nil, "login request is REQ")
 	if msg.channel == "GUILD" then sawGuildReq = true end
 	if msg.channel == "CHANNEL" then
@@ -551,7 +551,7 @@ do
 	local sawGuildData, sawServerData, sawDone, sawReq = false, false, false, false
 	for _, msg in ipairs(M.sentAddonMessages) do
 		H.eq(msg.prefix, "FPTT", "broadcast prefix")
-		H.check(#msg.text <= 250, "broadcast under 250 bytes")
+		H.check(#msg.text <= LB.MAX_MESSAGE, "broadcast under hard limit")
 		if msg.text:find("|DATA|", 1, true) and msg.text:find("0,1,1,1234567", 1, true) then
 			if msg.channel == "GUILD" then sawGuildData = true end
 			if msg.channel == "CHANNEL" then sawServerData = true end
@@ -580,12 +580,12 @@ do
 	emitGuild("FPTT", req, "Asker-Realm")
 	H.eq(LB._GetStats().responses, 1, "first REQ answered once")
 	H.check(LB._GetStats().queued >= 2, "response queues DATA/CHUNK and DONE")
-	-- Throttled sends: no more than one message per ~0.6 s.
+	-- Throttled sends: no more than one message per adaptive interval.
 	advance(0.3)
-	H.eq(#M.sentAddonMessages, 1, "at most one message in first 0.5 s")
-	advance(0.4)
-	H.eq(#M.sentAddonMessages, 2, "second message after throttle interval")
-	advance(3)
+	H.eq(#M.sentAddonMessages, 1, "at most one message in first 0.3 s")
+	advance(0.8)
+	H.check(#M.sentAddonMessages >= 2, "second message after adaptive interval")
+	advance(5)
 	local sawReqOut = false
 	local sawDataOut, sawDoneOut = false, false
 	for _, msg in ipairs(M.sentAddonMessages) do
