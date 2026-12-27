@@ -105,6 +105,10 @@ local function validateFields(r, stageExists)
 	local continues = r.continues
 	if continues == nil then continues = 0 end
 	if not isInt(continues) or continues < 0 or continues > 99 then return nil, "invalid continues" end
+	local campaign = r.campaign
+	if campaign == nil then campaign = false end
+	if type(campaign) ~= "boolean" then return nil, "invalid campaign flag" end
+	if campaign and (stage > 6 or difficulty == 4) then return nil, "invalid campaign stage" end
 	local savedAt = r.savedAt
 	if savedAt == nil then savedAt = 0 end
 	if not isFiniteNumber(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end
@@ -123,6 +127,7 @@ local function validateFields(r, stageExists)
 		power = power,
 		tick = tick,
 		continues = continues,
+		campaign = campaign,
 		savedAt = savedAt,
 		reason = reason,
 	}
@@ -130,7 +135,11 @@ local function validateFields(r, stageExists)
 	if not (T.Checkpoint and T.Checkpoint.Validate) then
 		return nil, "checkpoint module not loaded"
 	end
-	local state, err = T.Checkpoint.Validate(r.state, out, stageExists)
+	local meta = {
+		stage = out.stage, difficulty = out.difficulty, character = out.character,
+		shot = out.shot, tick = out.tick, continues = out.continues,
+	}
+	local state, err = T.Checkpoint.Validate(r.state, meta, stageExists)
 	if not state then return nil, err or "invalid checkpoint state" end
 	out.state = state
 	return out
@@ -173,6 +182,7 @@ function Save.Capture(sim, meta)
 		power = sim.power or 0,
 		tick = sim.tick or sim.timelineTime or 0,
 		continues = math.floor(tonumber(sim.continues) or tonumber(meta.continues) or 0),
+		campaign = meta.campaign and true or false,
 		savedAt = meta.savedAt or now,
 		reason = meta.reason or "checkpoint",
 	}

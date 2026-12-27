@@ -141,13 +141,26 @@ function Replay.NewRecorder(meta)
 			recRestore.state = T.CopyPlain(restore.state)
 		end
 	end
+	local campaign = meta.campaign == true
+	local seed = floor(tonumber(meta.seed) or 0) % 65536
+	local seeds = nil
+	if campaign then
+		seeds = {}
+		if type(meta.seeds) == "table" and #meta.seeds > 0 then
+			for i = 1, #meta.seeds do seeds[i] = floor(tonumber(meta.seeds[i]) or 0) % 65536 end
+		else
+			seeds[1] = seed
+		end
+	end
 	return {
 		stage = floor(tonumber(meta.stage) or 1),
 		difficulty = floor(tonumber(meta.difficulty) or 1),
 		character = floor(tonumber(meta.character) or 0),
 		shot = floor(tonumber(meta.shot) or 0),
-		seed = floor(tonumber(meta.seed) or 0) % 65536,
+		seed = seed,
 		practice = meta.practice == true,
+		campaign = campaign,
+		seeds = seeds,
 		continues = floor(tonumber(meta.continues) or 0),
 		name = Replay.NormalizeName(meta.name),
 		restore = recRestore,
@@ -235,6 +248,26 @@ function Replay.Validate(raw, stageExists)
 	local continues = r.continues
 	if continues == nil then continues = 0 end
 	if not isInt(continues) or continues < 0 or continues > 99 then return nil, "invalid continues" end
+	if r.campaign ~= nil and type(r.campaign) ~= "boolean" then return nil, "invalid campaign flag" end
+	local campaign = r.campaign == true
+	local seeds = nil
+	if campaign then
+		if practice then return nil, "campaign cannot be practice" end
+		if stage > 6 then return nil, "invalid campaign stage" end
+		if difficulty == 4 then return nil, "invalid campaign difficulty" end
+		if type(r.seeds) ~= "table" then return nil, "missing campaign seeds" end
+		local count = #r.seeds
+		if count < 1 or count > 6 or stage + count - 1 > 6 then
+			return nil, "invalid campaign seed count"
+		end
+		seeds = {}
+		for i = 1, count do
+			local seed = r.seeds[i]
+			if not isInt(seed) or seed < 0 or seed > 65535 then return nil, "invalid campaign seed" end
+			seeds[i] = seed
+		end
+		if seeds[1] ~= seed then return nil, "campaign seed mismatch" end
+	end
 	local ticks = r.ticks
 	if not isInt(ticks) or ticks < 1 or ticks > Replay.MAX_TICKS then return nil, "invalid ticks" end
 
@@ -306,6 +339,10 @@ function Replay.Validate(raw, stageExists)
 		reason = reason,
 		savedAt = savedAt,
 	}
+	if campaign then
+		out.campaign = true
+		out.seeds = seeds
+	end
 	if restore then out.restore = restore end
 	return out
 end
@@ -322,6 +359,8 @@ function Replay.Finish(rec, ticks, meta)
 		shot = rec.shot,
 		seed = rec.seed,
 		practice = rec.practice == true,
+		campaign = rec.campaign == true,
+		seeds = rec.campaign == true and rec.seeds or nil,
 		continues = meta.continues ~= nil and meta.continues or rec.continues,
 		name = meta.name ~= nil and meta.name or rec.name,
 		ticks = floor(tonumber(ticks) or 0),
@@ -550,13 +589,19 @@ function Replay.EncodeCompact(record, stageExists)
 	if reasonCode == nil then reasonCode = #REASON_ORDER - 1 end
 	local continues = floor(tonumber(rec.continues) or 0)
 	local hasContinues = continues > 0
+	local campaign = rec.campaign == true
 	local meta2 = reasonCode + (rec.practice and 8 or 0) + (hasName and 16 or 0)
-		+ (hasContinues and 32 or 0)
+		+ (hasContinues and 32 or 0) + (campaign and 64 or 0)
 	buf[#buf + 1] = string.char(meta2)
 	buf[#buf + 1] = string.char(floor(rec.seed / 256) % 256, rec.seed % 256)
 	writeVarint(buf, rec.ticks)
 	writeVarint(buf, floor(tonumber(rec.score) or 0))
 	if hasContinues then writeVarint(buf, continues) end
+	if campaign then
+		local seeds = rec.seeds or {}
+		writeVarint(buf, #seeds)
+		for i = 1, #seeds do writeVarint(buf, seeds[i]) end
+	end
 	if hasName then
 		writeVarint(buf, #name)
 		buf[#buf + 1] = name
@@ -683,7 +728,8 @@ local function decodeV2Bytes(bytes, stageExists)
 	local practice = floor(meta2 / 8) % 2 == 1
 	local hasName = floor(meta2 / 16) % 2 == 1
 	local hasContinues = floor(meta2 / 32) % 2 == 1
-	if floor(meta2 / 64) ~= 0 then return nil, "invalid replay flags" end
+	local campaign = floor(meta2 / 64) % 2 == 1
+	if floor(meta2 / 128) ~= 0 then return nil, "invalid replay flags" end
 	local seed = string.byte(bytes, 4) * 256 + string.byte(bytes, 5)
 	local pos = 6
 	local ticks
@@ -696,6 +742,20 @@ local function decodeV2Bytes(bytes, stageExists)
 	if hasContinues then
 		continues, pos = readVarint(bytes, pos)
 		if not continues or continues < 1 or continues > 99 then return nil, "invalid replay continues" end
+	end
+	local seeds = nil
+	if campaign then
+		local count
+		count, pos = readVarint(bytes, pos)
+		if not count or count < 1 or count > 6 then return nil, "invalid campaign seed count" end
+		seeds = {}
+		for i = 1, count do
+			local s
+			s, pos = readVarint(bytes, pos)
+			if not s or s > 65535 then return nil, "invalid campaign seed" end
+			seeds[i] = s
+		end
+		if seeds[1] ~= seed then return nil, "campaign seed mismatch" end
 	end
 	local name = ""
 	if hasName then
@@ -756,7 +816,8 @@ local function decodeV2Bytes(bytes, stageExists)
 	local raw = {
 		version = Replay.VERSION,
 		stage = stage, difficulty = difficulty, character = character, shot = shot,
-		seed = seed, practice = practice, continues = continues, name = name, ticks = ticks,
+		seed = seed, practice = practice, continues = continues,
+		campaign = campaign, seeds = seeds, name = name, ticks = ticks,
 		runs = runs, advances = advances, score = score,
 		reason = REASON_ORDER[reasonCode + 1], savedAt = 0,
 	}
@@ -947,12 +1008,22 @@ end
 function Replay.Describe(rec)
 	if type(rec) ~= "table" then return "No replay." end
 	local reason = REASON_LABELS[rec.reason] or "Unknown"
-	local text = string.format("Stage %d - %s - %s - seed %d - %d ticks - %s - score %s%s",
-		floor(tonumber(rec.stage) or 1), Replay.StageName(rec), Replay.ShotName(rec),
-		floor(tonumber(rec.seed) or 0), floor(tonumber(rec.ticks) or 0),
-		reason, Replay.FormatScore(rec.score or 0),
-		(rec.practice and " (Practice)" or "")
-		.. (((tonumber(rec.continues) or 0) > 0) and (" (Continued" .. (((tonumber(rec.continues) or 0) > 1) and (" x" .. tostring(rec.continues)) or "") .. ")") or ""))
+	local suffix = (rec.practice and " (Practice)" or "")
+		.. (((tonumber(rec.continues) or 0) > 0) and (" (Continued" .. (((tonumber(rec.continues) or 0) > 1) and (" x" .. tostring(rec.continues)) or "") .. ")") or "")
+	local text
+	if rec.campaign == true then
+		local firstStage = floor(tonumber(rec.stage) or 1)
+		local lastStage = firstStage + math.max(1, #(rec.seeds or {})) - 1
+		text = string.format("Campaign Stages %d-%d - %s - %s - seed %d - %d ticks - %s - score %s%s",
+			firstStage, lastStage, Replay.StageName(rec), Replay.ShotName(rec),
+			floor(tonumber(rec.seed) or 0), floor(tonumber(rec.ticks) or 0),
+			reason, Replay.FormatScore(rec.score or 0), suffix)
+	else
+		text = string.format("Stage %d - %s - %s - seed %d - %d ticks - %s - score %s%s",
+			floor(tonumber(rec.stage) or 1), Replay.StageName(rec), Replay.ShotName(rec),
+			floor(tonumber(rec.seed) or 0), floor(tonumber(rec.ticks) or 0),
+			reason, Replay.FormatScore(rec.score or 0), suffix)
+	end
 	local name = Replay.NormalizeName(rec.name)
 	if name ~= "" then return "[" .. name .. "] " .. text end
 	return text

@@ -184,6 +184,28 @@ local function validStageDiff(stage, diff)
 end
 LB.ValidStageDiff = validStageDiff
 
+-- Board record keys: stages 1-7 are Arcade single-stage boards; stage 0 is
+-- the Campaign whole-run board (Easy..Lunatic only, no Extra).
+local function validCampaignDiff(diff)
+	return isInt(diff) and diff >= 0 and diff <= 3
+end
+LB.ValidCampaignDiff = validCampaignDiff
+
+local function validBoardKey(stage, diff)
+	if not isInt(stage) or not isInt(diff) then return false end
+	if stage == 0 then return validCampaignDiff(diff) end
+	return validStageDiff(stage, diff)
+end
+LB.ValidBoardKey = validBoardKey
+
+local function replayMatchesBoard(rec, stage, diff)
+	if type(rec) ~= "table" or not isInt(stage) or not isInt(diff) then return false end
+	if rec.difficulty ~= diff then return false end
+	if stage == 0 then return rec.campaign == true end
+	return rec.campaign ~= true and rec.stage == stage
+end
+LB.ReplayMatchesBoard = replayMatchesBoard
+
 local function validBoard(board)
 	return board == "guild" or board == "server"
 end
@@ -219,17 +241,32 @@ end
 LB.GetOwnIdentity = ownIdentity
 
 function LB.OwnBestForStageDiff(stage, diff)
-	if not (T.Scores and T.Scores.GetRankedStageBest) then return 0, nil end
-	if not validStageDiff(stage, diff) then return 0, nil end
+	if not validBoardKey(stage, diff) then return 0, nil end
 	local best, bestShot = 0, nil
-	for shot = 0, 3 do
-		local score = T.Scores.GetRankedStageBest(shot, stage, diff) or 0
-		if score > best then
-			best = score
-			bestShot = shot
+	if stage == 0 then
+		if not (T.Scores and T.Scores.GetRankedCampaignBest) then return 0, nil end
+		for shot = 0, 3 do
+			local score = T.Scores.GetRankedCampaignBest(shot, diff) or 0
+			if score > best then
+				best = score
+				bestShot = shot
+			end
+		end
+	else
+		if not (T.Scores and T.Scores.GetRankedStageBest) then return 0, nil end
+		for shot = 0, 3 do
+			local score = T.Scores.GetRankedStageBest(shot, stage, diff) or 0
+			if score > best then
+				best = score
+				bestShot = shot
+			end
 		end
 	end
 	return best, bestShot
+end
+
+function LB.OwnBestForCampaignDiff(diff)
+	return LB.OwnBestForStageDiff(0, diff)
 end
 
 local function migrateCompactToV2(enc, checksum)
@@ -304,7 +341,7 @@ local function sanitizeReplayEnvelope(raw, stage, diff, opts)
 	if not meta then
 		local rec = T.Replay.DecodeCompact(enc, remoteStageExists)
 		if not rec then return nil, "replay invalid" end
-		if rec.stage ~= stage or rec.difficulty ~= diff then return nil, "replay invalid" end
+		if not replayMatchesBoard(rec, stage, diff) then return nil, "replay invalid" end
 		rememberValidatedEnvelope(enc, checksum, stage, diff, rec)
 		meta = validatedEnvelopes[enc]
 	end
@@ -381,7 +418,7 @@ end
 function LB.SyncOwnReplay(stage, diff)
 	stage = tonumber(stage)
 	diff = LB.DifficultyIndex(diff)
-	if not stage or not diff or not isInt(stage) or not validStageDiff(stage, diff) then return nil end
+	if not stage or not diff or not isInt(stage) or not validBoardKey(stage, diff) then return nil end
 	local state = LB.GetState()
 	if type(state.ownReplays) ~= "table" then state.ownReplays = {} end
 	local key = tostring(stage) .. ":" .. tostring(diff)
@@ -402,7 +439,7 @@ function LB.SyncOwnReplay(stage, diff)
 	local foundEnc, foundChecksum = nil, nil
 	for i = #list, 1, -1 do
 		local r = list[i]
-		if type(r) == "table" and r.stage == stage and r.difficulty == diff
+		if type(r) == "table" and replayMatchesBoard(r, stage, diff)
 			and r.practice ~= true and (tonumber(r.continues) or 0) == 0
 			and ((r.character or 0) * 2 + (r.shot or 0)) == shot
 			and r.score == score then
@@ -452,7 +489,7 @@ local function ownReplayFor(stage, diff)
 	if LB.ChecksumHex(ex.enc) ~= ex.checksum then return nil, "checksum failed" end
 	if not (T.Replay and T.Replay.DecodeCompact) then return nil, "replay invalid" end
 	local rec = T.Replay.DecodeCompact(ex.enc, remoteStageExists)
-	if not rec or rec.stage ~= stage or rec.difficulty ~= diff
+	if not rec or not replayMatchesBoard(rec, stage, diff)
 		or rec.score ~= score or ((rec.character or 0) * 2 + (rec.shot or 0)) ~= shot then
 		return nil, "replay invalid"
 	end
@@ -462,7 +499,7 @@ end
 function LB.GetOwnReplayFor(stage, diff)
 	stage = tonumber(stage)
 	diff = LB.DifficultyIndex(diff)
-	if not stage or not diff or not isInt(stage) or not validStageDiff(stage, diff) then
+	if not stage or not diff or not isInt(stage) or not validBoardKey(stage, diff) then
 		return nil, "none"
 	end
 	LB.SyncOwnReplay(stage, diff)
@@ -471,7 +508,7 @@ end
 
 function LB.GetPeerReplayFor(board, key, stage, diff)
 	if not validBoard(board) or type(key) ~= "string" then return nil, "none" end
-	if not isInt(stage) or not isInt(diff) or not validStageDiff(stage, diff) then return nil, "none" end
+	if not isInt(stage) or not isInt(diff) or not validBoardKey(stage, diff) then return nil, "none" end
 	local state = LB.GetState()
 	local entry = state.entries[key]
 	local recs = type(entry) == "table" and entry[board] or nil
@@ -488,7 +525,7 @@ function LB.GetPeerReplayFor(board, key, stage, diff)
 		if LB.ChecksumHex(enc) ~= checksum then return nil, "checksum failed" end
 		if not (T.Replay and T.Replay.DecodeCompact) then return nil, "replay invalid" end
 		local decoded = T.Replay.DecodeCompact(enc, remoteStageExists)
-		if not decoded or decoded.stage ~= stage or decoded.difficulty ~= diff then
+		if not decoded or not replayMatchesBoard(decoded, stage, diff) then
 			return nil, "replay invalid"
 		end
 		return decoded, "available", checksum
@@ -515,15 +552,27 @@ function LB.BuildOwnRecords()
 			end
 		end
 	end
+	for diff = 0, 3 do
+		local score, shot = LB.OwnBestForStageDiff(0, diff)
+		if score > 0 and shot ~= nil then
+			local ex = LB.SyncOwnReplay(0, diff)
+			local rec = { shot = shot, stage = 0, diff = diff, score = score, campaign = true }
+			if ex and ex.score == score and ex.shot == shot and type(ex.enc) == "string"
+				and validChecksum(ex.checksum) then
+				rec.replayChecksum = ex.checksum
+			end
+			out[#out + 1] = rec
+		end
+	end
 	return out
 end
 
 function LB.OnReplayAdded(record)
 	if type(record) ~= "table" then return nil end
 	if record.practice == true or (tonumber(record.continues) or 0) > 0 then return nil end
-	local stage = tonumber(record.stage)
+	local stage = record.campaign == true and 0 or tonumber(record.stage)
 	local diff = LB.DifficultyIndex(record.difficulty)
-	if not stage or not diff or not validStageDiff(stage, diff) then return nil end
+	if not stage or not diff or not validBoardKey(stage, diff) then return nil end
 	return LB.SyncOwnReplay(stage, diff)
 end
 
@@ -556,7 +605,7 @@ local function sanitizeBoardRecords(raw, now)
 		if type(key) == "string" then
 			local s, d = key:match("^(%d+):(%d+)$")
 			local stage, diff = tonumber(s), tonumber(d)
-			if stage and diff and validStageDiff(stage, diff) then
+			if stage and diff and validBoardKey(stage, diff) then
 				local r = sanitizeRecord(rec, stage, diff)
 				if r and (not cutoff or r.updated >= cutoff) then
 					r.stage = stage
@@ -716,7 +765,7 @@ function LB.Ensure(db)
 				if type(key) == "string" and type(entry) == "table" then
 					local s, d = key:match("^(%d+):(%d+)$")
 					local stage, diff = tonumber(s), tonumber(d)
-					if stage and diff and validStageDiff(stage, diff)
+					if stage and diff and validBoardKey(stage, diff)
 						and isInt(entry.score) and entry.score > 0 and entry.score <= LB.MAX_SCORE
 						and isInt(entry.shot) and entry.shot >= 0 and entry.shot <= 3 then
 						local clean = { score = entry.score, shot = entry.shot }
@@ -779,7 +828,7 @@ function LB.MergeRecords(state, name, realm, class, board, records, now)
 	for i = 1, #records do
 		local r = records[i]
 		if type(r) == "table" and r.score and r.score > 0 and r.score <= LB.MAX_SCORE
-			and validStageDiff(r.stage, r.diff) and isInt(r.shot) and r.shot >= 0 and r.shot <= 3 then
+			and validBoardKey(r.stage, r.diff) and isInt(r.shot) and r.shot >= 0 and r.shot <= 3 then
 			local rk = tostring(r.stage) .. ":" .. tostring(r.diff)
 			local ex = recs[rk]
 			local rc = validChecksum(r.replayChecksum) and r.replayChecksum or nil
@@ -826,13 +875,17 @@ function LB.Query(opts)
 	opts = opts or {}
 	local board = validBoard(opts.board) and opts.board or "guild"
 	local stage = tonumber(opts.stage) or 1
-	if not isInt(stage) or stage < 1 or stage > LB.MAX_STAGE then stage = 1 end
+	if opts.campaign == true then stage = 0 end
+	if not isInt(stage) or stage < 0 or stage > LB.MAX_STAGE then stage = 1 end
+	local campaign = stage == 0
 	local diff = LB.DifficultyIndex(opts.difficulty)
 	if diff == nil then diff = (stage == 7) and 4 or 1 end
-	if not validStageDiff(stage, diff) then
+	if not validBoardKey(stage, diff) then
 		if stage == 7 then diff = 4 elseif diff == 4 then diff = 1 end
-		if not validStageDiff(stage, diff) then return {
-			board = board, stage = stage, difficulty = diff, rows = {}, total = 0,
+		if stage == 0 and diff == 4 then diff = 1 end
+		if not validBoardKey(stage, diff) then return {
+			board = board, stage = stage, difficulty = diff, campaign = campaign,
+			rows = {}, total = 0,
 			page = 1, pageCount = 1, perPage = 10, share = LB.ShareEnabled(),
 			lastSync = 0, ownScore = 0, ownShot = nil, entryCount = 0,
 		} end
@@ -933,7 +986,7 @@ function LB.Query(opts)
 		end
 	end
 	return {
-		board = board, stage = stage, difficulty = diff,
+		board = board, stage = stage, campaign = campaign, difficulty = diff,
 		difficultyName = (T.Scores and T.Scores.DIFFICULTY_NAMES[diff + 1]) or tostring(diff),
 		rows = outRows, total = total, page = page, pageCount = pageCount,
 		perPage = perPage, share = LB.ShareEnabled(),
@@ -1003,7 +1056,7 @@ local function parseRecords(payload)
 		local diff = parseUInt(parts[3], LB.MAX_DIFF)
 		local score = parseUInt(parts[4], LB.MAX_SCORE)
 		if not shot or not stage or not diff or not score or score <= 0 then return nil end
-		if not validStageDiff(stage, diff) then return nil end
+		if not validBoardKey(stage, diff) then return nil end
 		local rec = { shot = shot, stage = stage, diff = diff, score = score }
 		if #parts == 5 then
 			if not validChecksum(parts[5]) then return nil end
@@ -1025,7 +1078,7 @@ function LB.EncodeRecords(records, xferId, class)
 	for i = 1, #records do
 		local r = records[i]
 		if type(r) == "table" and isInt(r.shot) and r.shot >= 0 and r.shot <= 3
-			and validStageDiff(r.stage, r.diff) and isInt(r.score) and r.score > 0 and r.score <= LB.MAX_SCORE then
+			and validBoardKey(r.stage, r.diff) and isInt(r.score) and r.score > 0 and r.score <= LB.MAX_SCORE then
 			local token = string.format("%d,%d,%d,%d", r.shot, r.stage, r.diff, r.score)
 			if validChecksum(r.replayChecksum) then token = token .. "," .. r.replayChecksum end
 			current[#current + 1] = token
@@ -1404,6 +1457,10 @@ local function hasOwnBestRecords()
 			if score > 0 and shot ~= nil then return true end
 		end
 	end
+	for diff = 0, 3 do
+		local score, shot = LB.OwnBestForStageDiff(0, diff)
+		if score > 0 and shot ~= nil then return true end
+	end
 	return false
 end
 
@@ -1534,7 +1591,7 @@ function LB.BroadcastBest(stage, diff, force)
 	if not LB.ShareEnabled() then return false end
 	stage = tonumber(stage)
 	diff = LB.DifficultyIndex(diff)
-	if not stage or not diff or not validStageDiff(stage, diff) then return false end
+	if not stage or not diff or not validBoardKey(stage, diff) then return false end
 	local score, shot = LB.OwnBestForStageDiff(stage, diff)
 	if score <= 0 or shot == nil then return false end
 	local key = tostring(stage) .. ":" .. tostring(diff)
@@ -1559,10 +1616,10 @@ function LB.OnScoreRecorded(result)
 	-- never rank or broadcast on the public leaderboard.
 	if result.practice == true or result.continued == true or result.disqualified == true then return false end
 	if not result.highEntry then return false end
-	local stage = tonumber(result.stage)
-	if not stage or stage < 1 or stage > LB.MAX_STAGE then return false end
+	local stage = result.campaign == true and 0 or tonumber(result.stage)
+	if not stage or stage < 0 or stage > LB.MAX_STAGE then return false end
 	local diff = LB.DifficultyIndex(result.difficulty)
-	if not diff or not validStageDiff(stage, diff) then return false end
+	if not diff or not validBoardKey(stage, diff) then return false end
 	local best, shot = LB.OwnBestForStageDiff(stage, diff)
 	if best <= 0 or shot == nil then return false end
 	-- Only broadcast when the run improved (or matched) the stage/diff best;
@@ -1597,7 +1654,7 @@ end
 
 function LB.GetReplayFailure(board, key, stage, diff)
 	if not validBoard(board) or type(key) ~= "string"
-		or not isInt(stage) or not isInt(diff) or not validStageDiff(stage, diff) then
+		or not isInt(stage) or not isInt(diff) or not validBoardKey(stage, diff) then
 		return nil
 	end
 	local f = rt.replayFailures[failureKey(board, key, stage, diff)]
@@ -1677,7 +1734,7 @@ function LB.RequestReplay(board, name, realm, stage, diff, force)
 	local targetRealm = cleanText(realm, LB.MAX_REALM, "") or ""
 	stage = tonumber(stage)
 	diff = LB.DifficultyIndex(diff)
-	if not stage or not diff or not isInt(stage) or not validStageDiff(stage, diff) then
+	if not stage or not diff or not isInt(stage) or not validBoardKey(stage, diff) then
 		return false, "bad stage"
 	end
 	local now = nowTime()
@@ -1861,7 +1918,7 @@ local function finishReplayPending(key, now)
 		return false
 	end
 	local rec = T.Replay and T.Replay.DecodeCompact and T.Replay.DecodeCompact(enc, remoteStageExists) or nil
-	if not rec or rec.stage ~= pg.stage or rec.difficulty ~= pg.diff then
+	if not rec or not replayMatchesBoard(rec, pg.stage, pg.diff) then
 		dropReplayPending(key, "invalid")
 		return false
 	end
@@ -2010,7 +2067,7 @@ local function handleAddonMessage(prefix, text, channel, sender, target, zoneCha
 		local stage = parseUInt(fields[7], LB.MAX_STAGE)
 		local diff = parseUInt(fields[8], LB.MAX_DIFF)
 		if not reqId or not targetName or not stage or not diff
-			or not validStageDiff(stage, diff) then
+			or not validBoardKey(stage, diff) then
 			rt.stats.dropped = rt.stats.dropped + 1
 			return
 		end

@@ -66,7 +66,7 @@ local preloadStats = { stage = nil, sheets = 0, added = 0, rebound = 0, removed 
 -- Settings panel widgets, mid-stage save helpers and periodic save state
 -- (kept in tables so the module stays within Lua 5.1's 200-local limit).
 local settingsUI = { buttons = {}, keyRows = {} }
-local saveState = { checkpointTimer = 0, interval = 300, seed = nil }
+local saveState = { checkpointTimer = 0, interval = 300, seed = nil, campaign = false, campaignTick = 0, campaignTransition = nil, campaignStageIndex = 1 }
 local SU = {}
 -- Play-window layout state (windowed fit vs fullscreen UIParent fit). The
 -- logical 656x576 content frame is uniformly scaled in both modes, so every
@@ -368,7 +368,7 @@ SU.boardUI = {
 	board = "guild", stage = 1, diff = 1, page = 1, flash = nil,
 	selected = 1, verifyResults = {},
 	lastQuery = nil, title = nil, stageLabel = nil, diffLabel = nil,
-	status = nil, pageLabel = nil, note = nil,
+	status = nil, pageLabel = nil, note = nil, lastStage = 1, campaignBtn = nil,
 }
 
 local data, stageData, sim, combat, visual
@@ -420,6 +420,30 @@ function SU.practiceMenuActive()
 	return SU.practiceSetting() and SU.practiceAllowedFor(activeStageId)
 end
 
+function SU.campaignSetting()
+	return T.Settings and T.Settings.GetCampaign and T.Settings.GetCampaign() or false
+end
+
+function SU.campaignAllowedFor(sid)
+	return ((tonumber(sid) or activeStageId) or 1) <= 6
+end
+
+function SU.campaignMenuActive()
+	return SU.campaignSetting() and SU.campaignAllowedFor(activeStageId) and not SU.practiceSetting()
+end
+
+function SU.modeName()
+	if SU.campaignMenuActive() then return "Campaign" end
+	if SU.practiceMenuActive() then return "Practice" end
+	return "Arcade"
+end
+
+function SU.modeKey()
+	if SU.campaignMenuActive() then return "campaign" end
+	if SU.practiceMenuActive() then return "practice" end
+	return "arcade"
+end
+
 function SU.practiceRunActive()
 	if sim and (phase == "playing" or phase == "paused" or phase == "gameover" or phase == "clear") then
 		return saveState.practice == true
@@ -434,6 +458,23 @@ end
 function SU.runContinued()
 	if sim and (tonumber(sim.continues) or 0) > 0 then return true end
 	return saveState.continued == true
+end
+
+SU.CAMPAIGN_TRANSITION_SECONDS = 2.0
+
+function SU.nextCampaignSeed(seed)
+	seed = floor(tonumber(seed) or 0) % 65536
+	if seed < 0 then seed = seed + 65536 end
+	return floor((seed * 1103515245 + 12345) % 65536)
+end
+
+-- Simulation tick for replay recording/playback: single-stage/arcade uses
+-- sim.tick; campaign uses a global tick that continues across staged clears.
+function SU.runTick()
+	if saveState.campaign then
+		return floor(tonumber(saveState.campaignTick) or 0)
+	end
+	return floor(tonumber(sim and sim.tick) or 0)
 end
 
 -- Finish an in-progress peer-replay verification as unverified when the
@@ -459,7 +500,7 @@ end
 function SU.advanceDialogue()
 	if not sim or not sim.msgActive then return end
 	if replayUI.mode == "record" and replayUI.recorder and T.Replay then
-		T.Replay.RecordAdvance(replayUI.recorder, sim.tick or 0)
+		T.Replay.RecordAdvance(replayUI.recorder, SU.runTick())
 	end
 	sim.msgActive = false
 	sim.msgAdvances = (sim.msgAdvances or 0) + 1
@@ -477,6 +518,7 @@ end
 
 function SU.startLabel(sid)
 	sid = sid or activeStageId or 1
+	if SU.campaignMenuActive() then return "Start Campaign" end
 	if SU.practiceMenuActive() then return "Start Practice Stage " .. sid end
 	return "Start Stage " .. sid
 end
@@ -588,8 +630,9 @@ function SU.saveSummaryLine(save)
 	local extra = ""
 	if save.state then extra = string.format("  -  Tick %d (mid-stage checkpoint)", floor(save.tick or 0)) end
 	if (tonumber(save.continues) or 0) > 0 then extra = extra .. "  -  Continued" end
-	return string.format("Stage %d  -  %s  -  %s  -  Score %s  Lives %d  Bombs %d  Power %d%s",
-		save.stage, saveDifficultyName(save), saveShotName(save), formatScore(save.score),
+	local campaign = save.campaign == true and "Campaign  -  " or ""
+	return string.format("%sStage %d  -  %s  -  %s  -  Score %s  Lives %d  Bombs %d  Power %d%s",
+		campaign, save.stage, saveDifficultyName(save), saveShotName(save), formatScore(save.score),
 		save.lives, save.bombs, save.power, extra)
 end
 
@@ -639,13 +682,21 @@ end
 
 function SU.hudTag(sid)
 	local base = difficultyName(sid) .. "  -  " .. shotName()
+	local activeRun = sim ~= nil and (phase == "playing" or phase == "paused" or phase == "gameover" or phase == "clear")
+	local campaign = activeRun and saveState.campaign == true or ((not activeRun) and SU.campaignMenuActive())
+	if campaign then base = "Stage " .. tostring(sid) .. "  -  " .. base end
 	if SU.isReplayActive() then
+		if campaign then return "Replay  -  Campaign  -  " .. base end
 		if SU.runContinued() then return "Replay  -  Continued  -  " .. base end
 		return "Replay  -  " .. base
 	end
 	if SU.practiceRunActive() then
 		if SU.runContinued() then return "Practice  -  Continued  -  " .. base end
 		return "Practice  -  " .. base
+	end
+	if campaign then
+		if SU.runContinued() then return "Campaign  -  Continued  -  " .. base end
+		return "Campaign  -  " .. base
 	end
 	if SU.runContinued() then return "Continued  -  " .. base end
 	return base
@@ -708,7 +759,8 @@ function SU.highScoreForSelection(sid, shot, diff)
 	shot = shot or shotName()
 	diff = diff or SU.diffKeyFor(sid)
 	local practice = SU.practiceMenuActive and SU.practiceMenuActive() or false
-	return Scores.HighScoreForRun(shot, diff, sid, practice) or 0
+	local campaign = SU.campaignMenuActive and SU.campaignMenuActive() or false
+	return Scores.HighScoreForRun(shot, diff, sid, practice, campaign) or 0
 end
 
 function SU.updateHudHigh()
@@ -728,6 +780,10 @@ function SU.scoreSummaryLines(sid, shot, diff)
 	sid = tonumber(sid) or (stageData and stageData.id) or activeStageId or 1
 	shot = shot or shotName()
 	diff = diff or SU.diffKeyFor(sid)
+	if SU.campaignMenuActive and SU.campaignMenuActive() then
+		local campHigh = Scores.GetCampaignHighScore(shot, diff) or 0
+		return "\nCampaign high score (" .. diff .. " - " .. shot .. "): " .. formatScore(campHigh)
+	end
 	local high = Scores.GetHighScore(shot, diff)
 	local text = "\nHigh score (" .. diff .. " - " .. shot .. "): " .. formatScore(high)
 	if sid >= 1 and sid <= 6 and diff ~= "Extra" then
@@ -743,17 +799,22 @@ function SU.disqualifiedScoreResult()
 	local practice = saveState.practice == true
 	local shot = shotName(activeCharacter, activeShotType)
 	local diff = SU.diffKeyFor(sid)
+	local campaign = saveState.campaign == true
 	local result = {
 		shot = shot, difficulty = diff, stage = sid,
 		score = floor(tonumber(sim and sim.score) or 0),
-		practice = practice, continued = true, disqualified = true,
+		practice = practice, campaign = campaign, continued = true, disqualified = true,
 		pscrUpdated = false, pscrScore = 0,
 		highScore = 0, highRank = nil, highEntry = nil,
 	}
 	if T.Scores then
-		result.pscrScore = (sid >= 1 and sid <= 6 and diff ~= "Extra")
-			and (T.Scores.GetPscr(shot, sid, diff) or 0) or 0
-		if not practice then result.highScore = T.Scores.GetHighScore(shot, diff) or 0 end
+		if not campaign then
+			result.pscrScore = (sid >= 1 and sid <= 6 and diff ~= "Extra")
+				and (T.Scores.GetPscr(shot, sid, diff) or 0) or 0
+			if not practice then result.highScore = T.Scores.GetHighScore(shot, diff) or 0 end
+		else
+			result.highScore = T.Scores.GetCampaignHighScore(shot, diff) or 0
+		end
 	end
 	return result
 end
@@ -774,12 +835,14 @@ function SU.recordRun(opts)
 		saveState.lastScoreResult = result
 		return result
 	end
+	local campaign = saveState.campaign == true
 	local result = T.Scores.RecordRun({
 		shot = shotName(activeCharacter, activeShotType),
 		difficulty = SU.diffKeyFor(sid),
 		stage = sid,
 		score = sim.score or 0,
 		practice = practice,
+		campaign = campaign,
 		name = T.Scores.GetPlayerName(),
 	})
 	if result and not practice and result.highScore and (sim.highScore or 0) < result.highScore then
@@ -812,6 +875,14 @@ function SU.scoreResultLines(result)
 	local shot = result.shot or shotName(activeCharacter, activeShotType)
 	local diff = result.difficulty or SU.diffKeyFor(activeStageId)
 	local text = ""
+	if result.campaign then
+		text = "\n\nCampaign high score (" .. diff .. " - " .. shot .. "): " .. formatScore(result.highScore or 0)
+		if result.highRank and result.highEntry then
+			text = text .. "\nNew campaign high score!  Rank #" .. tostring(result.highRank) .. " - " ..
+				formatScore(result.highEntry.score) .. " (" .. tostring(result.highEntry.name) .. ")"
+		end
+		return text
+	end
 	if result.practice then
 		if result.stage >= 1 and result.stage <= 6 and diff ~= "Extra" then
 			text = text .. "\n\nPractice best Stage " .. tostring(result.stage) .. " (" .. diff .. " - " .. shot .. "): " ..
@@ -935,25 +1006,27 @@ end
 
 local function menuDescription(sid, shortName)
 	local move, shoot, bomb, focus, pause = SU.keyHelpParts()
-	local mode = SU.practiceMenuActive() and "Practice" or "Arcade"
+	local mode = SU.modeName()
 	local text = mode .. "  -  " .. difficultyName(sid) .. " difficulty  -  " .. shotName() ..
 		"  -  Stage " .. sid .. " (" .. tostring(shortName or "") .. ")"
-	if SU.practiceMenuActive() then
+	if SU.campaignMenuActive() then
+		text = text .. "\n[Campaign mode: Stages 1-6 in sequence; state carries across stages]"
+	elseif SU.practiceMenuActive() then
 		text = text .. "\n[Practice mode: no run save; clears do not unlock Extra]"
 	else
 		text = text .. "\n[Arcade mode: single ranked stage run]"
 	end
 	text = text .. "\n" .. move .. " move  -  " .. shoot .. " shoot  -  " ..
 		bomb .. " bomb  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause"
-	text = text .. "\n< Prev / Next > stage  -  < Shot >  -  < Diff >  -  Practice toggle  -  /fpttouhou practice on|off"
+	text = text .. "\n< Prev / Next > stage  -  < Shot >  -  < Diff >  -  Mode / Practice  -  /fpttouhou practice on|off"
 	if (tonumber(sid) or 1) >= 7 then
 		if SU.extraUnlocked() then
 			text = text .. "\nExtra unlocked: Stage 7 always runs Extra difficulty."
 		else
-			text = text .. "\nExtra: locked - clear Stage 6 in Arcade on Normal, Hard or Lunatic or /fpttouhou extra unlock."
+			text = text .. "\nExtra: locked - clear Stage 6 in Arcade on Normal, Hard or Lunatic (or Campaign) or /fpttouhou extra unlock."
 		end
 	elseif not SU.extraUnlocked() then
-		text = text .. "\nExtra: locked (clear Stage 6 in Arcade on Normal, Hard or Lunatic, or /fpttouhou extra unlock)."
+		text = text .. "\nExtra: locked (clear Stage 6 in Arcade on Normal, Hard or Lunatic (or Campaign), or /fpttouhou extra unlock)."
 	else
 		text = text .. "\nExtra: unlocked (Stage 7 available; always Extra difficulty)."
 	end
@@ -998,6 +1071,15 @@ local function refreshSetupChoice()
 			SU.practiceBtn:SetLabel("Practice: N/A")
 		end
 		SU.practiceBtn:SetEnabled(allowed and phase == "menu")
+	end
+	if SU.modeBtn then
+		if SU.campaignAllowedFor(sid) or SU.practiceAllowedFor(sid) then
+			SU.modeBtn:SetLabel("Mode: " .. SU.modeName())
+			SU.modeBtn:SetEnabled(phase == "menu")
+		else
+			SU.modeBtn:SetLabel("Mode: N/A")
+			SU.modeBtn:SetEnabled(false)
+		end
 	end
 end
 
@@ -4253,6 +4335,7 @@ SU.refreshCharPanel = function()
 	local sid = (stageData and stageData.id) or activeStageId or 1
 	local mode = SU.isReplayActive() and "  -  Replay"
 		or (SU.practiceRunActive() and "  -  Practice" or "")
+		or (saveState.campaign == true and "  -  Campaign" or "")
 	setText(ui.caption, "CHARACTER")
 	setText(ui.name, prof.name)
 	setText(ui.fullName, prof.full)
@@ -4536,6 +4619,7 @@ SU.OVERLAY_LAYOUT = {
 	shotY = -137, shotRowH = 24, selectorBtnX = 250, selectorBtnW = 74,
 	diffY = -163, diffRowH = 24,
 	practiceY = -188, practiceH = 22, practiceW = 150,
+	practiceX = -88, modeX = 88, modeW = 150,
 	overlayBgAlpha = 1.0,
 }
 
@@ -4604,6 +4688,7 @@ function SU.mainCardWidgets()
 		diffPrev = diffPrevBtn,
 		diffNext = diffNextBtn,
 		practice = SU.practiceBtn,
+		mode = SU.modeBtn,
 	}
 end
 
@@ -4679,7 +4764,9 @@ local function buildOverlayWidgets(ov)
 	if overlayDesc.SetWordWrap then pcall(overlayDesc.SetWordWrap, overlayDesc, true) end
 	if overlayDesc.SetMaxLines then pcall(overlayDesc.SetMaxLines, overlayDesc, L.descMaxLines) end
 	cardResume = makeButton(overlay, "Start Stage " .. sid, L.startW, L.startH, "primary", function()
-		if phase == "menu" or phase == "paused" then
+		if saveState.campaignTransition then
+			SU.advanceCampaignStage()
+		elseif phase == "menu" or phase == "paused" then
 			Play.Resume()
 		else
 			Play.Restart()
@@ -4741,7 +4828,27 @@ local function buildOverlayWidgets(ov)
 		end
 		if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
 	end)
-	SU.practiceBtn:SetPoint("CENTER", overlay, "CENTER", 0, L.practiceY)
+	SU.practiceBtn:SetPoint("CENTER", overlay, "CENTER", L.practiceX or -88, L.practiceY)
+	SU.modeBtn = makeButton(overlay, "Mode: Arcade", L.modeW or L.practiceW, L.practiceH, "secondary", function()
+		if phase ~= "menu" then return end
+		local order = { "arcade", "practice", "campaign" }
+		local cur = SU.modeKey()
+		local idx = 1
+		for i = 1, #order do if order[i] == cur then idx = i; break end end
+		for _ = 1, #order do
+			idx = (idx % #order) + 1
+			local target = order[idx]
+			if target == "campaign" and not SU.campaignAllowedFor((stageData and stageData.id) or activeStageId) then
+				-- skip campaign on Stage 7
+			elseif target == "practice" and not SU.practiceAllowedFor((stageData and stageData.id) or activeStageId) then
+				-- skip practice on Stage 7
+			else
+				Play.SetMode(target)
+				break
+			end
+		end
+	end)
+	SU.modeBtn:SetPoint("CENTER", overlay, "CENTER", L.modeX or 88, L.practiceY)
 	overlay:Hide()
 end
 
@@ -5550,10 +5657,15 @@ function SU.refreshBoardPanel()
 	setText(ui.title, "LEADERBOARD")
 	setText(ui.tabsGuild, ui.board == "guild" and "Guild [on]" or "Guild")
 	setText(ui.tabsServer, ui.board == "server" and "Server [on]" or "Server")
-	setText(ui.stageLabel, "Stage " .. tostring(ui.stage))
+	if ui.stage == 0 then
+		setText(ui.stageLabel, "Campaign")
+	else
+		setText(ui.stageLabel, "Stage " .. tostring(ui.stage))
+	end
 	setText(ui.diffLabel, q.difficultyName or "Normal")
 	if ui.diffPrev then ui.diffPrev:SetEnabled(ui.stage < 7) end
 	if ui.diffNext then ui.diffNext:SetEnabled(ui.stage < 7) end
+	if ui.campaignBtn then ui.campaignBtn:SetLabel(ui.stage == 0 and "Campaign [on]" or "Campaign") end
 	for i = 1, #ui.rows do
 		local line = ui.rows[i]
 		local hl = ui.highlights[i]
@@ -5794,9 +5906,32 @@ function SU.boardCycleStage(delta)
 	local ui = SU.boardUI
 	delta = tonumber(delta) or 1
 	if delta < 0 then delta = -1 else delta = 1 end
-	local stage = ((ui.stage or 1) - 1 + delta) % 7 + 1
+	local stage
+	if (ui.stage or 1) == 0 then
+		stage = delta > 0 and 1 or 7
+	else
+		stage = ((ui.stage or 1) - 1 + delta) % 7 + 1
+	end
 	ui.stage = stage
 	if stage == 7 then ui.diff = 4 elseif ui.diff == 4 then ui.diff = 1 end
+	ui.page = 1
+	ui.selected = 1
+	ui.flash = nil
+	SU.refreshBoardPanel()
+end
+
+function SU.boardToggleCampaign()
+	local ui = SU.boardUI
+	if (ui.stage or 1) == 0 then
+		local st = ui.lastStage or 1
+		if st < 1 or st > 7 then st = 1 end
+		ui.stage = st
+		ui.diff = st == 7 and 4 or (ui.diff == 4 and 1 or ui.diff or 1)
+	else
+		ui.lastStage = ui.stage or 1
+		ui.stage = 0
+		if ui.diff == 4 or ui.diff == nil then ui.diff = 1 end
+	end
 	ui.page = 1
 	ui.selected = 1
 	ui.flash = nil
@@ -5853,6 +5988,11 @@ function SU.buildBoardWidgets(parent)
 	end)
 	tabsServer:SetPoint("CENTER", ui.panel, "CENTER", -20, 176)
 	ui.tabsGuild, ui.tabsServer = tabsGuild, tabsServer
+	local campaignBtn = makeButton(ui.panel, "Campaign", 110, 24, "secondary", function()
+		SU.boardToggleCampaign()
+	end)
+	campaignBtn:SetPoint("CENTER", ui.panel, "CENTER", 110, 176)
+	ui.campaignBtn = campaignBtn
 
 	local stagePrev = makeButton(ui.panel, "<", 36, 24, "secondary", function() SU.boardCycleStage(-1) end)
 	stagePrev:SetPoint("CENTER", ui.panel, "CENTER", -250, 144)
@@ -5934,7 +6074,7 @@ function SU.buildBoardWidgets(parent)
 		"No backend: only players using the addon in this guild/custom channel appear; scores are client-reported and unverifiable.",
 		COLORS.dim, 590)
 	ui.buttons = {
-		tabGuild = tabsGuild, tabServer = tabsServer,
+		tabGuild = tabsGuild, tabServer = tabsServer, campaign = campaignBtn,
 		stagePrev = stagePrev, stageNext = stageNext,
 		diffPrev = diffPrev, diffNext = diffNext,
 		pagePrev = pagePrev, pageNext = pageNext,
@@ -6658,7 +6798,13 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, sh
 	SU.setMainCardState("endingCard", SU.endingUI.cardBtn, false)
 	SU.endingUI.availableKind = nil
 	if SU.menuBadge and phase == "menu" then
-		SU.menuBadge:SetText(sid >= 7 and "EXTRA START  -  STAGE 7" or "STAGE SELECT")
+		if sid >= 7 then
+			SU.menuBadge:SetText("EXTRA START  -  STAGE 7")
+		elseif SU.campaignMenuActive() then
+			SU.menuBadge:SetText("CAMPAIGN  -  STAGES 1-6")
+		else
+			SU.menuBadge:SetText("STAGE SELECT")
+		end
 	end
 	SU.setMainCardState("menuHeader", SU.menuHeader, phase == "menu")
 	SU.setMainCardState("menuBadge", SU.menuBadge, phase == "menu")
@@ -6676,6 +6822,7 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, sh
 	SU.setMainCardState("diffPrev", diffPrevBtn, true)
 	SU.setMainCardState("diffNext", diffNextBtn, true)
 	SU.setMainCardState("practice", SU.practiceBtn, true)
+	SU.setMainCardState("mode", SU.modeBtn, true)
 	refreshStageChoice()
 	SU.updateHudHigh()
 	overlay:Show()
@@ -6758,13 +6905,19 @@ local function refreshFooter()
 		elseif phase == "gameover" then
 			text = "Game over  -  " .. summaryText()
 		elseif phase == "clear" then
-			text = "Stage clear!  -  " .. summaryText()
+			if saveState.campaignTransition then
+				text = "Campaign stage clear!  -  next stage starting...  -  " .. summaryText()
+			else
+				text = "Stage clear!  -  " .. summaryText()
+			end
 		elseif phase == "menu" then
 			local sid = fc.sid or stageInfo()
 			if fc.loading and fc.loadTotal and fc.loadTotal > 0 then
 				local pct = floor(((fc.loadDone or 0) * 100) / fc.loadTotal)
 				if pct > 100 then pct = 100 end
 				text = "Loading Stage " .. tostring(fc.loadStage or sid) .. "...  " .. pct .. "%"
+			elseif SU.campaignMenuActive() then
+				text = "Stage " .. sid .. " menu (Campaign)  -  click Start Campaign"
 			elseif SU.practiceMenuActive() then
 				text = "Stage " .. sid .. " practice menu  -  click Start Practice Stage " .. sid
 			else
@@ -6818,7 +6971,8 @@ local function finishReplay(reason)
 		result.lives = sim.player and sim.player.lives or 0
 		result.bombs = sim.player and sim.player.bombs or 0
 		result.power = sim.power or 0
-		result.ticks = sim.tick or 0
+		result.ticks = SU.runTick()
+		result.campaign = saveState.campaign == true
 		result.timelineTime = sim.timelineTime or 0
 		result.rngSeed = sim.rngSeed
 		result.playerX = sim.player and sim.player.x
@@ -6872,6 +7026,7 @@ local function finishReplay(reason)
 	saveState.replay = false
 	Play.StopCapture()
 	accumulator, clearTicks = 0, 0
+	saveState.campaignTransition = nil
 	hideDialogue()
 	sim, combat, visual = nil, nil, nil
 	held = {}
@@ -6929,9 +7084,10 @@ function Play.Pause(reason, saveReason)
 	local practice = saveState.practice == true
 	local isReplay = saveState.replay == true
 	local continued = SU.runContinued()
+	local campaign = saveState.campaign == true
 	showCard(isReplay and "REPLAY PAUSED" or "PAUSED",
-		"Stage " .. sid .. (practice and " (Practice)" or "") .. (isReplay and " (Replay)" or "") ..
-		(continued and " (Continued)" or "") ..
+		"Stage " .. sid .. (practice and " (Practice)" or "") .. (campaign and " (Campaign)" or "") ..
+		(isReplay and " (Replay)" or "") .. (continued and " (Continued)" or "") ..
 		"  -  " .. difficultyName(sid) .. "  -  " .. shotName() .. "\n\n" .. summaryText() .. "\n\n" ..
 		(isReplay and "Replay playback is paused." or (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused.")),
 		"Resume", true, true)
@@ -6970,8 +7126,10 @@ local function onGameOver()
 		scoreResult = SU.recordRun({ deferBroadcast = true })
 	end
 	local sid = stageInfo()
-	local desc = string.format("Stage %d%s%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
-		sid, practice and " (Practice)" or "", continued and " (Continued)" or "",
+	local campaign = saveState.campaign == true
+	local desc = string.format("Stage %d%s%s%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
+		sid, practice and " (Practice)" or "", campaign and " (Campaign)" or "",
+		continued and " (Continued)" or "",
 		difficultyName(sid), shotName(), summaryText())
 	desc = desc .. SU.scoreResultLines(scoreResult)
 	showCard("GAME OVER", desc, "Try Again", false, true)
@@ -7054,15 +7212,45 @@ local function onStageClear()
 	if saveState.replay then finishReplay("Stage clear") return end
 	phase = "clear"
 	local practice = saveState.practice == true
+	local campaign = saveState.campaign == true
 	local continued = (tonumber(sim and sim.continues) or 0) > 0
 	saveState.continued = continued or saveState.continued == true
 	saveState.pendingBroadcast = nil
-	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 	Play.StopCapture()
 	accumulator = 0
+	clearTicks = 0
 	hideDialogue()
 	if sim and sim.stageResultsFinished == 1 then sim:applyStageResultsBonus() end
 	local sid, shortName = stageInfo()
+	-- Campaign intermediate stage clear: show a brief next-stage transition
+	-- without returning to the menu and carry run state to the next stage.
+	if campaign and sid < 6 then
+		local carry = SU.captureCampaignCarry()
+		local nextStage = sid + 1
+		local nextSeed = SU.nextCampaignSeed(saveState.seed)
+		local nextName = "Stage " .. tostring(nextStage)
+		local d = data or ensureData()
+		if d and type(d.stages) == "table" and d.stages[nextStage] and d.stages[nextStage].std then
+			local raw = tostring(d.stages[nextStage].std.stageName or nextName)
+			nextName = T.StageDisplayName and T.StageDisplayName(nextStage, raw) or raw
+		end
+		if T.Save and not practice and continued then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
+		if continued then saveState.continued = true end
+		saveState.campaignTransition = {
+			nextStage = nextStage,
+			timer = SU.CAMPAIGN_TRANSITION_SECONDS,
+			carry = carry,
+			seed = nextSeed,
+		}
+		local desc = string.format("Campaign Stage %d (%s) cleared on %s (%s)!%s\n\n%s\n\nNext: Stage %d - %s\nCampaign continues automatically in %.0f seconds (or click Next Stage).",
+			sid, shortName, difficultyName(sid), shotName(), continued and " (Continued)" or "",
+			summaryText(), nextStage, nextName, SU.CAMPAIGN_TRANSITION_SECONDS)
+		if continued then desc = desc .. "\n\nContinued - score does not count." end
+		showCard("CAMPAIGN STAGE " .. sid .. " CLEAR", desc, "Next Stage", false, true)
+		refreshFooter()
+		return
+	end
+	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 	local justUnlocked = false
 	if not practice and not continued and sid == 6 and not SU.extraUnlocked() then
 		local diff = selectedDifficultyFor(sid)
@@ -7079,7 +7267,14 @@ local function onStageClear()
 		endingKind = (sid >= 7) and "extra" or "stage6"
 		if T.Settings and T.Settings.UnlockEnding then T.Settings.UnlockEnding(endingKind) end
 	end
-	local desc = string.format("%s cleared on %s (%s)!%s\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
+	local title
+	if campaign then
+		title = sid >= 6 and "CAMPAIGN CLEAR" or ("CAMPAIGN STAGE " .. sid .. " CLEAR")
+	else
+		title = practice and ("STAGE " .. sid .. " PRACTICE CLEAR") or ("STAGE " .. sid .. " CLEAR")
+	end
+	local desc = string.format("%s%s cleared on %s (%s)!%s\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
+		campaign and "Campaign complete - " or "",
 		shortName, difficultyName(sid), shotName(), continued and " (Continued)" or "",
 		summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0)
 	if practice then
@@ -7091,8 +7286,7 @@ local function onStageClear()
 		desc = desc .. "\n\nEnding unlocked: click View Ending (or /fpttouhou ending " .. endingKind .. ")."
 	end
 	desc = desc .. SU.scoreResultLines(scoreResult)
-	showCard(practice and ("STAGE " .. sid .. " PRACTICE CLEAR") or ("STAGE " .. sid .. " CLEAR"),
-		desc, "Play Again", false, true)
+	showCard(title, desc, "Play Again", false, true)
 	if endingKind and SU.endingUI.cardBtn then
 		SU.endingUI.availableKind = endingKind
 		SU.setMainCardState("endingCard", SU.endingUI.cardBtn, true)
@@ -7112,6 +7306,7 @@ SU.captureProgress = function(reason)
 		character = activeCharacter,
 		shot = activeShotType,
 		seed = saveState.seed,
+		campaign = saveState.campaign == true,
 		reason = reason or "checkpoint",
 	})
 	if snapshot then
@@ -7136,8 +7331,9 @@ end
 SU.commitReplay = function(reason)
 	if not (T.Replay and replayUI.mode == "record" and replayUI.recorder and sim) then return nil end
 	if replayUI.committed then return replayUI.lastResult end
-	if (sim.tick or 0) <= 0 then return nil end
-	local rec = T.Replay.Finish(replayUI.recorder, sim.tick, {
+	local ticks = saveState.campaign and SU.runTick() or (sim.tick or 0)
+	if ticks <= 0 then return nil end
+	local rec = T.Replay.Finish(replayUI.recorder, ticks, {
 		score = sim.score or 0,
 		continues = sim.continues or 0,
 		reason = reason or "unknown",
@@ -7157,26 +7353,57 @@ local function newSimulation(opts)
 	refreshStageData()
 	local sid = stageData.id or activeStageId
 	local isReplay = opts.replay == true
+	local isCampaign
+	if opts.campaign ~= nil then
+		isCampaign = opts.campaign and true or false
+	elseif isReplay and opts.replayRecord then
+		isCampaign = opts.replayRecord.campaign == true
+	elseif opts.restore ~= nil then
+		isCampaign = opts.restore.campaign == true
+	else
+		isCampaign = SU.campaignMenuActive()
+	end
 	local isPractice
 	if opts.practice ~= nil then
 		isPractice = opts.practice and true or false
 	else
-		isPractice = SU.practiceMenuActive()
+		isPractice = (not isCampaign) and SU.practiceMenuActive() or false
 	end
+	if isCampaign then isPractice = false end
 	saveState.practice = isPractice
 	saveState.replay = isReplay
+	saveState.campaign = isCampaign
 	-- Source practice-start power quirk (GameManager::RegisterChain): stage 2
-	-- starts at 64 power, stage 3+ at 128 (stage 1 at 0).
+	-- starts at 64 power, stage 3+ at 128 (stage 1 at 0). Campaign carries
+	-- power from clear to clear (fresh campaign Stage 1 starts at 0).
 	local startPower = (sid == 2) and 64 or ((sid >= 3) and 128 or 0)
 	local restored = opts.restore
+	local carry = opts.carry
 	local seed = opts.seed
 	if seed == nil then seed = floor(now) % 65536 end
 	seed = floor(seed) % 65536
-	local power = restored and clamp(floor(restored.power or 0), 0, Combat.MAX_POWER) or startPower
-	local lives = restored and floor(restored.lives or 3) or 3
-	local bombs = restored and floor(restored.bombs or 3) or 3
+	local power
+	if carry then
+		power = clamp(floor(carry.power or 0), 0, Combat.MAX_POWER)
+	elseif restored then
+		power = clamp(floor(restored.power or 0), 0, Combat.MAX_POWER)
+	else
+		power = startPower
+	end
+	local lives = 3
+	local bombs = 3
+	if carry then
+		lives = floor(carry.lives or 3)
+		bombs = floor(carry.bombs or 3)
+	elseif restored then
+		lives = floor(restored.lives or 3)
+		bombs = floor(restored.bombs or 3)
+	end
 	if lives < 1 then lives = 1 end
 	if bombs < 0 then bombs = 0 end
+	local startScore = 0
+	if carry then startScore = floor(tonumber(carry.score) or 0)
+	elseif restored then startScore = floor(restored.score or 0) end
 	sim = Sim.New(stageData.ecl, {
 		difficulty = selectedDifficultyFor(sid), seed = seed, autoAdvanceDialogue = false,
 		stageId = sid, dialogue = stageData.dialogue,
@@ -7186,12 +7413,32 @@ local function newSimulation(opts)
 		character = activeCharacter, shotType = activeShotType,
 	})
 	if T.Scores then
-		sim.highScore = T.Scores.HighScoreForRun(shotName(activeCharacter, activeShotType), SU.diffKeyFor(sid), sid, isPractice) or 0
+		if isCampaign then
+			local baseHigh = T.Scores.HighScoreForRun(shotName(activeCharacter, activeShotType), SU.diffKeyFor(sid), sid, false, true) or 0
+			local carryHigh = carry and floor(tonumber(carry.highScore) or 0) or 0
+			sim.highScore = math.max(baseHigh, carryHigh)
+		else
+			sim.highScore = T.Scores.HighScoreForRun(shotName(activeCharacter, activeShotType), SU.diffKeyFor(sid), sid, isPractice) or 0
+		end
 	end
 	combat = Combat.Attach(sim, {
 		lives = lives, bombs = bombs, character = activeCharacter, shotType = activeShotType,
-		score = restored and floor(restored.score or 0) or 0, power = power,
+		score = startScore, power = power,
 	})
+	if carry then
+		sim.score = startScore
+		sim.guiScore = floor(tonumber(carry.guiScore) or startScore)
+		sim.graze = floor(tonumber(carry.graze) or 0)
+		combat.grazes = sim.graze
+		sim.itemsCollected = floor(tonumber(carry.itemsCollected) or 0)
+		if carry.pointItems ~= nil then sim.pointItems = floor(tonumber(carry.pointItems) or 0) end
+		if carry.livesEarned ~= nil then sim.livesEarned = floor(tonumber(carry.livesEarned) or 0) end
+		if carry.nextScoreIncrement ~= nil then sim.nextScoreIncrement = floor(tonumber(carry.nextScoreIncrement) or 0) end
+		sim.power = power
+		sim.playerPower = power
+		sim.continues = floor(tonumber(carry.continues) or 0)
+		if carry.highScore and sim.highScore < floor(carry.highScore) then sim.highScore = floor(carry.highScore) end
+	end
 	if restored then
 		if type(restored.state) ~= "table" or not (T.Checkpoint and T.Checkpoint.Restore) then
 			sim, combat = nil, nil
@@ -7213,6 +7460,22 @@ local function newSimulation(opts)
 	saveState.gameOverRollback = nil
 	saveState.pendingBroadcast = nil
 	saveState.continued = (tonumber(sim.continues) or 0) > 0
+	if isCampaign then
+		if opts.keepReplay then
+			-- Preserve the campaign's global tick across stage transitions.
+			if saveState.campaignTick == nil then saveState.campaignTick = 0 end
+		elseif restored then
+			saveState.campaignTick = floor(tonumber(sim.tick) or 0)
+		else
+			saveState.campaignTick = 0
+		end
+	else
+		saveState.campaignTick = 0
+	end
+	if not opts.keepReplay then
+		saveState.campaignTransition = nil
+		saveState.campaignStageIndex = 1
+	end
 	visual = nil
 	lastRenderStats = {}
 	accumulator, clearTicks = 0, 0
@@ -7220,12 +7483,17 @@ local function newSimulation(opts)
 	if T.Replay then
 		if isReplay and opts.replayRecord then
 			local rec = opts.replayRecord
-			replayUI.mode = "play"
-			replayUI.record = rec
-			replayUI.player = T.Replay.NewPlayer(rec)
-			replayUI.recorder = nil
-			replayUI.committed = true
-			replayUI.verify = opts.verify
+			if not opts.keepReplay then
+				replayUI.mode = "play"
+				replayUI.record = rec
+				replayUI.player = T.Replay.NewPlayer(rec)
+				replayUI.recorder = nil
+				replayUI.committed = true
+				replayUI.verify = opts.verify
+				saveState.campaignStageIndex = 1
+			end
+		elseif opts.keepReplay then
+			-- Keep the live recorder / playback cursor across campaign stages.
 		else
 			local restoreMeta = nil
 			if restored then
@@ -7251,6 +7519,8 @@ local function newSimulation(opts)
 				shot = activeShotType,
 				seed = seed,
 				practice = isPractice,
+				campaign = isCampaign,
+				seeds = isCampaign and { seed } or nil,
 				continues = sim.continues or 0,
 				restore = restoreMeta,
 			})
@@ -7265,12 +7535,109 @@ local function newSimulation(opts)
 	return true
 end
 
+-- Snapshot the carried campaign state from the current stage.
+SU.captureCampaignCarry = function()
+	if not sim or not combat then return {} end
+	local pl = sim.player or {}
+	return {
+		lives = floor(tonumber(pl.lives) or 3),
+		bombs = floor(tonumber(pl.bombs) or 3),
+		power = floor(tonumber(sim.power) or 0),
+		score = floor(tonumber(sim.score) or 0),
+		guiScore = floor(tonumber(sim.guiScore) or tonumber(sim.score) or 0),
+		graze = floor(tonumber(sim.graze) or 0),
+		itemsCollected = floor(tonumber(sim.itemsCollected) or 0),
+		pointItems = floor(tonumber(sim.pointItems) or 0),
+		livesEarned = floor(tonumber(sim.livesEarned) or 0),
+		nextScoreIncrement = floor(tonumber(sim.nextScoreIncrement) or 0),
+		highScore = floor(tonumber(sim.highScore) or 0),
+		continues = floor(tonumber(sim.continues) or 0),
+	}
+end
+
+-- Advance from the campaign stage-clear transition to the next stage (live).
+SU.advanceCampaignStage = function()
+	local tr = saveState.campaignTransition
+	if type(tr) ~= "table" then return false end
+	saveState.campaignTransition = nil
+	local nextStage = tr.nextStage
+	activeStageId = nextStage
+	persistSelection("stage", nextStage)
+	refreshStageData()
+	refreshStageLabels()
+	preloadStageTextures()
+	prewarmPools()
+	local ok = newSimulation({ campaign = true, carry = tr.carry, seed = tr.seed, keepReplay = true })
+	if not ok then
+		sim, combat = nil, nil
+		return false
+	end
+	if replayUI.mode == "record" and replayUI.recorder and replayUI.recorder.campaign then
+		local seeds = replayUI.recorder.seeds
+		if type(seeds) ~= "table" then seeds = {}; replayUI.recorder.seeds = seeds end
+		seeds[#seeds + 1] = tr.seed
+	end
+	SU.captureProgress("start")
+	phase = "playing"
+	overlay:Hide()
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
+	hideDialogue()
+	if not Play.StartCapture() then
+		phase = "paused"
+		showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
+		refreshFooter()
+		return true
+	end
+	SU.setHudVisible(true)
+	refreshStageLabels()
+	refreshFooter()
+	Play.Render()
+	return true
+end
+
+-- Campaign replay playback: advance to the next recorded stage with carried
+-- state, keeping the replay input cursor and global tick.
+SU.replayCampaignNextStage = function()
+	local rec = replayUI.record
+	if not rec or rec.campaign ~= true or type(rec.seeds) ~= "table" then return false end
+	local nextIndex = (saveState.campaignStageIndex or 1) + 1
+	if nextIndex > #rec.seeds then return false end
+	local carry = SU.captureCampaignCarry()
+	local nextStage = ((stageData and stageData.id) or activeStageId) + 1
+	if nextStage > 6 then return false end
+	local seed = rec.seeds[nextIndex]
+	activeStageId = nextStage
+	refreshStageData()
+	refreshStageLabels()
+	preloadStageTextures()
+	prewarmPools()
+	local ok = newSimulation({
+		campaign = true, carry = carry, seed = seed,
+		replay = true, replayRecord = rec, keepReplay = true,
+	})
+	if not ok then return false end
+	saveState.campaignStageIndex = nextIndex
+	refreshStageLabels()
+	Play.Render()
+	return true
+end
+
 function Play.Restart()
 	if not buildUI() then return end
 	SU.flushPendingBroadcast()
 	SU.abandonVerification("unverified")
 	SU.flushStageLoad()
 	local sw = SU.stageSwitchBegin()
+	if SU.campaignSetting and SU.campaignSetting() and SU.campaignAllowedFor(1) and activeStageId ~= 1 then
+		activeStageId = 1
+		persistSelection("stage", 1)
+	end
+	saveState.campaignTransition = nil
 	refreshStageData()
 	refreshStageLabels()
 	preloadStageTextures()
@@ -7306,7 +7673,8 @@ function Play.ResumeSavedRun()
 	local save = SU.currentSave()
 	if not save then return false end
 	if not SU.stageAllowed(save.stage) then return false end
-	if T.Settings and T.Settings.SetPractice then T.Settings.SetPractice(false) end
+	if T.Settings and T.Settings.SetCampaign then T.Settings.SetCampaign(save.campaign == true) end
+	if T.Settings and T.Settings.SetPractice and not save.campaign then T.Settings.SetPractice(false) end
 	activeStageId = save.stage
 	activeDifficulty = save.difficulty
 	activeCharacter = save.character
@@ -7323,7 +7691,7 @@ function Play.ResumeSavedRun()
 	refreshStageLabels()
 	preloadStageTextures()
 	prewarmPools()
-	if not newSimulation({ seed = save.seed, restore = save, practice = false }) then
+	if not newSimulation({ seed = save.seed, restore = save, practice = false, campaign = save.campaign == true }) then
 		if T.Save then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 		return false
 	end
@@ -7578,6 +7946,12 @@ function Play.StartReplay(record, opts)
 	local rec = T.Replay.Validate(record, SU.saveStageExists)
 	if not rec then return false end
 	if not SU.stageAllowed(rec.stage) then return false end
+	if rec.campaign == true then
+		if T.Settings and T.Settings.SetCampaign then T.Settings.SetCampaign(true) end
+		if T.Settings and T.Settings.SetPractice then T.Settings.SetPractice(false) end
+	else
+		if T.Settings and T.Settings.SetCampaign then T.Settings.SetCampaign(false) end
+	end
 	activeStageId = rec.stage
 	activeDifficulty = (rec.stage >= 7) and 4 or rec.difficulty
 	activeCharacter = rec.character
@@ -7591,7 +7965,8 @@ function Play.StartReplay(record, opts)
 	refreshStageLabels()
 	preloadStageTextures()
 	prewarmPools()
-	if not newSimulation({ seed = rec.seed, restore = rec.restore, practice = rec.practice,
+	if not newSimulation({ seed = rec.campaign and rec.seeds and rec.seeds[1] or rec.seed,
+		restore = rec.restore, practice = rec.practice, campaign = rec.campaign == true,
 		replay = true, replayRecord = rec, verify = opts.verify }) then
 		return false
 	end
@@ -7646,6 +8021,9 @@ function Play.DescribeReplay(record)
 end
 
 function Play.Resume()
+	if phase == "clear" and saveState.campaignTransition then
+		return SU.advanceCampaignStage()
+	end
 	if phase == "hidden" or phase == "menu" then
 		Play.Restart()
 		return
@@ -7775,6 +8153,9 @@ function Play.SetStage(id)
 	end
 	local sw = SU.stageSwitchBegin()
 	SU.flushPendingBroadcast()
+	if (phase == "hidden" or phase == "menu") and SU.campaignSetting and SU.campaignSetting() and id ~= 1 then
+		if T.Settings and T.Settings.SetCampaign then T.Settings.SetCampaign(false) end
+	end
 	local hadRun = sim ~= nil and (phase == "playing" or phase == "paused")
 	if frame and phase ~= "hidden" and hadRun then
 		SU.captureProgress("close")
@@ -7800,6 +8181,40 @@ end
 
 function Play.GetStage()
 	return activeStageId
+end
+
+function Play.GetMode()
+	return SU.modeKey()
+end
+
+function Play.IsCampaign()
+	if sim and (phase == "playing" or phase == "paused" or phase == "gameover" or phase == "clear") then
+		return saveState.campaign == true
+	end
+	return SU.campaignMenuActive()
+end
+
+function Play.SetMode(mode)
+	if type(mode) ~= "string" then return false end
+	mode = mode:lower()
+	if mode ~= "arcade" and mode ~= "practice" and mode ~= "campaign" then return false end
+	if not T.Settings or not T.Settings.SetRunMode then return false end
+	local sid = (stageData and stageData.id) or activeStageId
+	if mode == "campaign" and not SU.campaignAllowedFor(sid) then return false end
+	if mode == "practice" and not SU.practiceAllowedFor(sid) then return false end
+	if not T.Settings.SetRunMode(mode) then return false end
+	if mode == "campaign" then
+		activeStageId = 1
+		persistSelection("stage", 1)
+		refreshStageData()
+	end
+	if phase == "menu" and overlay and overlay:IsShown() then
+		Play.RefreshMenu()
+	else
+		refreshStageLabels()
+		SU.refreshFooterSafe()
+	end
+	return true
 end
 
 function Play.IsExtraUnlocked()
@@ -8043,9 +8458,17 @@ function Play.OnUpdate(elapsed)
 		SU.processStageLoad(SU.STAGE_LOAD_BUDGET)
 		SU.refreshFooterSafe()
 	end
-	if phase ~= "playing" or not sim then return end
 	elapsed = tonumber(elapsed) or 0
 	if elapsed < 0 then elapsed = 0 end
+	-- Campaign stage-clear transition card: after a brief delay start the
+	-- next stage with the carried run state (no return to the menu).
+	if phase == "clear" and saveState.campaignTransition then
+		local tr = saveState.campaignTransition
+		tr.timer = (tonumber(tr.timer) or 0) - elapsed
+		if tr.timer <= 0 then SU.advanceCampaignStage() end
+		return
+	end
+	if phase ~= "playing" or not sim then return end
 	-- A long gap means a loading screen, alt-tab or heavy hitch; pause instead
 	-- of letting the player get hit while the window was not being drawn/updated.
 	if elapsed > 0.5 then
@@ -8053,11 +8476,11 @@ function Play.OnUpdate(elapsed)
 		return
 	end
 	if sim.msgActive and replayUI.mode == "play" then
-		if T.Replay and replayUI.player and T.Replay.PopAdvance(replayUI.player, sim.tick) then
+		if T.Replay and replayUI.player and T.Replay.PopAdvance(replayUI.player, SU.runTick()) then
 			sim.msgActive = false
 			sim.msgAdvances = (sim.msgAdvances or 0) + 1
 		else
-			if sim.tick >= ((replayUI.record and replayUI.record.ticks) or 0) then
+			if SU.runTick() >= ((replayUI.record and replayUI.record.ticks) or 0) then
 				finishReplay("End of replay")
 				return
 			end
@@ -8074,13 +8497,14 @@ function Play.OnUpdate(elapsed)
 	accumulator = accumulator + elapsed
 	local steps = 0
 	while accumulator >= STEP and steps < 4 do
+		local runTick = SU.runTick()
 		local input
 		if replayUI.mode == "play" and T.Replay and replayUI.player then
-			input = T.Replay.InputAt(replayUI.player, sim.tick)
+			input = T.Replay.InputAt(replayUI.player, runTick)
 		else
 			input = buildInput()
 			if replayUI.mode == "record" and T.Replay and replayUI.recorder then
-				T.Replay.RecordInput(replayUI.recorder, sim.tick, T.Replay.EncodeInput(input))
+				T.Replay.RecordInput(replayUI.recorder, runTick, T.Replay.EncodeInput(input))
 			end
 		end
 		sim.input = input
@@ -8092,6 +8516,9 @@ function Play.OnUpdate(elapsed)
 			showCard("PAUSED", "The stage hit a runtime error and was paused.\n\n" .. tostring(err), "Resume", true, true)
 			refreshFooter()
 			return
+		end
+		if saveState.campaign then
+			saveState.campaignTick = (tonumber(saveState.campaignTick) or 0) + 1
 		end
 		accumulator = accumulator - STEP
 		steps = steps + 1
@@ -8117,10 +8544,25 @@ function Play.OnUpdate(elapsed)
 			clearTicks = 0
 		end
 		if clearTicks >= 30 then
-			if replayUI.mode == "play" then finishReplay("Stage clear") else onStageClear() end
+			if replayUI.mode == "play" then
+				if saveState.campaign and sim.stageResultsFinished == 1 then sim:applyStageResultsBonus() end
+				if saveState.campaign and replayUI.record and replayUI.record.campaign then
+					local nextIndex = (saveState.campaignStageIndex or 1) + 1
+					if type(replayUI.record.seeds) == "table" and nextIndex <= #replayUI.record.seeds then
+						if SU.replayCampaignNextStage() then
+							accumulator = 0
+							clearTicks = 0
+							break
+						end
+					end
+				end
+				finishReplay("Stage clear")
+			else
+				onStageClear()
+			end
 			return
 		end
-		if replayUI.mode == "play" and replayUI.record and (sim.tick or 0) >= (replayUI.record.ticks or 0) then
+		if replayUI.mode == "play" and replayUI.record and SU.runTick() >= (replayUI.record.ticks or 0) then
 			finishReplay("End of replay")
 			return
 		end
@@ -11329,7 +11771,8 @@ function Play.IsLeaderboardOpen()
 	return SU.boardUI.panel ~= nil and SU.boardUI.panel:IsShown()
 end
 
-function Play.OpenLeaderboard(board)
+function Play.OpenLeaderboard(board, opts)
+	opts = opts or {}
 	if not buildUI() then return false end
 	if phase == "hidden" then
 		if not Play.Open() then return false end
@@ -11342,13 +11785,17 @@ function Play.OpenLeaderboard(board)
 		ui.page = 1
 		ui.flash = nil
 	end
-	if not ui.stage or ui.stage < 1 or ui.stage > 7 then
+	if opts.campaign then
+		if ui.stage and (ui.stage or 0) ~= 0 then ui.lastStage = ui.stage end
+		ui.stage = 0
+		if ui.diff == 4 or ui.diff == nil then ui.diff = 1 end
+	elseif not ui.stage or ui.stage < 0 or ui.stage > 7 then
 		local sid = activeStageId or 1
 		if sid < 1 or sid > 7 then sid = 1 end
 		ui.stage = sid
 	end
 	if not ui.diff or ui.diff < 0 or ui.diff > 4 then
-		ui.diff = ui.stage == 7 and 4 or (activeDifficulty or 1)
+		ui.diff = ui.stage == 7 and 4 or ui.stage == 0 and 1 or (activeDifficulty or 1)
 	end
 	if ui.stage == 7 then ui.diff = 4 elseif ui.diff == 4 then ui.diff = 1 end
 	if settingsUI.panel then settingsUI.panel:Hide() end
@@ -11495,7 +11942,7 @@ function Play._GetCombat() return combat end
 function Play._GetButtons()
 	return {
 		resume = cardResume, restart = cardRestart, close = cardClose,
-		continue = cardContinue, continueRun = SU.continueRunBtn, practice = SU.practiceBtn,
+		continue = cardContinue, continueRun = SU.continueRunBtn, practice = SU.practiceBtn, mode = SU.modeBtn,
 		stagePrev = stagePrevBtn, stageNext = stageNextBtn,
 		shotPrev = shotPrevBtn, shotNext = shotNextBtn,
 		diffPrev = diffPrevBtn, diffNext = diffNextBtn,
@@ -11663,6 +12110,7 @@ function Play._GetLeaderboardButtons()
 		panel = ui.panel,
 		title = ui.title,
 		tabGuild = ui.buttons.tabGuild, tabServer = ui.buttons.tabServer,
+		campaign = ui.buttons.campaign,
 		stagePrev = ui.buttons.stagePrev, stageNext = ui.buttons.stageNext,
 		stageLabel = ui.stageLabel,
 		diffPrev = ui.buttons.diffPrev, diffNext = ui.buttons.diffNext,
@@ -11764,7 +12212,8 @@ function Play._GetOverlayLayout()
 			shotNext = rect(L.selectorBtnX, L.shotY, L.selectorBtnW, L.shotRowH),
 			diffPrev = rect(-L.selectorBtnX, L.diffY, L.selectorBtnW, L.diffRowH),
 			diffNext = rect(L.selectorBtnX, L.diffY, L.selectorBtnW, L.diffRowH),
-			practice = rect(0, L.practiceY, L.practiceW, L.practiceH),
+			practice = rect(L.practiceX or -88, L.practiceY, L.practiceW, L.practiceH),
+			mode = rect(L.modeX or 88, L.practiceY, L.modeW or L.practiceW, L.practiceH),
 		},
 		stageLabel = rect(0, L.stageY, L.stageLabelWidth, L.stageRowH),
 	}

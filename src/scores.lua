@@ -108,6 +108,7 @@ local function freshState()
 		version = Scores.VERSION,
 		playerName = Scores.DEFAULT_PLAYER_NAME,
 		high = {},
+		campaign = {},
 		pscr = {},
 	}
 end
@@ -143,11 +144,11 @@ function Scores.Ensure(db)
 	if type(raw) == "table" and raw.version == Scores.VERSION then
 		do
 			state.playerName = cleanName(raw.playerName, Scores.DEFAULT_PLAYER_NAME)
-			local rawHigh = raw.high
-			if type(rawHigh) == "table" then
+			local function sanitizeScoreTable(rawTable, target)
+				if type(rawTable) ~= "table" then return end
 				for si = 1, #Scores.SHOT_NAMES do
 					local shot = Scores.SHOT_NAMES[si]
-					local shotRaw = rawHigh[shot]
+					local shotRaw = rawTable[shot]
 					if type(shotRaw) == "table" then
 						for di = 1, #Scores.DIFFICULTY_NAMES do
 							local diff = Scores.DIFFICULTY_NAMES[di]
@@ -166,14 +167,16 @@ function Scores.Ensure(db)
 									if #list > Scores.MAX_SLOTS then
 										for i = #list, Scores.MAX_SLOTS + 1, -1 do list[i] = nil end
 									end
-									if not state.high[shot] then state.high[shot] = {} end
-									state.high[shot][diff] = list
+									if not target[shot] then target[shot] = {} end
+									target[shot][diff] = list
 								end
 							end
 						end
 					end
 				end
 			end
+			sanitizeScoreTable(raw.high, state.high)
+			sanitizeScoreTable(raw.campaign, state.campaign)
 			local rawPscr = raw.pscr
 			if type(rawPscr) == "table" then
 				for si = 1, #Scores.SHOT_NAMES do
@@ -203,8 +206,8 @@ function Scores.Ensure(db)
 	return state
 end
 
-local function persistedList(state, shot, diff)
-	local shotRaw = state.high[shot]
+local function persistedList(state, shot, diff, tableKey)
+	local shotRaw = state[tableKey or "high"][shot]
 	if type(shotRaw) ~= "table" then return {} end
 	local list = shotRaw[diff]
 	if type(list) ~= "table" then return {} end
@@ -266,6 +269,34 @@ function Scores.GetHighScore(shot, diff)
 	if not shot or not diff then return 0 end
 	local state = Scores.Ensure()
 	local merged = buildMerged(persistedList(state, shot, diff), nil)
+	return merged[1] and merged[1].score or 0
+end
+
+function Scores.GetCampaignHighScores(shot, diff)
+	shot = Scores.NormalizeShot(shot)
+	diff = Scores.NormalizeDifficulty(diff)
+	if not shot or not diff then return {} end
+	local state = Scores.Ensure()
+	local merged = buildMerged(persistedList(state, shot, diff, "campaign"), nil)
+	local out = {}
+	for i = 1, Scores.MAX_SLOTS do
+		local e = merged[i]
+		if e then
+			out[#out + 1] = {
+				score = e.score, stage = e.stage, name = e.name,
+				isDefault = e.isDefault and true or false,
+			}
+		end
+	end
+	return out
+end
+
+function Scores.GetCampaignHighScore(shot, diff)
+	shot = Scores.NormalizeShot(shot)
+	diff = Scores.NormalizeDifficulty(diff)
+	if not shot or not diff then return 0 end
+	local state = Scores.Ensure()
+	local merged = buildMerged(persistedList(state, shot, diff, "campaign"), nil)
 	return merged[1] and merged[1].score or 0
 end
 
@@ -346,14 +377,19 @@ function Scores.GetStageBest(shot, stage, diff)
 end
 
 -- Source GameManager high score for a new run: practice mode uses the stage
--- best (pscr); campaign runs use the per-shot/difficulty high score table.
-function Scores.HighScoreForRun(shot, diff, stage, practice)
+-- best (pscr); campaign runs use their own whole-run campaign high score
+-- table; arcade single-stage runs use the per-shot/difficulty high table.
+function Scores.HighScoreForRun(shot, diff, stage, practice, campaign)
 	shot = Scores.NormalizeShot(shot)
 	diff = Scores.NormalizeDifficulty(diff)
 	if not shot or not diff then return 0 end
 	local stageNum = tonumber(stage) or 1
 	if practice then
 		return Scores.GetPscr(shot, stageNum, diff)
+	end
+	if campaign then
+		if diff == "Extra" then return 0 end
+		return Scores.GetCampaignHighScore(shot, diff)
 	end
 	return Scores.GetHighScore(shot, diff)
 end
@@ -419,6 +455,65 @@ function Scores.AddHighScore(shot, diff, score, stage, name)
 	return rankZero + 1, { score = entry.score, stage = entry.stage, name = entry.name }
 end
 
+-- Insert a whole-run campaign score into the campaign top-10 table for
+-- shot type x difficulty (Easy..Lunatic; no Extra campaign). Same insertion
+-- rules as the source LinkScore used by AddHighScore.
+function Scores.AddCampaignHighScore(shot, diff, score, name)
+	shot = Scores.NormalizeShot(shot)
+	diff = Scores.NormalizeDifficulty(diff)
+	if not shot or not diff or diff == "Extra" then return nil, nil end
+	if not isFinite(score) or score < 0 then return nil, nil end
+	score = math.floor(score)
+	if score > Scores.MAX_SCORE then score = Scores.MAX_SCORE end
+	local state = Scores.Ensure()
+	local persisted = persistedList(state, shot, diff, "campaign")
+	local before = buildMerged(persisted, nil)
+	local rankZero = 0
+	for i = 1, #before do
+		if before[i].score > score then rankZero = rankZero + 1 else break end
+	end
+	if rankZero >= Scores.MAX_SLOTS then return nil, nil end
+	local entry = {
+		score = score, stage = 6,
+		name = cleanName(name or state.playerName, state.playerName or Scores.DEFAULT_PLAYER_NAME),
+	}
+	local merged = buildMerged(persisted, entry)
+	local newPersisted = {}
+	for i = 1, Scores.MAX_SLOTS do
+		local e = merged[i]
+		if e and not e.isDefault then
+			newPersisted[#newPersisted + 1] = {
+				score = e.score, stage = e.stage, name = e.name,
+			}
+		end
+	end
+	if #newPersisted > 0 then
+		if not state.campaign[shot] then state.campaign[shot] = {} end
+		state.campaign[shot][diff] = newPersisted
+	elseif state.campaign[shot] then
+		state.campaign[shot][diff] = nil
+	end
+	return rankZero + 1, { score = entry.score, stage = entry.stage, name = entry.name }
+end
+
+-- Ranked campaign best for one shot type and difficulty: highest persisted
+-- (non-placeholder, non-continued) campaign run score, or 0.
+function Scores.GetRankedCampaignBest(shot, diff)
+	shot = Scores.NormalizeShot(shot)
+	diff = Scores.NormalizeDifficulty(diff)
+	if not shot or not diff or diff == "Extra" then return 0 end
+	local state = Scores.Ensure()
+	local list = persistedList(state, shot, diff, "campaign")
+	local best = 0
+	for i = 1, #list do
+		local e = list[i]
+		if type(e) == "table" and isInt(e.score) and e.score > best and e.score <= Scores.MAX_SCORE then
+			best = e.score
+		end
+	end
+	return best
+end
+
 -- Record the end of a run (stage clear or game over).
 --   info = { shot=,"ReimuA"|..., difficulty="Normal"|..., stage=1..7,
 --            score=number, practice=bool, name=optional }
@@ -438,10 +533,12 @@ function Scores.RecordRun(info)
 	score = math.floor(score)
 	if score > Scores.MAX_SCORE then score = Scores.MAX_SCORE end
 	local practice = info.practice and true or false
+	local campaign = info.campaign and true or false
+	if campaign and diff == "Extra" then campaign = false end
 	if not shot or not diff then
 		return {
 			shot = shot, difficulty = diff, stage = stage, score = score,
-			practice = practice, pscrUpdated = false, pscrScore = 0,
+			practice = practice, campaign = campaign, pscrUpdated = false, pscrScore = 0,
 			highScore = 0, highRank = nil, highEntry = nil,
 		}
 	end
@@ -452,13 +549,14 @@ function Scores.RecordRun(info)
 		stage = stage,
 		score = score,
 		practice = practice,
+		campaign = campaign,
 		pscrUpdated = false,
 		pscrScore = 0,
 		highScore = 0,
 		highRank = nil,
 		highEntry = nil,
 	}
-	if stage >= 1 and stage <= Scores.PSCR_NUM_STAGES and diff ~= "Extra" then
+	if not campaign and stage >= 1 and stage <= Scores.PSCR_NUM_STAGES and diff ~= "Extra" then
 		local current = Scores.GetPscr(shot, stage, diff)
 		result.pscrScore = current
 		if score > current then
@@ -473,7 +571,16 @@ function Scores.RecordRun(info)
 		end
 	end
 	if practice then
-		result.highScore = Scores.GetHighScore(shot, diff)
+		result.highScore = campaign and Scores.GetCampaignHighScore(shot, diff) or Scores.GetHighScore(shot, diff)
+		return result
+	end
+	if campaign then
+		local rank, entry = Scores.AddCampaignHighScore(shot, diff, score, info.name)
+		result.highRank = rank
+		result.highEntry = entry
+		local hi = Scores.GetCampaignHighScore(shot, diff)
+		if entry and entry.score > hi then hi = entry.score end
+		result.highScore = hi
 		return result
 	end
 	local rank, entry = Scores.AddHighScore(shot, diff, score, stage, info.name)
@@ -491,6 +598,7 @@ function Scores.Clear()
 	local db = dataDB()
 	local state = Scores.Ensure(db)
 	state.high = {}
+	state.campaign = {}
 	state.pscr = {}
 	db.play.scores = state
 	return true

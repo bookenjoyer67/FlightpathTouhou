@@ -536,6 +536,20 @@ local function stage1Command(message)
 		else
 			T.Print("Play window module is not loaded.")
 		end
+	elseif cmd == "mode" or cmd == "runmode" then
+		if not T.Play or not T.Play.GetMode then T.Print("Play window module is not loaded.") return end
+		local sub = (arg:lower():match("^%s*(%S*)") or "")
+		if sub == "" or sub == "status" then
+			T.Print("mode: " .. T.Play.GetMode() .. " (use arcade|practice|campaign)")
+		elseif sub == "arcade" or sub == "practice" or sub == "campaign" then
+			if T.Play.SetMode(sub) then
+				T.Print("mode: " .. T.Play.GetMode())
+			else
+				T.Print("mode '" .. sub .. "' is not available for the current stage.")
+			end
+		else
+			T.Print("usage: /fpttouhou mode [arcade|practice|campaign]")
+		end
 	elseif cmd == "practice" then
 		if not T.Play or not T.Settings then T.Print("Play window module is not loaded.") return end
 		if arg == "on" or arg == "off" then
@@ -980,15 +994,18 @@ local function stage1Command(message)
 			return
 		end
 		local which = nil
+		local campaignBoard = false
 		if sub == "guild" then which = "guild"
 		elseif sub == "server" or sub == "channel" then which = "server"
+		elseif sub == "campaign" or sub == "campaigns" then which = "guild"; campaignBoard = true
 		elseif sub ~= "" then
-			T.Print("usage: /fpttouhou board [guild|server|status|watch [row]|fetch [row]|cancel]")
+			T.Print("usage: /fpttouhou board [guild|server|campaign|status|watch [row]|fetch [row]|cancel]")
 			return
 		end
-		if T.Play.OpenLeaderboard(which) then
+		if T.Play.OpenLeaderboard(which, campaignBoard and { campaign = true } or nil) then
 			local st = T.Play._GetLeaderboardState and T.Play._GetLeaderboardState() or {}
 			T.Print("Leaderboard opened: " .. tostring(st.board or "guild") ..
+				(campaignBoard and " Campaign" or "") ..
 				" board (no backend; only players using the addon in your guild/custom channel appear; scores are client-reported; select a row and Watch/Fetch Replay to verify).")
 		else
 			T.Print("Could not open the leaderboard panel.")
@@ -1250,6 +1267,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou shot [reimua|reimub|marisaa|marisab] - select character/shot type")
 		T.Print("/fpttouhou character [reimu|marisa] - select character (keeps shot letter)")
 		T.Print("/fpttouhou difficulty [easy|normal|hard|lunatic] - select difficulty for Stages 1-6")
+		T.Print("/fpttouhou mode [arcade|practice|campaign] - select run mode (Campaign plays Stages 1-6 in sequence)")
 		T.Print("/fpttouhou practice on|off - practice mode (Stages 1-6, no saved run; clears do not unlock Extra)")
 		T.Print("/fpttouhou extra [unlock|lock|status] - Stage 7 (Extra) unlock state")
 		T.Print("/fpttouhou autoopen on|off - open the Stage 1 card automatically when a taxi flight starts")
@@ -1262,7 +1280,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
 		T.Print("/fpttouhou fullscreen [on|off|toggle|status] - fullscreen play window filling UIParent with aspect-preserving letterbox bars (also in the Settings panel)")
 		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
-		T.Print("/fpttouhou board [guild|server|status|watch [row]|fetch [row]|cancel] - open the in-game leaderboard panel (Guild/Server tabs), watch/fetch/cancel an entry's replay to verify its score, or print status; no backend, cached peers only")
+		T.Print("/fpttouhou board [guild|server|campaign|status|watch [row]|fetch [row]|cancel] - open the in-game leaderboard panel (Guild/Server tabs incl. Campaign board), watch/fetch/cancel an entry's replay to verify its score, or print status; no backend, cached peers only")
 		T.Print("/fpttouhou shareboard [on|off|toggle|status] - opt in/out of broadcasting your best scores and answering leaderboard requests (also in Settings)")
 		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + leaderboard sharing + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")

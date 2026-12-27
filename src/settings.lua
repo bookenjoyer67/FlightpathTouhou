@@ -40,7 +40,7 @@ local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx", "
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
-local FLAG_NAMES = { "extraUnlocked", "practice", "endingStage6", "endingExtra", "showFps", "autoLowGfx", "playFullscreen" }
+local FLAG_NAMES = { "extraUnlocked", "practice", "campaign", "endingStage6", "endingExtra", "showFps", "autoLowGfx", "playFullscreen" }
 Settings.FLAG_NAMES = FLAG_NAMES
 
 -- Base System graphics quality presets (leftmost slider value is 1 on this
@@ -279,6 +279,9 @@ function Settings.Ensure()
 		local name = FLAG_NAMES[i]
 		if type(play[name]) ~= "boolean" then play[name] = false end
 	end
+	-- Campaign and practice are exclusive run modes; if both survived an old
+	-- or hand-edited SavedVariables file, campaign wins deterministically.
+	if play.campaign == true and play.practice == true then play.practice = false end
 	-- Pending auto-low-graphics snapshot (originals captured before lowering
 	-- and restored on the next login/reload). Keep only a valid active plain
 	-- snapshot of known safe CVars; anything corrupt is dropped.
@@ -370,7 +373,51 @@ end
 function Settings.GetExtraUnlocked() return Settings.GetFlag("extraUnlocked") end
 function Settings.SetExtraUnlocked(value) return Settings.SetFlag("extraUnlocked", value) end
 function Settings.GetPractice() return Settings.GetFlag("practice") end
-function Settings.SetPractice(value) return Settings.SetFlag("practice", value) end
+function Settings.SetPractice(value)
+	value = value and true or false
+	local play = Settings.Ensure()
+	play.practice = value
+	if value then play.campaign = false end
+	return play.practice
+end
+function Settings.GetCampaign() return Settings.GetFlag("campaign") end
+function Settings.SetCampaign(value)
+	value = value and true or false
+	local play = Settings.Ensure()
+	play.campaign = value
+	if value then play.practice = false end
+	return play.campaign
+end
+function Settings.GetRunMode()
+	if Settings.GetCampaign() then return "campaign" end
+	if Settings.GetPractice() then return "practice" end
+	return "arcade"
+end
+function Settings.SetRunMode(mode)
+	mode = type(mode) == "string" and mode:lower() or ""
+	if mode == "arcade" then
+		local play = Settings.Ensure()
+		play.practice, play.campaign = false, false
+		return "arcade"
+	elseif mode == "practice" then
+		Settings.SetPractice(true)
+		return "practice"
+	elseif mode == "campaign" then
+		Settings.SetCampaign(true)
+		return "campaign"
+	end
+	return nil
+end
+function Settings.CycleRunMode(dir)
+	dir = tonumber(dir) or 1
+	if dir < 0 then dir = -1 else dir = 1 end
+	local order = { "arcade", "practice", "campaign" }
+	local cur = Settings.GetRunMode()
+	local idx = 1
+	for i = 1, #order do if order[i] == cur then idx = i; break end end
+	local nxt = ((idx - 1 + dir) % #order) + 1
+	return Settings.SetRunMode(order[nxt])
+end
 function Settings.GetShowFps() return Settings.GetFlag("showFps") end
 function Settings.SetShowFps(value) return Settings.SetFlag("showFps", value) end
 function Settings.ToggleShowFps() return Settings.SetShowFps(not Settings.GetShowFps()) end
