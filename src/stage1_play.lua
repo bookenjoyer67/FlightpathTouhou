@@ -1016,8 +1016,8 @@ local function menuDescription(sid, shortName)
 	else
 		text = text .. "\n[Arcade mode: single ranked stage run]"
 	end
-	text = text .. "\n" .. move .. " move  -  " .. shoot .. " shoot  -  " ..
-		bomb .. " bomb  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause"
+	text = text .. "\n" .. move .. " move  -  " .. shoot .. " shoot (LMB)  -  " ..
+		bomb .. " bomb (RMB)  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause"
 	text = text .. "\n< Prev / Next > stage  -  < Shot >  -  < Diff >  -  Mode / Practice  -  /fpttouhou practice on|off"
 	if (tonumber(sid) or 1) >= 7 then
 		if SU.extraUnlocked() then
@@ -3719,7 +3719,7 @@ SU.HUD_WINDOWED_POS = {
 	score = { 0, -102 }, high = { 0, -124 }, lives = { 0, -142 },
 	power = { 0, -164 }, graze = { 0, -186 }, boss = { 0, -224 },
 	spell = { 0, -246 }, hint1 = { 0, -330 }, hint2 = { 0, -348 },
-	hint3 = { 0, -366 }, hint4 = { 0, -384 },
+	hint3 = { 0, -366 }, hint4 = { 0, -384 }, hintMouse = { 0, -402 },
 }
 SU.HUD_EXTRA_WIDGETS = { "controlsCaption", "statusCaption", "hint5", "hint6" }
 SU.hudVisibleWanted = false
@@ -3789,7 +3789,7 @@ SU.applyHudLayout = function(m)
 			score = { pad, -106 }, high = { pad, -128 }, lives = { pad, -146 },
 			power = { pad, -168 }, graze = { pad, -190 }, boss = { pad, -226 },
 			spell = { pad, -248 }, hint1 = { pad, -326 }, hint2 = { pad, -344 },
-			hint3 = { pad, -362 }, hint4 = { pad, -380 },
+			hint3 = { pad, -362 }, hint4 = { pad, -380 }, hintMouse = { pad, -398 },
 		}
 		SU.layout.hudTwoColumn = false
 	else
@@ -3815,6 +3815,7 @@ SU.applyHudLayout = function(m)
 			hint4 = { pad, -(y.hint1 + hintStep * 3) },
 			hint5 = { pad, -(y.hint1 + hintStep * 4) },
 			hint6 = { pad, -(y.hint1 + hintStep * 5) },
+			hintMouse = { pad, -(y.hint1 + hintStep * 6) },
 		}
 		SU.layout.hudTwoColumn = false
 	end
@@ -4625,7 +4626,7 @@ SU.OVERLAY_LAYOUT = {
 
 SU.HUD_WIDGETS = {
 	"title", "sub", "scoreCaption", "score", "high", "lives", "power",
-	"graze", "boss", "spell", "hint1", "hint2", "hint3", "hint4",
+	"graze", "boss", "spell", "hint1", "hint2", "hint3", "hint4", "hintMouse",
 }
 
 function SU.setHudVisible(visible)
@@ -4976,6 +4977,7 @@ function SU.refreshKeyHints()
 	setText(hud.hint2, shoot .. "  shoot    " .. bomb .. "  bomb")
 	setText(hud.hint3, focus .. "  focus")
 	setText(hud.hint4, "Esc / " .. pause .. "  pause")
+	if hud.hintMouse then setText(hud.hintMouse, "LMB  shoot    RMB  bomb") end
 	if hud.hint5 then setText(hud.hint5, "Z / Enter  dialogue") end
 	if hud.hint6 then setText(hud.hint6, "Footer  panels") end
 end
@@ -6195,6 +6197,7 @@ local function buildUI()
 	hudCol:SetPoint("TOPLEFT", win, "TOPLEFT", 8 + HUD_X, -34)
 	hudCol:SetSize(208, 480)
 	hudCol:SetFrameLevel(base + 7)
+	hudCol:EnableMouse(true)
 	SU.layout.hudBg = hudCol:CreateTexture(nil, "BACKGROUND")
 	SU.layout.hudBg:SetAllPoints(hudCol)
 	SU.layout.hudBg:SetColorTexture(0.015, 0.016, 0.025, 1)
@@ -6207,6 +6210,7 @@ local function buildUI()
 	charCol:SetPoint("TOPLEFT", win, "TOPLEFT", 8 + HUD_X, -34)
 	charCol:SetSize(208, 480)
 	charCol:SetFrameLevel(base + 7)
+	charCol:EnableMouse(true)
 	SU.layout.charBg = charCol:CreateTexture(nil, "BACKGROUND")
 	SU.layout.charBg:SetAllPoints(charCol)
 	SU.layout.charBg:SetColorTexture(0.015, 0.016, 0.025, 1)
@@ -6217,8 +6221,21 @@ local function buildUI()
 	overlay:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -34)
 	overlay:SetSize(VIEW_W, VIEW_H)
 	overlay:SetFrameLevel(base + 12)
+	overlay:EnableMouse(true)
 	layers.bg, layers.entity, layers.bullet = bgLayer, entityLayer, bulletLayer
 	layers.fx, layers.mask, layers.ui = fxLayer, maskLayer, uiLayer
+	-- Playfield mouse surface: exactly the 384x448 playfield rect inside the
+	-- scaled view. Below HUD/char/overlay/chrome and submenu panels (which
+	-- swallow their own clicks) but above the playfield texture layers.
+	SU.mouseZone = CreateFrame("Frame", nil, view)
+	SU.mouseZone:SetPoint("TOPLEFT", view, "TOPLEFT", PF_X, -PF_Y)
+	SU.mouseZone:SetSize(PF_W, PF_H)
+	SU.mouseZone:SetFrameLevel(base + 6)
+	SU.mouseZone:EnableMouse(true)
+	SU.mouseZone:SetScript("OnMouseDown", function(_, button) SU.playfieldMouseDown(button) end)
+	SU.mouseZone:SetScript("OnMouseUp", function(_, button) SU.playfieldMouseUp(button) end)
+	SU.mouseZone:SetScript("OnLeave", function() SU.releaseMouseInput() end)
+	SU.mouseZone:SetScript("OnHide", function() SU.releaseMouseInput() end)
 
 	-- Playfield background: dark view fill on BACKGROUND plus a fallback tile
 	-- when the pack has no decoded ANM/STD data.
@@ -6270,6 +6287,7 @@ local function buildUI()
 	hud.hint2 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -348, "Z  shoot    X  bomb", COLORS.dim)
 	hud.hint3 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -366, "Shift  focus", COLORS.dim)
 	hud.hint4 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -384, "Esc / P  pause", COLORS.dim)
+	hud.hintMouse = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -402, "LMB  shoot    RMB  bomb", COLORS.dim)
 	-- Fullscreen side-panel extras (hidden in windowed/overlay layouts).
 	hud.controlsCaption = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -136, "CONTROLS", COLORS.gold)
 	hud.statusCaption = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -210, "STATUS", COLORS.gold)
@@ -6420,6 +6438,7 @@ local function buildUI()
 	chromeFrame:SetPoint("TOPLEFT", win, "TOPLEFT", 0, 0)
 	chromeFrame:SetSize(208, 164)
 	chromeFrame:SetFrameLevel(frameLevel + 15)
+	chromeFrame:EnableMouse(true)
 	SU.layout.chromeBg = chromeFrame:CreateTexture(nil, "BACKGROUND")
 	SU.layout.chromeBg:SetAllPoints(chromeFrame)
 	SU.layout.chromeBg:SetColorTexture(0.015, 0.016, 0.025, 0.78)
@@ -6506,6 +6525,7 @@ end
 function Play.StopCapture()
 	if frame then frame:EnableKeyboard(false) end
 	capturing = false
+	if SU.releaseMouseInput then SU.releaseMouseInput() end
 	held = {}
 end
 
@@ -8425,6 +8445,48 @@ function Play.OnKeyUp(key)
 	held[key] = nil
 end
 
+SU.MOUSE_SHOOT_KEY = "MOUSE_SHOOT"
+SU.MOUSE_BOMB_KEY = "MOUSE_BOMB"
+
+function SU.mouseInputAllowed()
+	if not capturing or phase ~= "playing" then return false end
+	if not frame or not frame:IsShown() then return false end
+	if overlay and overlay:IsShown() then return false end
+	if SU.anySubmenuOpen and SU.anySubmenuOpen() then return false end
+	return true
+end
+
+function SU.releaseMouseInput()
+	if held then
+		held[SU.MOUSE_SHOOT_KEY] = nil
+		held[SU.MOUSE_BOMB_KEY] = nil
+	end
+end
+
+function SU.playfieldMouseDown(button)
+	if not SU.mouseInputAllowed() then return false end
+	if replayUI.mode == "play" then return false end
+	if button == "LeftButton" then
+		held[SU.MOUSE_SHOOT_KEY] = true
+		return true
+	elseif button == "RightButton" then
+		held[SU.MOUSE_BOMB_KEY] = true
+		return true
+	end
+	return false
+end
+
+function SU.playfieldMouseUp(button)
+	if button == "LeftButton" then
+		if held then held[SU.MOUSE_SHOOT_KEY] = nil end
+		return true
+	elseif button == "RightButton" then
+		if held then held[SU.MOUSE_BOMB_KEY] = nil end
+		return true
+	end
+	return false
+end
+
 function SU.keyHeld(action)
 	local keys = SU.currentKeys()
 	local primary = keys[action]
@@ -8445,13 +8507,16 @@ local function buildInput()
 		up = SU.keyHeld("up"),
 		down = SU.keyHeld("down"),
 		focus = SU.keyHeld("focus"),
-		shoot = SU.keyHeld("shoot"),
-		bomb = SU.keyHeld("bomb"),
+		shoot = SU.keyHeld("shoot") or held[SU.MOUSE_SHOOT_KEY] == true,
+		bomb = SU.keyHeld("bomb") or held[SU.MOUSE_BOMB_KEY] == true,
 	}
 end
 
 ------------------------------------------------------------------------ update loop
 function Play.OnUpdate(elapsed)
+	if held and (held[SU.MOUSE_SHOOT_KEY] or held[SU.MOUSE_BOMB_KEY]) and not SU.mouseInputAllowed() then
+		SU.releaseMouseInput()
+	end
 	-- Spread stage-switch pool rebinding across update ticks with bounded
 	-- per-frame work (visible Loading status) instead of one large frame spike.
 	if SU.stageLoad and SU.stageLoad.active then
@@ -12089,6 +12154,14 @@ function Play._GetDifficultyLabel() return diffSelectLabel and diffSelectLabel:G
 function Play._GetTextBackdrops() return { dialogueBox = dialogueBox } end
 function Play._IsCapturing() return capturing end
 function Play._GetHeld() return held end
+function Play._GetMouseZone() return SU.mouseZone end
+function Play._GetMouseState()
+	return {
+		shootHeld = held[SU.MOUSE_SHOOT_KEY] == true,
+		bombHeld = held[SU.MOUSE_BOMB_KEY] == true,
+		allowed = SU.mouseInputAllowed(),
+	}
+end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end
 function Play._GetOverlayDesc() return overlayDesc and overlayDesc:GetText() or "" end
 function Play._GetOverlayBackdrop() return SU.overlayBackdrop end

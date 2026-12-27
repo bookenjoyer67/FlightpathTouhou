@@ -271,6 +271,18 @@ function Frame:Click(button)
 	local fn = self.scripts.OnClick
 	if fn then fn(self, button or "LeftButton") end
 end
+function Frame:MouseDown(button)
+	local fn = self.scripts.OnMouseDown
+	if fn then return fn(self, button or "LeftButton") end
+end
+function Frame:MouseUp(button)
+	local fn = self.scripts.OnMouseUp
+	if fn then return fn(self, button or "LeftButton") end
+end
+function Frame:MouseLeave()
+	local fn = self.scripts.OnLeave
+	if fn then return fn(self) end
+end
 function Frame:IsMouseOver() return true end
 -- Minimal EditBox surface used by the replay rename field (real WoW frames
 -- also expose these; non-EditBox frames simply ignore them in the mock).
@@ -564,6 +576,59 @@ end
 function M.Step(dt)
 	M.Advance(dt)
 	UpdateFrames(dt)
+end
+
+-- Minimal mouse hit testing (UIParent coordinates, bottom-left origin): the
+-- topmost visible mouse-enabled frame at the point wins (higher frame level,
+-- then later creation order), matching how WoW routes click/down/up events.
+-- Non-mouse-enabled frames (plain containers/labels/textures) do not block.
+local function containsPoint(rect, sx, sy)
+	if not rect then return false end
+	return sx >= rect.left and sx <= rect.right and sy >= rect.bottom and sy <= rect.top
+end
+function M.MouseTargetAt(sx, sy)
+	local best, bestLevel, bestOrder
+	for i = 1, #allFrames do
+		local f = allFrames[i]
+		if f.mouseEnabled and effectivelyVisible(f) then
+			local r = M.GetScreenRect(f)
+			if containsPoint(r, sx, sy) then
+				local lvl = f.level or 0
+				local order = f.order or i
+				if not best or lvl > bestLevel or (lvl == bestLevel and order > bestOrder) then
+					best, bestLevel, bestOrder = f, lvl, order
+				end
+			end
+		end
+	end
+	return best
+end
+function M.MouseDown(sx, sy, button)
+	local target = M.MouseTargetAt(sx, sy)
+	M.mouseDownTarget = target
+	if target then target:MouseDown(button or "LeftButton") end
+	return target
+end
+function M.MouseUp(sx, sy, button)
+	local target = M.mouseDownTarget or M.MouseTargetAt(sx, sy)
+	M.mouseDownTarget = nil
+	if target then target:MouseUp(button or "LeftButton") end
+	return target
+end
+function M.MouseLeave(frame)
+	if frame then frame:MouseLeave() end
+end
+function M.ClickAt(sx, sy, button)
+	button = button or "LeftButton"
+	local target = M.MouseTargetAt(sx, sy)
+	if not target then return nil end
+	target:MouseDown(button)
+	local released = M.MouseTargetAt(sx, sy)
+	target:MouseUp(button)
+	if released == target and target.scripts.OnClick then
+		target:Click(button)
+	end
+	return target
 end
 
 function M.LoadAddon(dir, tocName)

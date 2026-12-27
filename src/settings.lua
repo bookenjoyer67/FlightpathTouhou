@@ -17,7 +17,7 @@ Settings.DEFAULTS = {
 -- Arrows or WASD move, either Shift focuses, Esc or P pauses).
 Settings.ALT_KEYS = {
 	up = { "W" }, down = { "S" }, left = { "A" }, right = { "D" },
-	shoot = {}, bomb = {}, focus = { "RSHIFT" }, pause = { "ESCAPE" },
+	shoot = {}, bomb = { "E" }, focus = { "RSHIFT" }, pause = { "ESCAPE" },
 }
 
 Settings.CHOICES = {
@@ -26,7 +26,7 @@ Settings.CHOICES = {
 	left = { "LEFT", "A" },
 	right = { "RIGHT", "D" },
 	shoot = { "Z", "SPACE", "ENTER", "J" },
-	bomb = { "X", "C", "V", "B" },
+	bomb = { "X", "C", "V", "B", "E" },
 	focus = { "LSHIFT", "RSHIFT", "LCTRL", "RCTRL", "SPACE" },
 	pause = { "P", "ESCAPE", "TAB", "BACKSPACE" },
 }
