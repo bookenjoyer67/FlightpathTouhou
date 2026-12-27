@@ -480,6 +480,15 @@ function Checkpoint.Capture(sim)
 				out[k] = copyPlain(v, 1)
 			end
 		end
+		-- The active-laser render snapshot watcher keeps these render-only
+		-- static fields behind a proxy state table (not raw pairs), so copy
+		-- them explicitly into plain checkpoint data.
+		out.sprite = copyPlain(l.sprite, 1)
+		out.color = copyPlain(l.color, 1)
+		out.width = copyPlain(l.width, 1)
+		out.startTime = copyPlain(l.startTime, 1)
+		out.endTime = copyPlain(l.endTime, 1)
+		out.flags = copyPlain(l.flags, 1)
 		out.owner = (type(l.owner) == "table" and enemyIndex[l.owner]) or 0
 		lasersOut[i] = out
 	end

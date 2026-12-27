@@ -2547,30 +2547,28 @@ end
 SU.fxSnap = nil
 
 -- Effect VM render-property watcher (0.84.0): alpha, rotationZ, scaleX and
--- scaleY are moved behind a tiny revision-bump proxy for effects-list VMs so
--- the unchanged-frame snapshot validates one revision instead of four fields
--- per effect. Writes (including direct test/presentation mutation) bump the
--- shared revision and invalidate exactly like the old comparisons; same-value
--- writes keep the snapshot hit. Other VM fields stay raw fast keys.
+-- scaleY, finished/visible, the draw revision and the default draw-cache slot
+-- are moved behind a tiny revision-bump proxy for effects-list VMs (0.85.0)
+-- so the unchanged-frame snapshot validates one revision instead of reading
+-- those fields per effect; effect entry positions (pos1x/pos1y) use the same
+-- watcher mechanism. Writes (including direct test/presentation mutation)
+-- bump the shared revision and invalidate exactly like the old comparisons;
+-- same-value writes keep the snapshot hit. Other VM fields stay raw fast keys.
 SU.vmFxRev = { n = 0 }
 SU.vmFxWrap = setmetatable({}, { __mode = "k" })
+SU.fxEntryWrap = setmetatable({}, { __mode = "k" })
+SU.VM_FX_FIELDS = {
+	a = true, rotationZ = true, scaleX = true, scaleY = true,
+	finished = true, visible = true, _geoRev = true, _defCache = true,
+}
+SU.FX_ENTRY_FIELDS = { pos1x = true, pos1y = true }
 
-function SU.wrapVmFx(vm, rev)
-	local h = SU.vmFxWrap[vm]
-	if h then
-		h.watch = true
-		return
-	end
-	local state = { a = vm.a, rotationZ = vm.rotationZ, scaleX = vm.scaleX, scaleY = vm.scaleY }
-	rawset(vm, "a", nil)
-	rawset(vm, "rotationZ", nil)
-	rawset(vm, "scaleX", nil)
-	rawset(vm, "scaleY", nil)
-	h = { watch = true, state = state }
-	setmetatable(vm, {
+function SU.makeFxProxy(target, state, fields, rev, h)
+	for k in pairs(state) do rawset(target, k, nil) end
+	setmetatable(target, {
 		__index = state,
 		__newindex = function(t, k, v)
-			if k == "a" or k == "rotationZ" or k == "scaleX" or k == "scaleY" then
+			if fields[k] then
 				local old = state[k]
 				if old ~= v then
 					state[k] = v
@@ -2581,14 +2579,40 @@ function SU.wrapVmFx(vm, rev)
 			end
 		end,
 	})
+end
+
+function SU.wrapVmFx(vm, rev)
+	local h = SU.vmFxWrap[vm]
+	if h then
+		h.watch = true
+		return
+	end
+	local state = {
+		a = vm.a, rotationZ = vm.rotationZ, scaleX = vm.scaleX, scaleY = vm.scaleY,
+		finished = vm.finished, visible = vm.visible,
+		_geoRev = vm._geoRev, _defCache = vm._defCache,
+	}
+	h = { watch = true, state = state }
+	SU.makeFxProxy(vm, state, SU.VM_FX_FIELDS, rev, h)
 	SU.vmFxWrap[vm] = h
+end
+
+function SU.wrapFxEntry(e, rev)
+	local h = SU.fxEntryWrap[e]
+	if h then
+		h.watch = true
+		return
+	end
+	local state = { pos1x = e.pos1x, pos1y = e.pos1y }
+	h = { watch = true, state = state }
+	SU.makeFxProxy(e, state, SU.FX_ENTRY_FIELDS, rev, h)
+	SU.fxEntryWrap[e] = h
 end
 
 SU.newFxSnap = function()
 	return {
 		valid = false, n = 0, epoch = nil, poolN = 0, tails = 0,
-		pools = {},
-		d = {}, ex = {}, ey = {}, rev = {}, tex = {}, tok = {},
+		pools = {}, d = {}, tex = {}, tok = {},
 	}
 end
 
@@ -2597,12 +2621,13 @@ SU.drawFxList = function(fx)
 	local dc = drawCounts
 	local epoch = SU.sheetEpoch
 	local snap = SU.fxSnap
-	-- Unchanged effect-list snapshot (0.78.0): validate the whole list in one
-	-- lean pass (VM cache refs/fields, entry positions, pooled texture tokens
-	-- and per-pool start counts) and restore the per-pool draw counts in
-	-- bulk, avoiding per-effect d.pid/index/token lookups and drawCounts
-	-- churn. Any VM/entry/texture/pool change falls through to the exact
-	-- per-effect path below (drawVMDef fallback) and recaptures next frame.
+	-- Unchanged effect-list snapshot (0.78.0, watcher-based 0.85.0): validate
+	-- the pooled texture tokens, per-pool start counts and one shared watcher
+	-- revision covering each effect VM's render properties/visibility/cache/
+	-- geometry revision and entry positions; the shared revision is bumped by
+	-- every relevant write (direct or internal), and any token/pool change
+	-- falls through to the exact per-effect path below (drawVMDef fallback)
+	-- and recaptures next frame.
 	if snap and snap.valid and snap.n == n and snap.epoch == epoch then
 		local ok = true
 		local pools = snap.pools
@@ -2611,18 +2636,11 @@ SU.drawFxList = function(fx)
 			if dc[pe.pid] ~= pe.start then ok = false; break end
 		end
 		if ok then
-			local dA, ex, ey = snap.d, snap.ex, snap.ey
-			local rev = snap.rev
 			local tx, tok = snap.tex, snap.tok
 			if snap.fxRev ~= SU.vmFxRev.n then ok = false end
 			if ok then
 				for i = 1, n do
-					local e = fx[i]
-					local vm = e.vm
-					if vm._defCache ~= dA[i] or vm.finished or not vm.visible
-						or e.pos1x ~= ex[i] or e.pos1y ~= ey[i]
-						or vm._geoRev ~= rev[i]
-						or tx[i]._bToken ~= tok[i] then
+					if tx[i]._bToken ~= tok[i] then
 						ok = false
 						break
 					end
@@ -2642,9 +2660,7 @@ SU.drawFxList = function(fx)
 		snap = SU.newFxSnap()
 		SU.fxSnap = snap
 	end
-	local sD, sEx, sEy = snap.d, snap.ex, snap.ey
-	local sRev = snap.rev
-	local sTex, sTok = snap.tex, snap.tok
+	local sD, sTex, sTok = snap.d, snap.tex, snap.tok
 	local sPools = snap.pools
 	local rev = SU.vmFxRev
 	local cap = n > 0
@@ -2654,11 +2670,12 @@ SU.drawFxList = function(fx)
 	for i = 1, n do
 		local e = fx[i]
 		local vm = e.vm
+		SU.wrapVmFx(vm, rev)
+		SU.wrapFxEntry(e, rev)
 		if not vm.finished then
 			fxCount = fxCount + 1
 			if e.kind == 19 then tails = tails + 1 end
 			if vm.visible then
-				SU.wrapVmFx(vm, rev)
 				local d = vm._defCache
 				if d and d.geoRev == vm._geoRev
 					and d.aIn == vm.a
@@ -2673,8 +2690,7 @@ SU.drawFxList = function(fx)
 						and tex._px == px and tex._py == py then
 						dc[pid] = idx
 						if cap then
-							sD[i], sEx[i], sEy[i] = d, e.pos1x, e.pos1y
-							sRev[i] = vm._geoRev
+							sD[i] = d
 							sTex[i], sTok[i] = tex, d.token
 							local pe
 							for p = 1, poolN do
@@ -2723,12 +2739,14 @@ local function finishDraws()
 	-- increments drawCounts[pool.id], so the sum over pools equals the old
 	-- per-draw perf.drawCalls increments without a table update per sprite.
 	local total = 0
-	for i = 1, SU.allPoolCount do
-		local pool = SU.allPools[i]
-		local n = drawCounts[pool.id]
-		if n and n > 0 then
+	local allPools, allN, dc = SU.allPools, SU.allPoolCount, drawCounts
+	for i = 1, allN do
+		local pool = allPools[i]
+		local id = pool.id
+		local n = dc[id]
+		if n > 0 then
 			total = total + n
-			drawCounts[pool.id] = 0
+			dc[id] = 0
 			if pool.shown ~= n then poolFinish(pool, n) end
 		elseif pool.shown > 0 then
 			poolFinish(pool, 0)
@@ -3065,20 +3083,19 @@ end
 -- Repeats the full sheet texture over a playfield-clipped rectangle (used by
 -- the spellcard background which tiles the 256x256 eff01 cloud texture over
 -- the 384x448 playfield and scrolls it vertically).
-local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH, scrollX, scrollY,
+local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH, uvx, uvy,
 		r, g, b, a, add)
 	local dc = drawCounts
 	local epoch = SU.sheetEpoch
 	local cache = SU.tileCache
 	-- Unchanged spell-cloud draw cache (0.58.0, early-validated 0.78.0):
-	-- exact argument/pool/start-count validation lets a repeated declaration-
-	-- cloud frame restore the pool draw count without GetFile/pool lookup/
-	-- modPositive/floor tiling setup or re-clipping every texture cell.
+	-- validates raw UV offsets so a hit skips GetFile/texW lookup/work as well
+	-- as pool lookup, modPositive/floor tiling setup and re-clipping cells.
 	if cache and a > 0 and cache.layerKey == layerKey and cache.sheetKey == sheetKey
 		and cache.fileKey == fileKey and cache.epoch == epoch
 		and SU.drawSheetValid[sheetKey] and cache.rectX == rectX
 		and cache.rectY == rectY and cache.rectW == rectW and cache.rectH == rectH
-		and cache.scrollX == scrollX and cache.scrollY == scrollY
+		and cache.uvx == uvx and cache.uvy == uvy
 		and cache.r == r and cache.g == g and cache.b == b and cache.a == a
 		and cache.add == add then
 		local cpid = cache.pid
@@ -3099,6 +3116,7 @@ local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH
 	local items = pool.items
 	local startCount = dc[pid]
 	local texW, texH = f.width or SPRITE_SHEET, f.height or SPRITE_SHEET
+	local scrollX, scrollY = uvx * texW, uvy * texH
 	local sx = modPositive(scrollX, texW)
 	local sy = modPositive(scrollY, texH)
 	local n0 = floor((rectX + sx) / texW)
@@ -3189,6 +3207,7 @@ local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH
 	cache.pool, cache.pid, cache.epoch, cache.start = pool, pid, epoch, startCount
 	cache.layerKey, cache.sheetKey, cache.fileKey = layerKey, sheetKey, fileKey
 	cache.rectX, cache.rectY, cache.rectW, cache.rectH = rectX, rectY, rectW, rectH
+	cache.uvx, cache.uvy = uvx, uvy
 	cache.sx, cache.sy = sx, sy
 	cache.scrollX, cache.scrollY = scrollX, scrollY
 	cache.r, cache.g, cache.b, cache.a, cache.add = r, g, b, a, add
@@ -8483,11 +8502,10 @@ end
 SU.compactVisualLogs = function(v)
 	-- Fast guard: skip all per-log helper calls while every cursor is in the
 	-- common small range (0.76.0).
-	if (v.sfxCursor or 1) <= 129 and (v.soundCursor or 1) <= 129
-		and (v.anmCursor or 1) <= 129 and (v.intCursor or 1) <= 129
-		and (v.particleCursor or 1) <= 129 and (v.orbitCursor or 1) <= 129
-		and (v.orbitResetCursor or 1) <= 129
-		and (not combat or not combat.collisionCues or (v.collisionCursor or 1) <= 129) then
+	if v.sfxCursor <= 129 and v.soundCursor <= 129
+		and v.anmCursor <= 129 and v.intCursor <= 129
+		and v.particleCursor <= 129 and v.orbitCursor <= 129
+		and v.orbitResetCursor <= 129 and v.collisionCursor <= 129 then
 		return
 	end
 	v.sfxCursor = SU.compactConsumedLog(sim.sfx, v.sfxCursor)
@@ -9550,6 +9568,34 @@ end
 -- lasers and refreshes the snapshot.
 SU.laserDrawCache = nil
 
+-- Active-laser render-metadata watcher (0.85.0): sprite/color/width/startTime/
+-- endTime/flags are set once per laser spawn and only read by the draw path,
+-- so they sit behind a revision-bump proxy for active lasers; the snapshot
+-- validator checks one shared revision plus the dynamic position/angle/range/
+-- timer/state fields and the slot object identity. Direct writes still bump
+-- the revision and invalidate (same-value writes keep the hit).
+SU.laserMetaRev = { n = 0 }
+SU.laserWrap = setmetatable({}, { __mode = "k" })
+SU.LASER_META_FIELDS = {
+	sprite = true, color = true, width = true,
+	startTime = true, endTime = true, flags = true,
+}
+
+function SU.wrapLaserMeta(l, rev)
+	local h = SU.laserWrap[l]
+	if h then
+		h.watch = true
+		return
+	end
+	local state = {
+		sprite = l.sprite, color = l.color, width = l.width,
+		startTime = l.startTime, endTime = l.endTime, flags = l.flags,
+	}
+	h = { watch = true, state = state }
+	SU.makeFxProxy(l, state, SU.LASER_META_FIELDS, rev, h)
+	SU.laserWrap[l] = h
+end
+
 function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	local lasers = combat.lasers
 	local n = #lasers
@@ -9561,21 +9607,21 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	if cache and cache.owner == v and cache.epoch == sheetEpoch and cache.poolId == poolId
 		and cache.startCount == startCount and cache.n == n and cache.valid and cache.sheetValid == SU.drawSheetValid["bullets"] then
 		local snap = cache.snap
+		local refs = cache.refs
 		local activeIdx, inactiveIdx = cache.activeIdx, cache.inactiveIdx
-		local hit = true
+		local hit = cache.rev == SU.laserMetaRev.n
+		if hit then
 		for j = 1, cache.activeN do
 			local i = activeIdx[j]
 			local l = lasers[i]
-			if not (l and l.inUse) then hit = false; break end
+			if not (l and l.inUse) or refs[i] ~= l then hit = false; break end
 			local s = snap[i]
-			if s.sprite ~= l.sprite or s.color ~= l.color
-				or s.px ~= l.pos.x or s.py ~= l.pos.y or s.angle ~= l.angle
+			if s.px ~= l.pos.x or s.py ~= l.pos.y or s.angle ~= l.angle
 				or s.startOffset ~= l.startOffset or s.endOffset ~= l.endOffset
-				or s.speed ~= l.speed or s.width ~= l.width
-				or s.startTime ~= l.startTime or s.endTime ~= l.endTime
-				or s.timer ~= l.timer or s.state ~= l.state or s.flags ~= l.flags then
+				or s.timer ~= l.timer or s.state ~= l.state then
 				hit = false; break
 			end
+		end
 		end
 		if hit then
 			for j = 1, cache.inactiveN do
@@ -9687,31 +9733,34 @@ function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
 	local draws = 0
 	if poolIdAfter then draws = (dc[poolIdAfter] or 0) - startCount end
 	if not cache or cache.owner ~= v then
-		cache = { snap = {}, activeIdx = {}, inactiveIdx = {} }
+		cache = { snap = {}, refs = {}, activeIdx = {}, inactiveIdx = {} }
 		SU.laserDrawCache = cache
 	end
 	local snap = cache.snap
+	local refs = cache.refs
 	local activeIdx, inactiveIdx = cache.activeIdx, cache.inactiveIdx
+	local rev = SU.laserMetaRev
 	local activeN, inactiveN = 0, 0
 	for i = 1, n do
 		local l = lasers[i]
 		if l and l.inUse then
 			activeN = activeN + 1
 			activeIdx[activeN] = i
+			refs[i] = l
+			SU.wrapLaserMeta(l, rev)
 			local s = snap[i]
 			if not s then s = {}; snap[i] = s end
-			s.sprite, s.color = l.sprite, l.color
 			s.px, s.py = l.pos.x, l.pos.y
 			s.angle = l.angle
 			s.startOffset, s.endOffset = l.startOffset, l.endOffset
-			s.speed, s.width = l.speed, l.width
-			s.startTime, s.endTime = l.startTime, l.endTime
-			s.timer, s.state, s.flags = l.timer, l.state, l.flags
+			s.timer, s.state = l.timer, l.state
 		else
+			refs[i] = nil
 			inactiveN = inactiveN + 1
 			inactiveIdx[inactiveN] = i
 		end
 	end
+	cache.rev = rev.n
 	cache.activeN, cache.inactiveN = activeN, inactiveN
 	cache.owner = v
 	cache.epoch = sheetEpoch
@@ -9919,8 +9968,8 @@ function Play.Render()
 	stats.bombBar = false
 	stats.bombSprites = nil
 	stats.poolCapped = 0
-	stats.dialogue = (sim.msgActive and v.dialogue and v.dialogue.active) and true or false
-	local capped0 = SU.perf.poolCapped or 0
+	stats.dialogue = not not (sim.msgActive and v.dialogue and v.dialogue.active)
+	local capped0 = P.poolCapped or 0
 
 	-- Source clear colour is the stage sky/fog colour (dark indigo at start).
 	local fogPacked = v.bg.fogColor
@@ -9934,11 +9983,11 @@ function Play.Render()
 	stats.bgVisible = #quads
 	stats.bgCells = #quads
 	local bgInfo = Bg.lastStats
-	stats.bgCoarsened = bgInfo and bgInfo.coarsened or 0
-	stats.bgDropped = bgInfo and bgInfo.dropped or 0
-	stats.bgRefined = bgInfo and bgInfo.refined or 0
-	stats.bgCulled = bgInfo and bgInfo.culled or 0
-	stats.bgInstCulled = bgInfo and bgInfo.instancesCulled or 0
+	stats.bgCoarsened = bgInfo.coarsened
+	stats.bgDropped = bgInfo.dropped
+	stats.bgRefined = bgInfo.refined
+	stats.bgCulled = bgInfo.culled
+	stats.bgInstCulled = bgInfo.instancesCulled
 	stats.bgBudget = Bg.CELL_BUDGET
 	stats.bgTolerance = Bg.CELL_TOLERANCE
 	stats.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
@@ -9950,13 +9999,10 @@ function Play.Render()
 	-- Spellcard declaration background (eff01 cloud tiled over the playfield).
 	if sim.spellcardActive and v.spellVM and v.spellVM.visible then
 		local vm = v.spellVM
-		local fileKey = v.effectsKey or "effects"
-		local f = Anm.GetFile(fileKey)
-		local texW, texH = f and (f.width or SPRITE_SHEET) or SPRITE_SHEET, f and (f.height or SPRITE_SHEET) or SPRITE_SHEET
 		local alpha = vm.a / 255
 		if alpha > 0.001 then
-			drawTiled("bg", v.fxCloudSheet or "fx_cloud", fileKey, 0, 0, PF_W, PF_H,
-				vm.uvx * texW, vm.uvy * texH,
+			drawTiled("bg", v.fxCloudSheet or "fx_cloud", v.effectsKey or "effects",
+				0, 0, PF_W, PF_H, vm.uvx, vm.uvy,
 				vm.r / 255, vm.g / 255, vm.b / 255, alpha, vm.blendAdd)
 			stats.spellBackground = true
 		end
@@ -10671,9 +10717,9 @@ function Play.Render()
 			hudUpdates = hudUpdates + 1
 		end
 	end
-	local spellActive = sim.spellcardActive and true or false
+	local spellActive = not not sim.spellcardActive
 	local spellSeconds = sim.spellcardSecondsRemaining or 0
-	local msgActive = sim.msgActive and true or false
+	local msgActive = not not sim.msgActive
 	local finalBoss = sim.timelineIndex > #sim.timeline and #sim.enemies > 0
 	if hc.spellActive ~= spellActive or hc.spellSeconds ~= spellSeconds
 		or hc.spellMsg ~= msgActive or hc.spellFinal ~= finalBoss then
@@ -10755,9 +10801,9 @@ function Play.Render()
 	P.bgFogAddTotal = P.bgFogAddTotal + stats.bgFogAdd
 	P.bgCoarsenedTotal = P.bgCoarsenedTotal + stats.bgCoarsened
 	P.bgDroppedTotal = P.bgDroppedTotal + stats.bgDropped
-	P.bgRefinedTotal = (P.bgRefinedTotal or 0) + (stats.bgRefined or 0)
-	P.bgCulledTotal = (P.bgCulledTotal or 0) + (stats.bgCulled or 0)
-	P.bgInstCulledTotal = (P.bgInstCulledTotal or 0) + (stats.bgInstCulled or 0)
+	P.bgRefinedTotal = P.bgRefinedTotal + stats.bgRefined
+	P.bgCulledTotal = P.bgCulledTotal + stats.bgCulled
+	P.bgInstCulledTotal = P.bgInstCulledTotal + stats.bgInstCulled
 	lastRenderStats = stats
 end
 
