@@ -16,7 +16,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
-H.eq(T.VERSION, "0.88.0", "addon version")
+H.eq(T.VERSION, "0.89.0", "addon version")
 H.check(LB ~= nil, "leaderboard module loaded")
 H.check(Scores ~= nil and Settings ~= nil, "score and settings modules loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
@@ -105,6 +105,22 @@ H.eq(Scores.GetStageBest("MarisaA", 7, 4), 0, "non-Extra shot has no Stage 7 Ext
 H.eq(Scores.GetStageBest("MarisaB", 7, 4), 3000000, "Extra Stage 7 best from Extra table")
 H.eq(Scores.GetStageBest("ReimuA", 7, 1), 0, "Stage 7 Normal is not represented")
 H.eq(Scores.GetStageBest("ReimuA", 1, 4), 0, "Stages 1-6 Extra is not represented")
+-- Ranked getter excludes practice pscr entirely.
+H.eq(Scores.GetRankedStageBest("ReimuA", 1, 1), 800000, "ranked stage best from high-score entry")
+H.eq(Scores.GetRankedStageBest("ReimuB", 4, 1), 400000, "ranked stage best matching stage")
+H.eq(Scores.GetRankedStageBest("MarisaB", 7, 4), 3000000, "ranked Extra best")
+H.eq(Scores.GetRankedStageBest("ReimuA", 2, 1), 0, "no ranked best before high score")
+-- A practice run sets only pscr; it must never become a ranked best.
+local practiceRes = record("MarisaA", "Normal", 2, 9500000, true)
+H.eq(practiceRes.practice, true, "practice result flagged")
+H.eq(practiceRes.pscrUpdated, true, "practice pscr updated")
+H.eq(practiceRes.highEntry, nil, "practice has no high entry")
+H.eq(Scores.GetPscr("MarisaA", 2, "Normal"), 9500000, "practice pscr stored")
+H.eq(Scores.GetStageBest("MarisaA", 2, 1), 9500000, "combined stage best still sees pscr")
+H.eq(Scores.GetRankedStageBest("MarisaA", 2, 1), 0, "ranked best excludes practice pscr")
+H.eq(LB.OwnBestForStageDiff(2, 1), 0, "practice pscr does not create a ranked own best")
+H.eq(LB.OnScoreRecorded(practiceRes), false, "practice result cannot broadcast")
+H.eq(LB.SyncOwnReplay(2, 1), nil, "practice pscr produces no own replay entry")
 local own = LB.BuildOwnRecords()
 local ownMap = {}
 for i = 1, #own do ownMap[own[i].stage .. ":" .. own[i].diff] = own[i] end
@@ -114,9 +130,35 @@ H.eq(ownMap["1:1"].shot, 1, "best shot ReimuB recorded")
 H.eq(ownMap["7:4"].score, 3000000, "own Stage 7 Extra record")
 H.eq(ownMap["7:4"].shot, 3, "Extra shot MarisaB")
 H.eq(ownMap["5:1"], nil, "unachieved stage/default placeholders not published")
+H.eq(ownMap["2:1"], nil, "practice-only pscr never published as own record")
 for i = 1, #own do
 	H.check(own[i].score > 0 and own[i].score <= LB.MAX_SCORE, "own record score valid")
 	H.check(LB.ValidStageDiff(own[i].stage, own[i].diff), "own record stage/diff valid")
+end
+-- Practice replays are never synced/submitted; a real matching replay is.
+do
+	local function addRec(practice, score)
+		local rec, err = T.Replay.Validate({
+			version = 1, stage = 1, difficulty = 1, character = 0, shot = 1,
+			seed = 4660, practice = practice, name = "", ticks = 1,
+			runs = { { t = 0, m = 0 } }, advances = {}, score = score,
+			reason = "clear", savedAt = 0,
+		})
+		H.check(rec ~= nil, "valid replay record for leaderboard sync: " .. tostring(err))
+		T.Replay.Add(rawget(_G, "FlightpathTouhouDB"), rec)
+		return rec
+	end
+	rawget(_G, "FlightpathTouhouDB").play.replays = { version = 1, records = {} }
+	addRec(true, 900000)
+	LB.OnReplayAdded(T.Replay.GetLatest(rawget(_G, "FlightpathTouhouDB")))
+	H.eq(LB.SyncOwnReplay(1, 1), nil, "practice replay not synced")
+	local rec, state = LB.GetOwnReplayFor(1, 1)
+	H.check(rec == nil and state == "none", "practice replay never offered for own best")
+	addRec(false, 900000)
+	LB.OnReplayAdded(T.Replay.GetLatest(rawget(_G, "FlightpathTouhouDB")))
+	local ownRec, ownState = LB.GetOwnReplayFor(1, 1)
+	H.check(ownRec ~= nil and ownState == "available", "ranked replay attached for high score")
+	H.eq(ownRec.practice, false, "attached replay is non-practice")
 end
 
 local function readDb()

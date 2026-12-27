@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Scores, LB, Replay, Settings =
 	env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Replay, env.T.Settings
-H.eq(T.VERSION, "0.88.0", "addon version")
+H.eq(T.VERSION, "0.89.0", "addon version")
 H.check(LB ~= nil and Replay ~= nil, "leaderboard and replay modules loaded")
 H.eq(LB.REPLAY_MAX_BYTES, 12288, "replay encoded hard cap")
 H.eq(LB.REPLAY_CHUNK_PAYLOAD, 212, "replay chunk payload cap (255-byte message worst case)")

@@ -12,7 +12,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, UI, S1, Play = env.M, env.T, env.UI, env.T.Stage1, env.T.Play
 
-H.eq(T.VERSION, "0.88.0", "addon version")
+H.eq(T.VERSION, "0.89.0", "addon version")
 H.check(Play ~= nil, "Play module loaded")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "level select auto-shows at login")
 H.check(not S1.IsShown(), "import check hidden at login")

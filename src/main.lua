@@ -510,7 +510,7 @@ local function stage1Command(message)
 				T.Print("Active stage: " .. id)
 			elseif id >= 7 and T.Play.HasStage and T.Play.HasStage(id)
 				and T.Play.IsExtraUnlocked and not T.Play.IsExtraUnlocked() then
-				T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
+				T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 in Arcade on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
 			else
 				local list = T.Play.ListStages()
 				T.Print("Stage " .. id .. " is not in the local data pack. Available: " .. table.concat(list, ", "))
@@ -526,7 +526,7 @@ local function stage1Command(message)
 			if id and not T.Play.SetStage(id) then
 				if id >= 7 and T.Play.HasStage and T.Play.HasStage(id)
 					and T.Play.IsExtraUnlocked and not T.Play.IsExtraUnlocked() then
-					T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
+					T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 in Arcade on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
 				else
 					T.Print("Stage " .. id .. " is not in the local data pack.")
 				end
@@ -563,7 +563,7 @@ local function stage1Command(message)
 			T.Print("Extra stage locked.")
 		elseif arg == "" or arg == "status" then
 			T.Print("extra: " .. (T.Play.IsExtraUnlocked() and "unlocked" or "locked") ..
-				" (Stage 7; clear Stage 6 on Normal/Hard/Lunatic without continues to unlock)")
+				" (Stage 7; clear Stage 6 in Arcade on Normal/Hard/Lunatic without continues to unlock)")
 		else
 			T.Print("usage: /fpttouhou extra unlock|lock|status")
 		end
@@ -1363,7 +1363,7 @@ SlashCmdList["FPTPLAY"] = function(message)
 			T.Play.Open()
 		elseif id >= 7 and T.Play.HasStage and T.Play.HasStage(id)
 			and T.Play.IsExtraUnlocked and not T.Play.IsExtraUnlocked() then
-			T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
+			T.Print("Stage " .. id .. " (Extra) is locked. Clear Stage 6 in Arcade on Normal, Hard or Lunatic without continues, or use /fpttouhou extra unlock.")
 		else
 			T.Print("Stage " .. id .. " is not in the local data pack.")
 		end

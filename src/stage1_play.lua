@@ -878,10 +878,13 @@ end
 
 local function menuDescription(sid, shortName)
 	local move, shoot, bomb, focus, pause = SU.keyHelpParts()
-	local text = difficultyName(sid) .. " difficulty  -  " .. shotName() ..
+	local mode = SU.practiceMenuActive() and "Practice" or "Arcade"
+	local text = mode .. "  -  " .. difficultyName(sid) .. " difficulty  -  " .. shotName() ..
 		"  -  Stage " .. sid .. " (" .. tostring(shortName or "") .. ")"
 	if SU.practiceMenuActive() then
 		text = text .. "\n[Practice mode: no run save; clears do not unlock Extra]"
+	else
+		text = text .. "\n[Arcade mode: single ranked stage run]"
 	end
 	text = text .. "\n" .. move .. " move  -  " .. shoot .. " shoot  -  " ..
 		bomb .. " bomb  -  " .. focus .. " focus  -  Esc/" .. pause .. " pause"
@@ -890,10 +893,10 @@ local function menuDescription(sid, shortName)
 		if SU.extraUnlocked() then
 			text = text .. "\nExtra unlocked: Stage 7 always runs Extra difficulty."
 		else
-			text = text .. "\nExtra: locked - clear Stage 6 Normal/Hard/Lunatic or /fpttouhou extra unlock."
+			text = text .. "\nExtra: locked - clear Stage 6 in Arcade on Normal, Hard or Lunatic or /fpttouhou extra unlock."
 		end
 	elseif not SU.extraUnlocked() then
-		text = text .. "\nExtra: locked (clear Stage 6 Normal/Hard/Lunatic, or /fpttouhou extra unlock)."
+		text = text .. "\nExtra: locked (clear Stage 6 in Arcade on Normal, Hard or Lunatic, or /fpttouhou extra unlock)."
 	else
 		text = text .. "\nExtra: unlocked (Stage 7 available; always Extra difficulty)."
 	end
@@ -6699,7 +6702,7 @@ local function refreshFooter()
 			elseif SU.practiceMenuActive() then
 				text = "Stage " .. sid .. " practice menu  -  click Start Practice Stage " .. sid
 			else
-				text = "Stage " .. sid .. " menu  -  click Start Stage " .. sid
+				text = "Stage " .. sid .. " menu (Arcade)  -  click Start Stage " .. sid
 			end
 			if not fc.loading and SU.currentSave() then text = text .. " or Resume Run" end
 		elseif phase == "hidden" then

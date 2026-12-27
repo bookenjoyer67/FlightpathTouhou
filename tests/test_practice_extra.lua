@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Settings = T.Settings
-H.eq(T.VERSION, "0.88.0", "addon version")
+H.eq(T.VERSION, "0.89.0", "addon version")
 
 -- ------------------------------------------------------------ defaults
 H.eq(Settings.GetExtraUnlocked(), false, "Extra locked by default")
@@ -32,7 +32,10 @@ H.eq(Play._GetStageLabel(), "Stage 1 of 6  -  Mystic Flier", "locked selector li
 H.eq(#Play.ListStages(), 7, "ListStages still reports all imported stages")
 H.eq(#Play.ListSelectableStages(), 6, "selectable stages exclude locked Extra")
 H.contains(Play._GetOverlayDesc(), "Extra: locked", "menu mentions locked Extra")
+H.contains(Play._GetOverlayDesc(), "in Arcade on Normal, Hard or Lunatic", "Extra hint uses Arcade mode wording")
+H.contains(Play._GetOverlayDesc(), "Arcade mode", "menu marks Arcade mode")
 H.contains(Play._GetOverlayDesc(), "practice on|off", "menu mentions practice command")
+H.contains(Play._GetStatusText(), "menu (Arcade)", "footer menu marks Arcade mode")
 
 -- Locked Extra: SetStage, stage command and /fptplay all reject Stage 7.
 H.check(not Play.IsStageUnlocked(7), "Stage 7 locked")
@@ -136,6 +139,8 @@ H.contains(Play._GetOverlayDesc(), "not unlocked in practice mode", "practice cl
 H.eq(Settings.GetExtraUnlocked(), false, "practice clear does not unlock Extra")
 H.eq(db.play.extraUnlocked, false, "practice clear keeps persisted Extra locked")
 H.eq(db.play.save, nil, "practice clear writes no save")
+H.eq(T.Scores.GetRankedStageBest("ReimuA", 6, "Normal"), 0, "practice clear cannot rank leaderboard")
+H.eq(T.Leaderboard.OnScoreRecorded(Play._GetLastScoreResult()), false, "practice clear result cannot broadcast")
 Play.Close()
 
 -- ------------------------------------------------------------ Extra unlock via Stage 6 clear

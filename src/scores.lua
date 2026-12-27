@@ -285,10 +285,39 @@ function Scores.GetPscr(shot, stage, diff)
 	return 0
 end
 
+-- Ranked best for one shot type on one stage and difficulty. Only
+-- non-practice recorded high-score entries count (placeholder defaults and
+-- practice pscr records are never included), so leaderboards can never rank
+-- a practice score. Stage 7 is represented only by the Extra table.
+function Scores.GetRankedStageBest(shot, stage, diff)
+	shot = Scores.NormalizeShot(shot)
+	diff = Scores.NormalizeDifficulty(diff)
+	stage = tonumber(stage)
+	if not shot or not diff or not isInt(stage) then return 0 end
+	if stage < 1 or stage > 7 then return 0 end
+	if stage == 7 then
+		if diff ~= "Extra" then return 0 end
+	elseif diff == "Extra" then
+		return 0
+	end
+	local state = Scores.Ensure()
+	local best = 0
+	local list = persistedList(state, shot, diff)
+	for i = 1, #list do
+		local e = list[i]
+		if type(e) == "table" and e.stage == stage and isInt(e.score)
+			and e.score > best and e.score <= Scores.MAX_SCORE then
+			best = e.score
+		end
+	end
+	return best
+end
+
 -- Best persisted score for one shot type on one stage and difficulty. Uses
 -- the practice best (pscr, Stages 1-6 Easy-Lunatic) and matching-stage
 -- persisted high-score entries (placeholder defaults are never included).
--- Stage 7 is represented only by the Extra high-score table.
+-- Stage 7 is represented only by the Extra high-score table. Public ranked
+-- callers (leaderboard) must use Scores.GetRankedStageBest instead.
 function Scores.GetStageBest(shot, stage, diff)
 	shot = Scores.NormalizeShot(shot)
 	diff = Scores.NormalizeDifficulty(diff)
