@@ -12,7 +12,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00001 })
 local T = env.T
 local Play, Bg = T.Play, T.StageBg
-H.eq(T.VERSION, "0.78.0", "addon version")
+H.eq(T.VERSION, "0.79.0", "addon version")
 
 -- ------------------------------------------------------------ pure math
 -- No fog: base unchanged, no additive term.

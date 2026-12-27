@@ -1,13 +1,15 @@
--- 0.72.0 fullscreen play-window layout: persistent play.playFullscreen
--- (default off), Settings panel Fullscreen toggle + /fpttouhou fullscreen.
--- Fullscreen makes the 4:3 main game screen (the 384x448 playfield) dominate
--- the display: slim top/bottom header/footer bars reserve little height, the
--- playfield scales uniformly to fill the remaining height/width, the HUD
--- column sits in the remaining horizontal side area (or overlays the
--- playfield as a translucent panel on narrow screens), and menu cards and
--- submenu panels are independently contain-scaled between the bars. Aspect
--- is always preserved, windowed geometry is unchanged and restored exactly
--- on toggle-off, and the setting persists across close/reopen/reload.
+-- Fullscreen play-window layout (centered playfield + left character card +
+-- right stats panel): persistent play.playFullscreen (default off), Settings
+-- panel Fullscreen toggle + /fpttouhou fullscreen. Fullscreen centers the
+-- 384x448 playfield horizontally at maximum height (full-height, aspect
+-- preserved) with slim header/footer overlay bars. On wide screens the left
+-- side region shows the selected character portrait (shared face sheet from
+-- the data pack) plus name/shot/difficulty/bomb, and the right side region
+-- shows the game stats and controls; on narrow/portrait/square screens both
+-- become compact translucent cards over the centered playfield without
+-- shrinking it. Menu cards and submenu panels are independently contain-
+-- scaled between the bars. Windowed geometry is unchanged and restored
+-- exactly on toggle-off; the setting persists across close/reopen/reload.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -20,18 +22,21 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.78.0", "addon version")
+H.eq(T.VERSION, "0.79.0", "addon version")
 local frame = Play._GetFrame()
 local win = Play._GetContentFrame()
 local backdrop = Play._GetLayoutBackdrop()
 local view = Play._GetView()
 local hudFrame = Play._GetHudFrame()
+local charFrame = Play._GetCharFrame()
+local charUI = Play._GetCharUI()
 local headerFrame = Play._GetHeaderFrame()
 local footerFrame = Play._GetFooterFrame()
 local overlayFrame = Play._GetOverlayBackdrop().parent
 H.check(frame ~= nil and win ~= nil and backdrop ~= nil, "play frame/content/backdrop exist")
-H.check(view ~= nil and hudFrame ~= nil and headerFrame ~= nil and footerFrame ~= nil,
-	"view/hud/header/footer frames exist")
+H.check(view ~= nil and hudFrame ~= nil and charFrame ~= nil and charUI ~= nil
+	and headerFrame ~= nil and footerFrame ~= nil,
+	"view/hud/char/header/footer frames exist")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-opened")
 
 local EPS = 1e-6
@@ -68,6 +73,7 @@ local function snapshotGeometry()
 		win = snapshotObj(win),
 		view = snapshotObj(view),
 		hud = snapshotObj(hudFrame),
+		char = snapshotObj(charFrame),
 		overlay = snapshotObj(overlayFrame),
 		header = snapshotObj(headerFrame),
 		footer = snapshotObj(footerFrame),
@@ -97,6 +103,8 @@ local function assertSameGeometry(a, b, label)
 	assertObjSame(a.win, b.win, label .. " content")
 	assertObjSame(a.view, b.view, label .. " view")
 	assertObjSame(a.hud, b.hud, label .. " hud")
+	assertObjSame(a.char, b.char, label .. " char")
+	H.eq(b.char.shown, a.char.shown, label .. ": char panel visibility")
 	assertObjSame(a.overlay, b.overlay, label .. " overlay")
 	assertObjSame(a.header, b.header, label .. " header")
 	assertObjSame(a.footer, b.footer, label .. " footer")
@@ -162,6 +170,11 @@ local function hudRectToScreen(left, top, width, height)
 	local x2, y2 = Play.HudToScreen(left + width, top + height)
 	return rectFromPoints(x1, y1, x2, y2)
 end
+local function charRectToScreen(left, top, width, height)
+	local x1, y1 = Play.CharToScreen(left, top)
+	local x2, y2 = Play.CharToScreen(left + width, top + height)
+	return rectFromPoints(x1, y1, x2, y2)
+end
 
 local function assertRectNear(actual, expected, eps, label)
 	H.near(actual.left, expected.left, eps, label .. " left")
@@ -179,6 +192,7 @@ local function assertAnchorGeometry(st, label)
 		{ win, st.content, "content root" },
 		{ view, st.view, "view" },
 		{ hudFrame, st.hud, "HUD column" },
+		{ charFrame, st.char, "character panel" },
 		{ overlayFrame, st.overlay, "overlay" },
 		{ headerFrame, st.header, "header overlay" },
 		{ footerFrame, st.footer, "footer overlay" },
@@ -209,9 +223,10 @@ end
 local HUD_LABELS = {
 	"title", "sub", "scoreCaption", "score", "high", "lives", "power",
 	"graze", "boss", "spell", "hint1", "hint2", "hint3", "hint4",
-	"controlsCaption", "hint5", "hint6",
+	"controlsCaption", "statusCaption", "hint5", "hint6",
 }
-local HUD_EXTRA = { controlsCaption = true, hint5 = true, hint6 = true }
+local HUD_EXTRA = { controlsCaption = true, statusCaption = true, hint5 = true, hint6 = true }
+local CHAR_LABELS = { "caption", "name", "fullName", "shot", "shotDesc", "diff", "bomb" }
 
 local function assertHudLabelsInside(st, label, requireShown)
 	local h = Play._GetHud()
@@ -219,7 +234,7 @@ local function assertHudLabelsInside(st, label, requireShown)
 		local name = HUD_LABELS[i]
 		local fs = h[name]
 		H.check(fs ~= nil, label .. ": HUD label exists " .. name)
-		if HUD_EXTRA[name] and not st.hudTwoColumn then
+		if HUD_EXTRA[name] and not st.sideColumns then
 			if requireShown then
 				H.check(not fs:IsShown(), label .. ": extra HUD label hidden " .. name)
 			end
@@ -232,9 +247,110 @@ local function assertHudLabelsInside(st, label, requireShown)
 			end
 			assertInside(r, st.hud, 0.5, label .. ": HUD label inside column " .. name)
 			assertInside(r, st.frame, 0.5, label .. ": HUD label inside screen " .. name)
+			if st.fullscreen and st.sideColumns then
+				assertNoOverlap(r, st.header, 0.5, label .. ": HUD label clears header " .. name)
+				assertNoOverlap(r, st.footer, 0.5, label .. ": HUD label clears footer " .. name)
+			elseif st.fullscreen and st.hudOverlay then
+				-- compact HUD overlay sits inside the playfield top-right and
+				-- remains clear of the slim header/footer overlays.
+				assertNoOverlap(r, st.header, 0.5, label .. ": overlay HUD label clears header " .. name)
+				assertNoOverlap(r, st.footer, 0.5, label .. ": overlay HUD label clears footer " .. name)
+			end
 			if requireShown then
 				H.check(fs:IsShown(), label .. ": HUD label shown " .. name)
 			end
+		end
+	end
+end
+
+local EXPECTED_CHAR = {
+	ReimuA = { name = "REIMU", full = "Reimu Hakurei", desc = "Homing Amulets", bomb = "Fantasy Seal", face = "face_chara_a.tga" },
+	ReimuB = { name = "REIMU", full = "Reimu Hakurei", desc = "Persuasion Needles", bomb = "Dream Seal", face = "face_chara_a.tga" },
+	MarisaA = { name = "MARISA", full = "Marisa Kirisame", desc = "Magic Missiles", bomb = "Stardust Reverie", face = "face_chara_m_a.tga" },
+	MarisaB = { name = "MARISA", full = "Marisa Kirisame", desc = "Orb Lasers", bomb = "Master Spark", face = "face_chara_m_a.tga" },
+}
+
+local function assertCharPanel(st, label, requireShown, shotName)
+	local ui = Play._GetCharUI()
+	shotName = shotName or Play.GetShotName()
+	local exp = EXPECTED_CHAR[shotName]
+	H.check(exp ~= nil, label .. ": known shot " .. tostring(shotName))
+	H.check(charFrame:IsShown() == (st.fullscreen == true), label .. ": char frame shown only fullscreen")
+	if not st.fullscreen then return end
+	local rects = {}
+	for i = 1, #CHAR_LABELS do
+		local name = CHAR_LABELS[i]
+		local fs = ui[name]
+		H.check(fs ~= nil, label .. ": char label exists " .. name)
+		local r = M.GetScreenRect(fs)
+		H.check(r ~= nil, label .. ": char label rect exists " .. name)
+		H.check(r.height > 0, label .. ": char label nonzero height " .. name)
+		if fs:GetText() ~= "" then
+			H.check(r.width > 0, label .. ": char label nonzero width " .. name)
+		end
+		assertInside(r, st.char, 0.5, label .. ": char label inside char panel " .. name)
+		assertInside(r, st.frame, 0.5, label .. ": char label inside screen " .. name)
+		assertNoOverlap(r, st.header, 0.5, label .. ": char label clears header " .. name)
+		assertNoOverlap(r, st.footer, 0.5, label .. ": char label clears footer " .. name)
+		if requireShown then
+			H.check(fs:IsShown(), label .. ": char label shown " .. name)
+		end
+		rects[#rects + 1] = { name = name, r = r }
+	end
+	if ui.portrait and ui.portrait:IsShown() then
+		local pr = M.GetScreenRect(ui.portrait)
+		H.check(pr ~= nil and pr.width > 0 and pr.height > 0, label .. ": portrait rect valid")
+		assertInside(pr, st.char, 0.5, label .. ": portrait inside char panel")
+		assertInside(pr, st.frame, 0.5, label .. ": portrait inside screen")
+		assertNoOverlap(pr, st.header, 0.5, label .. ": portrait clears header")
+		assertNoOverlap(pr, st.footer, 0.5, label .. ": portrait clears footer")
+		H.near(pr.width / pr.height, 0.5, 0.01, label .. ": portrait face aspect 1:2")
+		local p = ui.portrait.path or ""
+		H.check(p:find(exp.face, 1, true) ~= nil, label .. ": portrait uses " .. exp.face .. " (got " .. p .. ")")
+		rects[#rects + 1] = { name = "portrait", r = pr }
+	end
+	if requireShown then
+		H.eq(ui.name:GetText(), exp.name, label .. ": big character name")
+		H.eq(ui.fullName:GetText(), exp.full, label .. ": full character name")
+		H.eq(ui.shot:GetText(), shotName, label .. ": shot label")
+		H.eq(ui.shotDesc:GetText(), exp.desc, label .. ": shot description")
+		H.check(ui.diff:GetText():find("difficulty", 1, true) ~= nil, label .. ": difficulty line")
+		H.check(ui.bomb:GetText():find(exp.bomb, 1, true) ~= nil, label .. ": bomb line")
+		H.check(ui.caption:GetText() == "CHARACTER", label .. ": character caption")
+		H.check(ui.portrait:IsShown(), label .. ": portrait shown")
+		H.check(ui.portraitBg:IsShown(), label .. ": portrait backing shown")
+		H.check(ui.portrait.path ~= nil and ui.portrait.path:find(exp.face, 1, true) ~= nil,
+			label .. ": portrait texture path")
+		-- Shared face sheet sprite 1 occupies the right 128x256 half of the
+		-- 256x256 sheet: UV (0.5,0)-(1,1).
+		local tc = ui.portrait.tc
+		H.check(tc ~= nil and #tc == 8, label .. ": portrait has 8-vertex UV")
+		H.near(tc[1], 0.5, 1e-6, label .. ": portrait u0")
+		H.near(tc[5], 1.0, 1e-6, label .. ": portrait u1")
+		H.near(tc[2], 0.0, 1e-6, label .. ": portrait v0")
+		H.near(tc[4], 1.0, 1e-6, label .. ": portrait v1")
+		-- Character card spans a healthy vertical portion of the panel (no
+		-- large dead black areas) and all pieces are non-overlapping.
+		local minTop, maxBottom = -1e9, 1e9
+		for i = 1, #rects do
+			local r = rects[i].r
+			if r.top > minTop then minTop = r.top end
+			if r.bottom < maxBottom then maxBottom = r.bottom end
+			for j = i + 1, #rects do
+				assertNoOverlap(r, rects[j].r, 0.5, label .. ": char content overlap " .. rects[i].name .. "/" .. rects[j].name)
+			end
+		end
+		local span = minTop - maxBottom
+		H.check(span >= 0.60 * st.char.height,
+			label .. ": character card fills vertical panel (span " .. tostring(span) .. " of " .. tostring(st.char.height) .. ")")
+		local topMargin = st.char.top - minTop
+		local botMargin = maxBottom - st.char.bottom
+		H.check(topMargin >= 0 and botMargin >= 0, label .. ": char content inside vertical bounds")
+		H.check(topMargin <= 0.30 * st.char.height and botMargin <= 0.30 * st.char.height,
+			label .. ": balanced char vertical margins")
+	else
+		if ui.name:GetText() ~= "" then
+			H.eq(ui.name:GetText(), exp.name, label .. ": hidden char name still reflects selection")
 		end
 	end
 end
@@ -277,10 +393,18 @@ H.near(wl.header.left, wl.frame.left, 1e-9, "windowed header spans frame")
 H.near(wl.footer.bottom, wl.frame.bottom, 1e-9, "windowed footer reaches frame bottom")
 H.near(wl.footer.height, 93, 0.01, "windowed footer physical height")
 H.eq(hudFrame:GetParent(), win, "HUD frame is a child of content root")
+H.eq(charFrame:GetParent(), win, "character frame is a child of content root")
 H.eq(headerFrame:GetParent(), win, "header frame is a child of content root")
 H.eq(footerFrame:GetParent(), win, "footer frame is a child of content root")
+H.check(not charFrame:IsShown(), "character panel hidden in windowed mode")
+H.eq(wl.sideColumns, false, "windowed has no side columns")
+H.eq(wl.charOverlay, false, "windowed char overlay false")
+for i = 1, #CHAR_LABELS do
+	H.check(not charUI[CHAR_LABELS[i]]:IsShown(), "windowed hidden char label " .. CHAR_LABELS[i])
+end
 assertAnchorGeometry(wl, "windowed")
 assertHudLabelsInside(wl, "windowed", false)
+assertCharPanel(wl, "windowed", false)
 
 -- ------------------------------------------------ settings panel toggle on/off
 H.check(Play.OpenSettings(), "settings panel opens")
@@ -332,6 +456,10 @@ H.check(pf.height >= 0.88 * 900, "fullscreen playfield fills most of screen heig
 H.near(pf.height, 900, 1e-6, "fullscreen playfield fills full screen height")
 H.near(pf.width, 900 * PF_ASPECT, 1e-6, "fullscreen playfield width = height * 384/448")
 H.check(pf.width * pf.height >= 0.35 * 1600 * 900, "fullscreen playfield is a dominant screen portion")
+-- Centered horizontally: equal left/right gaps on the 16:9 screen.
+H.near(pf.left, (1600 - pf.width) / 2, 1e-6, "fullscreen playfield centered left gap")
+H.near(1600 - pf.right, pf.left, 1e-6, "fullscreen playfield equal left/right gaps")
+H.near(pf.left, 1600 - pf.right, 1e-6, "fullscreen playfield centered horizontally")
 assertInside(pf, fs.frame, EPS, "playfield inside UIParent")
 assertInside(pf, fs.content, EPS, "playfield inside content root")
 H.near(view:GetWidth(), 640, 1e-9, "logical 640x480 view width unchanged in fullscreen")
@@ -357,22 +485,40 @@ H.check(fs.footer.top < pf.top and fs.footer.bottom == pf.bottom,
 H.eq(headerFrame:GetParent(), win, "header frame parent content root")
 H.eq(footerFrame:GetParent(), win, "footer frame parent content root")
 H.eq(hudFrame:GetParent(), win, "HUD frame parent content root")
+H.eq(charFrame:GetParent(), win, "char frame parent content root")
 H.eq(overlayFrame:GetParent(), win, "overlay frame parent content root")
--- HUD column sits immediately beside the playfield filling all remaining width.
-H.eq(fs.hudOverlay, false, "widescreen uses side HUD column")
-H.eq(fs.hudTwoColumn, true, "wide side HUD uses two populated columns")
+-- Centered playfield leaves equal left/right side regions: LEFT character
+-- card panel and RIGHT stats/controls panel both fill their region edge to
+-- edge and full height with no dead gaps.
+H.eq(fs.hudOverlay, false, "widescreen uses side panels not overlay")
+H.eq(fs.charOverlay, false, "widescreen uses side character panel not overlay")
+H.eq(fs.sideColumns, true, "widescreen side-column layout active")
+H.eq(fs.hudTwoColumn, false, "side stats panel is a single spread column")
 local hudR = fs.hud
-H.near(pf.left, 0, 1e-6, "side playfield aligned to left screen edge")
-H.near(hudR.left, pf.right, 1e-6, "HUD column immediately adjacent to playfield (no dead gap)")
-H.near(hudR.right, 1600, 1e-6, "side HUD column fills remaining width")
-H.near(hudR.top, 900, 1e-6, "side HUD column fills full screen height")
-H.near(hudR.bottom, 0, 1e-6, "side HUD column reaches screen bottom")
-assertInside(hudR, fs.frame, EPS, "side HUD inside screen")
-assertNoOverlap(pf, hudR, EPS, "side HUD does not overlap playfield")
+local charR = fs.char
+H.near(charR.left, 0, 1e-6, "char panel reaches left screen edge")
+H.near(charR.right, pf.left, 1e-6, "char panel immediately adjacent to playfield")
+H.near(charR.top, 900, 1e-6, "char panel fills full screen height")
+H.near(charR.bottom, 0, 1e-6, "char panel reaches screen bottom")
+H.near(hudR.left, pf.right, 1e-6, "stats panel immediately adjacent to playfield")
+H.near(hudR.right, 1600, 1e-6, "stats panel reaches right screen edge")
+H.near(hudR.top, 900, 1e-6, "stats panel fills full screen height")
+H.near(hudR.bottom, 0, 1e-6, "stats panel reaches screen bottom")
+H.near(charR.width, hudR.width, 1e-6, "balanced equal side panel widths")
+H.near(pf.left, 1600 - pf.right, 1e-6, "equal left/right side widths")
+assertInside(hudR, fs.frame, EPS, "side stats panel inside screen")
+assertInside(charR, fs.frame, EPS, "side char panel inside screen")
+assertNoOverlap(pf, hudR, EPS, "stats panel does not overlap playfield")
+assertNoOverlap(pf, charR, EPS, "char panel does not overlap playfield")
+assertNoOverlap(charR, hudR, EPS, "left/right panels do not overlap")
 H.near(hudFrame:GetScale(), fs.hudScale, 1e-9, "HUD frame scale applied")
+H.near(charFrame:GetScale(), fs.charScale, 1e-9, "char frame scale applied")
 H.check(hudFrame.textures[1] ~= nil, "HUD background texture exists")
+H.check(charFrame.textures[1] ~= nil, "char background texture exists")
+H.near(charR.height, 900, 1e-6, "char panel full height")
 assertAnchorGeometry(fs, "fullscreen 1600x900")
 assertHudLabelsInside(fs, "fullscreen 1600x900", false)
+assertCharPanel(fs, "fullscreen 1600x900", false)
 -- Overlay/cards/panels are independently contain-scaled between the bars.
 local ov = fs.overlay
 H.near(ov.width / ov.height, VIEW_W / VIEW_H, 1e-9, "overlay aspect 4:3 preserved")
@@ -499,6 +645,28 @@ local function checkPointMapping(label)
 	else
 		H.check(not insideFromHud, label .. ": side HUD click outside playfield")
 	end
+	if st.fullscreen then
+		-- Character panel point mapping roundtrips and matches layout rect.
+		local ch0x, ch0y = Play.CharToScreen(0, 0)
+		local ch1x, ch1y = Play.CharToScreen(208, 272)
+		local chmapped = rectFromPoints(ch0x, ch0y, ch1x, ch1y)
+		H.near(chmapped.left, st.char.left, 1e-6, label .. ": mapped char left")
+		local ccx, ccy = Play.CharToScreen(40, 100)
+		local cux, cuy, insideChar = Play.ScreenToChar(ccx, ccy)
+		H.near(cux, 40, 1e-6, label .. ": char x roundtrip")
+		H.near(cuy, 100, 1e-6, label .. ": char y roundtrip")
+		H.eq(insideChar, true, label .. ": char point inside")
+		local _, _, insideFromChar = Play.ScreenToPlayfield(ccx, ccy)
+		if st.charOverlay then
+			H.check(insideFromChar == true, label .. ": overlay char card sits over playfield coordinates")
+		else
+			H.check(not insideFromChar, label .. ": side char click outside playfield")
+			H.near(st.char.left, 0, 1e-6, label .. ": side char panel at left screen edge")
+			H.near(st.char.right, st.playfield.left, 1e-6, label .. ": side char panel adjacent to playfield")
+		end
+		H.eq(charFrame:IsShown(), true, label .. ": char frame shown fullscreen")
+		H.check(charFrame:GetFrameLevel() > view:GetFrameLevel(), label .. ": char panel above playfield")
+	end
 	-- Header chrome overlays the top edge and maps inside the header bar.
 	local barX, barY = Play.HeaderToScreen(100, 10)
 	H.check(barX >= st.header.left - EPS and barX <= st.header.right + EPS
@@ -534,6 +702,10 @@ local function assertFullscreenShape(w, h, label, opts)
 	H.near(pf2.width / pf2.height, PF_ASPECT, 1e-9, label .. ": playfield aspect preserved")
 	H.near(pf2.height, PF_H * st.playfieldScale, 1e-6, label .. ": playfield height scale")
 	H.near(pf2.width, PF_W * st.playfieldScale, 1e-6, label .. ": playfield width scale")
+	-- Playfield is always horizontally centered at maximum scale.
+	H.near(pf2.left, (w - pf2.width) / 2, 1e-6, label .. ": playfield horizontally centered")
+	H.near(w - pf2.right, pf2.left, 1e-6, label .. ": equal left/right playfield gaps")
+	H.check(pf2.left >= -EPS and (w - pf2.right) >= -EPS, label .. ": centered playfield fits width")
 	assertInside(pf2, st.frame, EPS, label)
 	H.check(st.header.height <= 0.04 * h, label .. ": header slim")
 	H.check(st.footer.height <= 0.07 * h, label .. ": footer slim")
@@ -555,54 +727,86 @@ local function assertFullscreenShape(w, h, label, opts)
 	H.near((pf2.top + pf2.bottom) / 2, h / 2, 1e-6, label .. ": playfield vertically centered")
 	if opts.overlayHud then
 		H.eq(st.hudOverlay, true, label .. ": narrow screen overlays compact HUD")
+		H.eq(st.charOverlay, true, label .. ": narrow screen overlays compact character card")
+		H.eq(st.sideColumns, false, label .. ": narrow screen has no side columns")
 		if st.playfieldScale == w / PF_W then
 			H.near(pf2.width, w, 1e-6, label .. ": width-limited playfield fills screen width")
 		end
 		local hud2 = st.hud
+		local char2 = st.char
 		assertInside(hud2, st.frame, EPS, label .. ": overlay HUD inside screen")
+		assertInside(char2, st.frame, EPS, label .. ": overlay char card inside screen")
 		H.check(hud2.width < pf2.width, label .. ": overlay HUD narrower than playfield")
+		H.check(char2.width < pf2.width, label .. ": overlay char card narrower than playfield")
 		H.check(hud2.height <= pf2.height, label .. ": overlay HUD fits inside playfield height")
+		H.check(char2.height <= pf2.height, label .. ": overlay char card fits inside playfield height")
 		H.check(hud2.left >= pf2.left - EPS and hud2.right <= pf2.right + EPS,
 			label .. ": overlay HUD over playfield horizontally")
 		H.check(hud2.top <= pf2.top + EPS and hud2.bottom >= pf2.bottom - EPS,
 			label .. ": overlay HUD over playfield vertically")
+		H.check(char2.left >= pf2.left - EPS and char2.right <= pf2.right + EPS,
+			label .. ": overlay char card over playfield horizontally")
+		H.check(char2.top <= pf2.top + EPS and char2.bottom >= pf2.bottom - EPS,
+			label .. ": overlay char card over playfield vertically")
+		H.check(char2.right <= hud2.left + EPS, label .. ": overlay char card clears HUD")
+		H.check(char2.left < pf2.left + pf2.width * 0.5, label .. ": overlay char card on left side")
+		H.check(hud2.right > pf2.left + pf2.width * 0.5, label .. ": overlay HUD on right side")
 		local hudBg = hudFrame.textures[1]
 		H.check(hudBg ~= nil and hudBg.color ~= nil, label .. ": HUD background texture configured")
 		H.check(hudBg.color[4] > 0.5 and hudBg.color[4] < 0.95, label .. ": HUD overlay panel translucent")
+		local charBg = charFrame.textures[1]
+		H.check(charBg ~= nil and charBg.color ~= nil, label .. ": char background texture configured")
+		H.check(charBg.color[4] > 0.5 and charBg.color[4] < 0.95, label .. ": char overlay panel translucent")
 		H.check(hudFrame:GetScale() < st.playfieldScale, label .. ": compact HUD scale smaller than playfield")
+		H.check(charFrame:GetScale() < st.playfieldScale, label .. ": compact char scale smaller than playfield")
 	else
-		H.eq(st.hudOverlay, false, label .. ": landscape screen uses side HUD")
+		H.eq(st.hudOverlay, false, label .. ": landscape screen uses side stats panel")
+		H.eq(st.charOverlay, false, label .. ": landscape screen uses side character panel")
+		H.eq(st.sideColumns, true, label .. ": landscape screen has side columns")
 		local hud2 = st.hud
-		H.near(pf2.left, 0, 1e-6, label .. ": side playfield aligned left")
-		H.near(hud2.left, pf2.right, 1e-6, label .. ": HUD immediately beside playfield")
-		H.check(hud2.left - pf2.right <= 1 + EPS, label .. ": no horizontal dead gap between playfield and HUD")
-		H.near(hud2.right, w, 1e-6, label .. ": HUD fills remaining width")
-		assertNoOverlap(pf2, hud2, EPS, label .. ": side HUD no overlap")
-		assertInside(hud2, st.frame, EPS, label)
+		local char2 = st.char
+		H.near(char2.left, 0, 1e-6, label .. ": side char panel at left screen edge")
+		H.near(char2.right, pf2.left, 1e-6, label .. ": char panel immediately beside playfield")
+		H.near(hud2.left, pf2.right, 1e-6, label .. ": stats panel immediately beside playfield")
+		H.near(hud2.right, w, 1e-6, label .. ": stats panel fills remaining width")
+		H.check(hud2.left - pf2.right <= 1 + EPS, label .. ": no horizontal dead gap between playfield and stats")
+		H.check(pf2.left - char2.right <= 1 + EPS, label .. ": no horizontal dead gap between char panel and playfield")
+		H.near(char2.width, hud2.width, 1e-6, label .. ": equal balanced side panel widths")
+		assertNoOverlap(pf2, hud2, EPS, label .. ": side stats no overlap")
+		assertNoOverlap(pf2, char2, EPS, label .. ": side char no overlap")
+		assertNoOverlap(char2, hud2, EPS, label .. ": side panels no overlap")
+		assertInside(hud2, st.frame, EPS, label .. ": side stats inside screen")
+		assertInside(char2, st.frame, EPS, label .. ": side char inside screen")
 		H.near(pf2.height, h, 1e-6, label .. ": playfield fills full screen height")
 		H.check(pf2.width >= 0.85 * h * PF_ASPECT, label .. ": playfield width dominates screen height")
 		if w == 1920 and h == 1080 then
 			H.check(pf2.width >= 900, label .. ": playfield at least 900px wide at 1080p")
+			H.near(pf2.left, 497.14, 0.02, label .. ": playfield left 497.14 at 1080p")
+			H.near(pf2.right, 1422.86, 0.02, label .. ": playfield right 1422.86 at 1080p")
+			H.near(char2.width, 497.14, 0.02, label .. ": left char panel width at 1080p")
+			H.near(hud2.width, 497.14, 0.02, label .. ": right stats panel width at 1080p")
 		end
-		H.near(hud2.top, h, 1e-6, label .. ": side HUD fills full screen height top")
-		H.near(hud2.bottom, 0, 1e-6, label .. ": side HUD fills full screen height bottom")
+		H.near(hud2.top, h, 1e-6, label .. ": side stats fills full screen height top")
+		H.near(hud2.bottom, 0, 1e-6, label .. ": side stats fills full screen height bottom")
+		H.near(char2.top, h, 1e-6, label .. ": side char fills full screen height top")
+		H.near(char2.bottom, 0, 1e-6, label .. ": side char fills full screen height bottom")
 		H.check(st.header.bottom > pf2.bottom and st.header.top == pf2.top,
 			label .. ": header overlay over top playfield edge")
 		H.check(st.footer.top < pf2.top and st.footer.bottom == pf2.bottom,
 			label .. ": footer overlay over bottom playfield edge")
 		local hudBg = hudFrame.textures[1]
 		H.check(hudBg ~= nil and hudBg.color ~= nil and hudBg.color[4] >= 0.85,
-			label .. ": side HUD panel mostly opaque dark")
+			label .. ": side stats panel mostly opaque dark")
+		local charBg = charFrame.textures[1]
+		H.check(charBg ~= nil and charBg.color ~= nil and charBg.color[4] >= 0.85,
+			label .. ": side char panel mostly opaque dark")
 		-- Playfield is a large fraction of the screen.
 		H.check(pf2.width * pf2.height >= 0.30 * w * h, label .. ": playfield area dominates")
-		if (st.hud.logicalW or 0) >= 300 then
-			H.eq(st.hudTwoColumn, true, label .. ": wide side HUD two-column")
-		else
-			H.eq(st.hudTwoColumn, false, label .. ": narrow side HUD single column")
-		end
+		H.eq(st.hudTwoColumn, false, label .. ": side stats panel single spread column")
 	end
 	assertAnchorGeometry(st, label)
 	assertHudLabelsInside(st, label, false)
+	assertCharPanel(st, label, false)
 	-- Overlay is centered contain-scaled between the bars and panels fit.
 	local ov2 = st.overlay
 	H.near(ov2.width / ov2.height, VIEW_W / VIEW_H, 1e-9, label .. ": overlay aspect 4:3")
@@ -639,7 +843,7 @@ assertFullscreenShape(2560, 1440, "16:9 2560x1440")
 assertFullscreenShape(1366, 768, "16:9 1366x768")
 assertFullscreenShape(1920, 1200, "16:10 1920x1200")
 assertFullscreenShape(1440, 900, "16:10 1440x900")
-assertFullscreenShape(1024, 768, "4:3 1024x768")
+assertFullscreenShape(1024, 768, "4:3 1024x768", { overlayHud = true })
 assertFullscreenShape(1024, 576, "small UI 1024x576")
 assertFullscreenShape(2560, 1080, "ultrawide 2560x1080")
 -- Narrow/portrait screens overlay the compact HUD instead of shrinking the playfield.
@@ -678,6 +882,57 @@ local playShapes = {
 	{ 1920, 1200, "16:10 1920x1200" },
 	{ 1440, 900, "16:10 1440x900" },
 }
+local function assertHudPopulated(st, label)
+	local h = Play._GetHud()
+	H.eq(h.title:GetText(), "STAGE 1", label .. ": HUD title populated")
+	H.check(h.sub:GetText():find("Normal", 1, true) ~= nil, label .. ": HUD difficulty populated")
+	H.check(h.sub:GetText():find(Play.GetShotName(), 1, true) ~= nil, label .. ": HUD shot populated")
+	H.check(h.score:GetText():match("^%d") ~= nil, label .. ": HUD score populated")
+	H.check(h.high:GetText():find("High", 1, true) ~= nil, label .. ": HUD high score populated")
+	H.check(h.lives:GetText():find("Lives", 1, true) ~= nil, label .. ": HUD lives populated")
+	H.check(h.lives:GetText():find("Bombs", 1, true) ~= nil, label .. ": HUD bombs populated")
+	H.check(h.power:GetText():find("Power", 1, true) ~= nil, label .. ": HUD power populated")
+	H.check(h.graze:GetText():find("Graze", 1, true) ~= nil, label .. ": HUD graze populated")
+	H.check(h.graze:GetText():find("Items", 1, true) ~= nil, label .. ": HUD items populated")
+	H.eq(h.statusCaption:GetText(), "STATUS", label .. ": HUD status caption")
+	H.eq(h.controlsCaption:GetText(), "CONTROLS", label .. ": HUD controls caption")
+	for i = 1, 6 do
+		local hint = h["hint" .. i]
+		H.check(hint ~= nil and hint:GetText() ~= "", label .. ": HUD hint" .. i .. " populated")
+	end
+end
+
+local function assertHudLabelsNoOverlap(label)
+	local h = Play._GetHud()
+	local rects = {}
+	for i = 1, #HUD_LABELS do
+		local name = HUD_LABELS[i]
+		local fs = h[name]
+		if fs ~= nil and fs:IsShown() and fs:GetText() ~= "" then
+			rects[#rects + 1] = { name = name, r = M.GetScreenRect(fs) }
+		end
+	end
+	for i = 1, #rects do
+		for j = i + 1, #rects do
+			assertNoOverlap(rects[i].r, rects[j].r, 0.5,
+				label .. ": HUD label overlap " .. rects[i].name .. "/" .. rects[j].name)
+		end
+	end
+	-- Right stats panel content is spread across most of the panel height
+	-- (no large empty black sections).
+	if #rects > 0 then
+		local minTop, maxBottom = -1e9, 1e9
+		for i = 1, #rects do
+			local r = rects[i].r
+			if r.top > minTop then minTop = r.top end
+			if r.bottom < maxBottom then maxBottom = r.bottom end
+		end
+		local st = Play._GetLayoutState()
+		H.check(minTop - maxBottom >= 0.60 * st.hud.height,
+			label .. ": HUD content spans panel height")
+	end
+end
+
 for i = 1, #playShapes do
 	local w, h, label = playShapes[i][1], playShapes[i][2], playShapes[i][3]
 	UIParent:SetSize(w, h)
@@ -685,17 +940,99 @@ for i = 1, #playShapes do
 	Play.Render()
 	local stp = Play._GetLayoutState()
 	H.eq(stp.fullscreen, true, label .. " playing: fullscreen")
-	H.eq(stp.hudTwoColumn, true, label .. " playing: two-column HUD")
+	H.eq(stp.sideColumns, true, label .. " playing: side panels")
+	H.eq(stp.hudOverlay, false, label .. " playing: no HUD overlay")
+	H.eq(stp.charOverlay, false, label .. " playing: no char overlay")
+	H.eq(stp.hudTwoColumn, false, label .. " playing: single stats column")
 	H.near(stp.playfield.height, h, 1e-6, label .. " playing: full-height playfield")
+	H.near(stp.playfield.left, (w - stp.playfield.width) / 2, 1e-6, label .. " playing: playfield centered")
+	H.near(w - stp.playfield.right, stp.playfield.left, 1e-6, label .. " playing: equal side gaps")
 	H.check(stp.playfield.width >= 0.85 * h * PF_ASPECT, label .. " playing: playfield width dominates")
 	if w == 1920 and h == 1080 then
 		H.check(stp.playfield.width >= 900, label .. " playing: playfield at least 900px wide at 1080p")
 	end
-	H.check(stp.hud.left - stp.playfield.right <= 1 + EPS,
+	H.near(stp.char.right, stp.playfield.left, 1e-6,
+		label .. " playing: char panel adjacent to playfield")
+	H.near(stp.hud.left, stp.playfield.right, 1e-6,
 		label .. " playing: no dead gap between playfield and HUD")
+	H.near(stp.hud.right, w, 1e-6, label .. " playing: stats panel reaches right edge")
+	H.near(stp.char.left, 0, 1e-6, label .. " playing: char panel reaches left edge")
+	H.near(stp.char.width, stp.hud.width, 1e-6, label .. " playing: equal side widths")
 	assertInside(stp.playfield, stp.frame, EPS, label .. " playing: playfield inside screen")
+	assertNoOverlap(stp.char, stp.playfield, EPS, label .. " playing: char clears playfield")
+	assertNoOverlap(stp.hud, stp.playfield, EPS, label .. " playing: stats clears playfield")
 	assertAnchorGeometry(stp, label .. " playing")
 	assertHudLabelsInside(stp, label .. " playing", true)
+	assertHudPopulated(stp, label .. " playing")
+	assertHudLabelsNoOverlap(label .. " playing")
+	assertCharPanel(stp, label .. " playing", true, "ReimuA")
+end
+UIParent:SetSize(1600, 900)
+M.SendEvent("DISPLAY_SIZE_CHANGED")
+Play.Render()
+
+-- All four shot types populate and update the left character card (portrait
+-- sheet, big name, shot, description, difficulty, bomb) while playing.
+local shotOrder = { "ReimuA", "ReimuB", "MarisaA", "MarisaB" }
+for i = 1, #shotOrder do
+	local name = shotOrder[i]
+	H.check(Play.SetShotName(name), "set shot " .. name)
+	Play.Render()
+	local st = Play._GetLayoutState()
+	assertCharPanel(st, "shot " .. name, true, name)
+	H.check(Play._GetHud().sub:GetText():find(name, 1, true) ~= nil, "HUD sub updates for " .. name)
+end
+-- Selector button cycles the shot and the character card follows.
+Play.SetShotName("ReimuA")
+Play.Render()
+local subBefore = Play._GetHud().sub:GetText()
+buttons.shotNext:Click()
+Play.Render()
+H.eq(Play.GetShotName(), "ReimuB", "shot selector cycles to ReimuB")
+H.check(Play._GetHud().sub:GetText() ~= subBefore, "HUD shot tag follows selector")
+assertCharPanel(Play._GetLayoutState(), "shot selector ReimuB", true, "ReimuB")
+Play.SetCharacter(1)
+Play.SetShotType(1)
+Play.Render()
+assertCharPanel(Play._GetLayoutState(), "character API MarisaB", true, "MarisaB")
+Play.SetShotName("ReimuA")
+Play.Render()
+
+-- Narrow fallback while playing: compact character card and stats overlay the
+-- centered playfield without shrinking it or overlapping each other.
+local narrowShapes = {
+	{ 1024, 768, "4:3 1024x768 playing" },
+	{ 800, 1200, "portrait 800x1200 playing" },
+	{ 1000, 1000, "square 1000x1000 playing" },
+}
+for i = 1, #narrowShapes do
+	local w, h, label = narrowShapes[i][1], narrowShapes[i][2], narrowShapes[i][3]
+	UIParent:SetSize(w, h)
+	M.SendEvent("DISPLAY_SIZE_CHANGED")
+	Play.Render()
+	local st = Play._GetLayoutState()
+	H.eq(st.fullscreen, true, label .. ": fullscreen")
+	H.eq(st.sideColumns, false, label .. ": side columns off")
+	H.eq(st.hudOverlay, true, label .. ": HUD overlay")
+	H.eq(st.charOverlay, true, label .. ": char overlay")
+	H.near(st.playfieldScale, math.min(h / PF_H, w / PF_W), 1e-9,
+		label .. ": playfield not shrunk for side cards")
+	H.near(st.playfield.left, (w - st.playfield.width) / 2, 1e-6, label .. ": playfield centered")
+	H.check(st.char.left >= st.playfield.left - EPS and st.char.right <= st.playfield.right + EPS,
+		label .. ": compact char card over playfield horizontally")
+	H.check(st.hud.left >= st.playfield.left - EPS and st.hud.right <= st.playfield.right + EPS,
+		label .. ": compact HUD over playfield horizontally")
+	H.check(st.char.top <= st.playfield.top + EPS and st.char.bottom >= st.playfield.bottom - EPS,
+		label .. ": compact char card over playfield vertically")
+	H.check(st.hud.top <= st.playfield.top + EPS and st.hud.bottom >= st.playfield.bottom - EPS,
+		label .. ": compact HUD over playfield vertically")
+	H.check(st.char.right <= st.hud.left + EPS, label .. ": compact cards do not overlap")
+	assertNoOverlap(st.char, st.hud, EPS, label .. ": compact cards no overlap")
+	assertAnchorGeometry(st, label)
+	assertHudLabelsInside(st, label, true)
+	assertHudPopulated(st, label)
+	assertHudLabelsNoOverlap(label)
+	assertCharPanel(st, label, true, "ReimuA")
 end
 UIParent:SetSize(1600, 900)
 M.SendEvent("DISPLAY_SIZE_CHANGED")
@@ -769,6 +1106,9 @@ H.check(hud.title:IsShown() and hud.score:IsShown() and hud.hint1:IsShown(),
 H.eq(hud.title.parent, hudFrame, "HUD labels live in HUD column frame")
 assertAnchorGeometry(layoutFs, "fullscreen 1600x900 playing")
 assertHudLabelsInside(layoutFs, "fullscreen 1600x900 playing", true)
+assertHudPopulated(layoutFs, "fullscreen 1600x900 playing")
+assertHudLabelsNoOverlap("fullscreen 1600x900 playing")
+assertCharPanel(layoutFs, "fullscreen 1600x900 playing", true, "ReimuA")
 local titleRect = M.GetScreenRect(hud.title)
 H.check(titleRect ~= nil and titleRect.width > 0 and titleRect.height > 0,
 	"HUD title has a nonzero screen rect while playing")
@@ -776,8 +1116,14 @@ assertInside(titleRect, layoutFs.hud, 0.5, "HUD title screen rect inside HUD col
 assertInside(titleRect, layoutFs.frame, 0.5, "HUD title screen rect inside screen")
 H.near(layoutFs.hud.left, layoutFs.playfield.right, 1e-6,
 	"fullscreen HUD column immediately beside playfield while playing")
+H.near(layoutFs.char.right, layoutFs.playfield.left, 1e-6,
+	"fullscreen character panel immediately beside playfield while playing")
 assertNoOverlap(layoutFs.playfield, layoutFs.hud, 1e-6,
 	"fullscreen HUD column clears playfield while playing")
+assertNoOverlap(layoutFs.playfield, layoutFs.char, 1e-6,
+	"fullscreen character panel clears playfield while playing")
+H.check(layoutFs.playfield.left >= 0 and math.abs((layoutFs.playfield.left) - (layoutFs.uiW - layoutFs.playfield.right)) < 1e-6,
+	"fullscreen playfield centered horizontally while playing")
 
 -- Toggling fullscreen while playing leaves every logical render descriptor
 -- unchanged and the frame still renders with the same draw count.
@@ -855,6 +1201,27 @@ H.eq(Play._GetPhase(), "menu", "reopened at menu")
 H.check(Play.IsFullscreen(), "opening with fullscreen on starts fullscreen")
 H.eq(frame:GetWidth(), 1600, "reopened frame full width")
 H.eq(frame:GetHeight(), 900, "reopened frame full height")
+-- Character card stays populated/updated across every stage (1-7, Extra).
+H.check(Play.SetExtraUnlocked(true), "extra unlocked for stage card check")
+for sid = 1, 7 do
+	H.check(Play.SetStage(sid), "select stage " .. sid .. " fullscreen")
+	Play.RefreshMenu()
+	Play.Render()
+	local stCard = Play._GetLayoutState()
+	H.eq(stCard.fullscreen, true, "stage " .. sid .. ": fullscreen layout")
+	H.eq(stCard.sideColumns, true, "stage " .. sid .. ": side panels")
+	H.near(stCard.playfield.left, (1600 - stCard.playfield.width) / 2, 1e-6,
+		"stage " .. sid .. ": centered playfield")
+	assertAnchorGeometry(stCard, "stage " .. sid)
+	assertCharPanel(stCard, "stage " .. sid, false, Play.GetShotName())
+	local wantDiff = sid >= 7 and "Extra" or "Normal"
+	H.check(Play._GetCharUI().diff:GetText():find(wantDiff, 1, true) ~= nil,
+		"stage " .. sid .. ": char card difficulty " .. wantDiff)
+	H.eq(Play._GetHud().title:GetText(), "STAGE " .. sid, "stage " .. sid .. ": HUD title")
+end
+Play.SetStage(1)
+Play.RefreshMenu()
+Play.Render()
 env.command("/fpttouhou fullscreen off")
 H.check(not Play.IsFullscreen(), "toggle off after reopen restores windowed")
 env.command("/fpttouhou fullscreen on")

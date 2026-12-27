@@ -975,6 +975,7 @@ local function refreshSetupLabels()
 		if updated ~= old then overlayDesc:SetText(updated) end
 	end
 	SU.updateHudHigh()
+	if SU.refreshCharPanel then SU.refreshCharPanel() end
 end
 
 local function cycleShot(dir)
@@ -1610,6 +1611,7 @@ SU.releaseAll = function(reason)
 	SU.tileCache = nil
 	SU.fxSnap = nil
 	SU.hudVisibleApplied = nil
+	SU.charVisibleApplied = nil
 	lastRenderStats = {}
 	saveState.lastScoreResult = nil
 	preloadStats.stage = nil
@@ -3229,6 +3231,8 @@ function SU.layoutMetrics()
 			PF_W * winScale, PF_H * winScale, winScale, PF_W, PF_H)
 		local hudRect = makeRect(fl + (8 + HUD_X) * winScale, ftop + 34 * winScale,
 			208 * winScale, 480 * winScale, winScale, 208, 480)
+		local charRect = makeRect(fl + (8 + HUD_X) * winScale, ftop + 34 * winScale,
+			208 * winScale, 480 * winScale, winScale, 208, 480)
 		local overlayRect = makeRect(fl + 8 * winScale, ftop + 34 * winScale,
 			VIEW_W * winScale, VIEW_H * winScale, winScale, VIEW_W, VIEW_H)
 		local headerRect = makeRect(fl, ftop, FRAME_W * winScale, 34 * winScale, winScale, FRAME_W, 34)
@@ -3242,20 +3246,27 @@ function SU.layoutMetrics()
 			playfieldScale = winScale,
 			overlayScale = winScale,
 			hudScale = winScale,
+			charScale = winScale,
 			hudOverlay = false,
+			charOverlay = false,
+			sideColumns = false,
 			hudTwoColumn = false,
 			frame = frameRect, content = contentRect, view = viewRect,
-			playfield = playfieldRect, hud = hudRect, overlay = overlayRect,
-			header = headerRect, footer = footerRect,
+			playfield = playfieldRect, hud = hudRect, char = charRect,
+			overlay = overlayRect, header = headerRect, footer = footerRect,
 			bars = { left = 0, right = 0, bottom = 0, top = 0 },
 		}
 	end
 	-- Fullscreen: slim header/footer chrome overlays sit on top of the
-	-- screen edges instead of reserving height, so the 384x448 playfield
-	-- fills the full screen height (1920x1080 -> 925.7x1080 px, width
-	-- = height * 384/448). The HUD column fills the entire remaining
-	-- horizontal space immediately beside the playfield (edge to edge, no
-	-- dead gap); narrow/portrait screens overlay the compact HUD instead.
+	-- screen edges. The 384x448 playfield is maximised to the full screen
+	-- height and centered horizontally (1920x1080 -> 925.71x1080 px at
+	-- x=497.14), leaving two equal side regions. On wide screens the left
+	-- side region is the character identity panel (portrait + name + shot +
+	-- difficulty + bomb) and the right side region is the game-stats/help
+	-- panel, both filling the full side height. On narrow/portrait/square
+	-- screens where the side regions are tight, compact translucent
+	-- character and HUD cards overlay the top corners of the centered
+	-- playfield instead without shrinking it.
 	local chromeScale = ph / 1080 * 0.78
 	if chromeScale < 0.62 then chromeScale = 0.62 end
 	if chromeScale > 1.25 then chromeScale = 1.25 end
@@ -3265,34 +3276,43 @@ function SU.layoutMetrics()
 	-- Menu cards/submenu panels still fit between the chrome overlays.
 	local availH = ph - headerH - footerH
 	if availH < 1 then availH = 1 end
-	-- Playfield maximised to the full screen (aspect preserved). It is never
-	-- shrunk for the HUD or chrome: narrow screens overlay the compact HUD.
+	-- Playfield maximised to the full screen (aspect preserved) and centered
+	-- horizontally; never shrunk for side panels or chrome.
 	local pfScale = min(ph / PF_H, pw / PF_W)
 	if pfScale <= 0 then pfScale = 0.0001 end
 	local pfW, pfH = PF_W * pfScale, PF_H * pfScale
-	local sideRoom = pw - pfW
-	local hudThreshold = max(120, 0.62 * 208 * pfScale)
-	local side = sideRoom >= hudThreshold
-	local pfLeft = side and 0 or (pw - pfW) / 2
+	local pfLeft = (pw - pfW) / 2
 	local pfTop = (ph - pfH) / 2
 	local pfRight = pfLeft + pfW
+	local sideW = pfLeft
+	local sideThreshold = max(120, 0.62 * 208 * pfScale)
+	local side = sideW >= sideThreshold
 	local hudLeft, hudTop, hudW, hudH, hudScale, hudOverlay, hudLogicalW, hudLogicalH
+	local charLeft, charTop, charW, charH, charScale, charOverlay, charLogicalW, charLogicalH
 	local hudTwoColumn = false
 	if side then
 		hudOverlay = false
-		hudLeft = pfRight
+		charOverlay = false
+		hudLeft = pw - sideW
 		hudTop = 0
-		local sideW = pw - hudLeft
 		if sideW < 1 then sideW = 1 end
-		hudScale = min(pfScale, sideW / 208)
-		if hudScale <= 0 then hudScale = 0.01 end
+		local colScale = min(pfScale, sideW / 208)
+		if colScale <= 0 then colScale = 0.01 end
+		hudScale = colScale
+		charScale = colScale
 		hudW = sideW
 		hudH = ph
-		hudLogicalW = sideW / hudScale
-		hudLogicalH = ph / hudScale
-		hudTwoColumn = hudLogicalW >= 300
+		hudLogicalW = sideW / colScale
+		hudLogicalH = ph / colScale
+		charLeft = 0
+		charTop = 0
+		charW = sideW
+		charH = ph
+		charLogicalW = sideW / colScale
+		charLogicalH = ph / colScale
 	else
 		hudOverlay = true
+		charOverlay = true
 		local margin = max(2, floor(6 * chromeScale))
 		hudScale = min(pfScale * 0.72, (pfW * 0.55) / 208, (pfH * 0.62) / 448)
 		if hudScale < 0.2 then hudScale = 0.2 end
@@ -3301,7 +3321,17 @@ function SU.layoutMetrics()
 		hudW = 208 * hudScale
 		hudH = 448 * hudScale
 		hudLeft = pfLeft + pfW - margin - hudW
-		hudTop = pfTop + margin
+		-- Keep the compact overlay cards below the slim header bar (on
+		-- height-limited screens the playfield starts at y=0 under it).
+		local overlayTop = max(pfTop, headerH) + margin
+		hudTop = overlayTop
+		charScale = hudScale
+		charLogicalW = 208
+		charLogicalH = 272
+		charW = 208 * charScale
+		charH = 272 * charScale
+		charLeft = pfLeft + margin
+		charTop = overlayTop
 	end
 	local overlayScale = min(pw / VIEW_W, availH / VIEW_H)
 	if overlayScale <= 0 then overlayScale = 0.0001 end
@@ -3327,12 +3357,16 @@ function SU.layoutMetrics()
 		playfieldScale = pfScale,
 		overlayScale = overlayScale,
 		hudScale = hudScale,
+		charScale = charScale,
 		hudOverlay = hudOverlay,
+		charOverlay = charOverlay,
+		sideColumns = side,
 		hudTwoColumn = hudTwoColumn,
 		frame = frameRect, content = contentRect,
 		view = makeRect(viewX, viewY, VIEW_W * pfScale, VIEW_H * pfScale, pfScale, VIEW_W, VIEW_H),
 		playfield = makeRect(pfLeft, pfTop, pfW, pfH, pfScale, PF_W, PF_H),
 		hud = makeRect(hudLeft, hudTop, hudW, hudH, hudScale, hudLogicalW, hudLogicalH),
+		char = makeRect(charLeft, charTop, charW, charH, charScale, charLogicalW, charLogicalH),
 		overlay = makeRect(ovLeft, ovTop, ovW, ovH, overlayScale, VIEW_W, VIEW_H),
 		header = makeRect(0, 0, pw, headerH, chromeScale, pw / chromeScale, 34),
 		footer = makeRect(0, ph - footerH, pw, footerH, chromeScale, pw / chromeScale, 62),
@@ -3341,10 +3375,11 @@ function SU.layoutMetrics()
 end
 
 -- HUD column label layout. Windowed positions are the original 0.22/0.70
--- logical coordinates and never change. Fullscreen side mode spreads the
--- stats and control hints into two columns across the wide right panel (or
--- one padded column when the side panel is narrow), and the compact overlay
--- HUD uses a padded single column inside its 208x448 logical box.
+-- logical coordinates and never change. Fullscreen side mode lays out the
+-- right stats/help panel as a single column spread across the full panel
+-- height (the left side is the character card), and the compact overlay HUD
+-- uses a padded single column inside its 208x448 logical box on narrow
+-- screens.
 SU.HUD_WINDOWED_POS = {
 	title = { 0, -24 }, sub = { 0, -50 }, scoreCaption = { 0, -86 },
 	score = { 0, -102 }, high = { 0, -124 }, lives = { 0, -142 },
@@ -3352,15 +3387,16 @@ SU.HUD_WINDOWED_POS = {
 	spell = { 0, -246 }, hint1 = { 0, -330 }, hint2 = { 0, -348 },
 	hint3 = { 0, -366 }, hint4 = { 0, -384 },
 }
-SU.HUD_EXTRA_WIDGETS = { "controlsCaption", "hint5", "hint6" }
+SU.HUD_EXTRA_WIDGETS = { "controlsCaption", "statusCaption", "hint5", "hint6" }
 SU.hudVisibleWanted = false
 
 SU.applyHudLayout = function(m)
 	local H = SU.layout.hud
 	if not H or not hud or not hud.title then return end
-	local pos, pad, col2X
+	local pos = {}
+	local pad, ruleY, sepY
 	if not m.fullscreen then
-		pos = SU.HUD_WINDOWED_POS
+		for name, p in pairs(SU.HUD_WINDOWED_POS) do pos[name] = { p[1], p[2] } end
 		SU.layout.hudTwoColumn = false
 	elseif m.hudOverlay then
 		pad = 8
@@ -3372,28 +3408,54 @@ SU.applyHudLayout = function(m)
 			hint3 = { pad, -362 }, hint4 = { pad, -380 },
 		}
 		SU.layout.hudTwoColumn = false
-	elseif m.hudTwoColumn then
-		pad = m.hud.logicalW >= 380 and 28 or 20
-		col2X = max(190, floor((m.hud.logicalW or 208) * 0.48))
-		pos = {
-			title = { pad, -58 }, sub = { pad, -86 }, scoreCaption = { pad, -136 },
-			score = { pad, -162 }, high = { pad, -196 }, lives = { pad, -234 },
-			power = { pad, -262 }, graze = { pad, -290 }, boss = { pad, -334 },
-			spell = { pad, -362 },
-			controlsCaption = { col2X, -136 }, hint1 = { col2X, -166 },
-			hint2 = { col2X, -194 }, hint3 = { col2X, -222 },
-			hint4 = { col2X, -250 }, hint5 = { col2X, -278 },
-			hint6 = { col2X, -306 },
-		}
-		SU.layout.hudTwoColumn = true
 	else
-		pad = 10
+		-- Fullscreen side stats/help column: fill the full panel height with
+		-- balanced top/middle/bottom sections, vertically spread inside the
+		-- safe area between the slim header/footer overlays.
+		local colScale = m.hud.scale > 0 and m.hud.scale or 1
+		local logicalW = m.hud.logicalW or 208
+		local logicalH = m.hud.logicalH or 448
+		local headerLogical = (m.header and m.header.height or 0) / colScale
+		local footerLogical = (m.footer and m.footer.height or 0) / colScale
+		local safeTop = headerLogical + 8
+		local safeBottom = logicalH - footerLogical - 8
+		if safeBottom < safeTop + 120 then safeBottom = safeTop + 120 end
+		local usable = safeBottom - safeTop
+		pad = logicalW >= 300 and 30 or 14
+		-- Header block.
+		local titleY = safeTop
+		local subY = titleY + 22
+		ruleY = subY + 19
+		-- Main stats block.
+		local scoreCapY = safeTop + usable * 0.155
+		local scoreY = scoreCapY + 15
+		local highY = scoreY + 27
+		local livesY = highY + 28
+		local powerY = livesY + 25
+		local grazeY = powerY + 25
+		sepY = grazeY + 24
+		-- Boss/spell indicators.
+		local statusCapY = safeTop + usable * 0.57
+		local bossY = statusCapY + 17
+		local spellY = bossY + 24
+		-- Controls block anchored above the footer overlay.
+		local controlsCapY = safeBottom - 102
+		local hintY = controlsCapY + 18
+		local hintStep = 14.5
 		pos = {
-			title = { pad, -34 }, sub = { pad, -60 }, scoreCaption = { pad, -92 },
-			score = { pad, -108 }, high = { pad, -130 }, lives = { pad, -150 },
-			power = { pad, -172 }, graze = { pad, -194 }, boss = { pad, -232 },
-			spell = { pad, -254 }, hint1 = { pad, -330 }, hint2 = { pad, -348 },
-			hint3 = { pad, -366 }, hint4 = { pad, -384 },
+			title = { pad, -titleY }, sub = { pad, -subY },
+			scoreCaption = { pad, -scoreCapY }, score = { pad, -scoreY },
+			high = { pad, -highY }, lives = { pad, -livesY },
+			power = { pad, -powerY }, graze = { pad, -grazeY },
+			statusCaption = { pad, -statusCapY },
+			boss = { pad, -bossY }, spell = { pad, -spellY },
+			controlsCaption = { pad, -controlsCapY },
+			hint1 = { pad, -hintY },
+			hint2 = { pad, -(hintY + hintStep) },
+			hint3 = { pad, -(hintY + hintStep * 2) },
+			hint4 = { pad, -(hintY + hintStep * 3) },
+			hint5 = { pad, -(hintY + hintStep * 4) },
+			hint6 = { pad, -(hintY + hintStep * 5) },
 		}
 		SU.layout.hudTwoColumn = false
 	end
@@ -3405,28 +3467,103 @@ SU.applyHudLayout = function(m)
 		end
 	end
 	local decor = SU.hudDecor
-	if decor then
-		if m.fullscreen and not m.hudOverlay then
-			local rule = decor.rule
-			if rule then
-				rule:ClearAllPoints()
-				rule:SetPoint("TOPLEFT", H, "TOPLEFT", pad, -112)
-				rule:SetSize(max(40, (m.hud.logicalW or 208) - pad * 2), 1.5)
-			end
-			local div = decor.divider
-			if div and col2X then
-				div:ClearAllPoints()
-				div:SetPoint("TOPLEFT", H, "TOPLEFT", col2X - 12, -132)
-				div:SetSize(1.5, 214)
-			end
+	if decor and m.fullscreen and not m.hudOverlay then
+		local contentW = max(40, (m.hud.logicalW or 208) - pad * 2)
+		if decor.rule then
+			decor.rule:ClearAllPoints()
+			decor.rule:SetPoint("TOPLEFT", H, "TOPLEFT", pad, -(ruleY or 0))
+			decor.rule:SetSize(contentW, 1.5)
+		end
+		if decor.divider then
+			decor.divider:ClearAllPoints()
+			decor.divider:SetPoint("TOPLEFT", H, "TOPLEFT", pad, -(sepY or 0))
+			decor.divider:SetSize(contentW, 1.5)
 		end
 	end
 end
 
+-- Left character card layout. Side mode centers a group (caption, face
+-- portrait from the shared Reimu/Marisa face sheet, big character name,
+-- shot type/description, difficulty and bomb) vertically inside the full
+-- left panel; narrow overlay mode uses a compact 208x272 card at the top
+-- left of the centered playfield.
+SU.applyCharLayout = function(m)
+	local C = SU.layout.char
+	local ui = SU.charUI
+	if not C or not ui or not ui.name then return end
+	if not m.fullscreen then return end
+	local scale = m.char.scale > 0 and m.char.scale or 1
+	local logicalW = m.char.logicalW or 208
+	local logicalH = m.char.logicalH or 448
+	local safeTop, safeBottom
+	if m.charOverlay then
+		safeTop, safeBottom = 8, logicalH - 8
+	else
+		local headerLogical = (m.header and m.header.height or 0) / scale
+		local footerLogical = (m.footer and m.footer.height or 0) / scale
+		safeTop = headerLogical + 8
+		safeBottom = logicalH - footerLogical - 8
+	end
+	if safeBottom < safeTop + 160 then safeBottom = safeTop + 160 end
+	local usable = safeBottom - safeTop
+	local pad = logicalW >= 300 and 30 or 12
+	local contentW = logicalW - pad * 2
+	local portraitH
+	if m.charOverlay then
+		portraitH = 128
+	else
+		portraitH = min(usable * 0.58, contentW * 1.6)
+	end
+	if portraitH < 96 then portraitH = 96 end
+	local portraitW = portraitH / 2
+	if portraitW > contentW * 0.82 then
+		portraitW = contentW * 0.82
+		portraitH = portraitW * 2
+	end
+	local gap1 = m.charOverlay and 5 or 8
+	local gap2 = m.charOverlay and 6 or 10
+	local captionH = 11
+	local textH = 103
+	local totalH = captionH + gap1 + portraitH + gap2 + textH
+	local top = safeTop + (usable - totalH) / 2
+	local captionY = top
+	local portraitTop = captionY + captionH + gap1
+	local nameY = portraitTop + portraitH + gap2
+	local fullY = nameY + 22
+	local shotY = fullY + 21
+	local descY = shotY + 15
+	local diffY = descY + 19
+	local bombY = diffY + 15
+	local function place(fs, y)
+		if not fs then return end
+		fs:ClearAllPoints()
+		fs:SetPoint("TOP", C, "TOP", 0, -y)
+	end
+	place(ui.caption, captionY)
+	place(ui.name, nameY)
+	place(ui.fullName, fullY)
+	place(ui.shot, shotY)
+	place(ui.shotDesc, descY)
+	place(ui.diff, diffY)
+	place(ui.bomb, bombY)
+	if ui.portraitBg then
+		ui.portraitBg:ClearAllPoints()
+		ui.portraitBg:SetPoint("TOP", C, "TOP", 0, -(portraitTop - 4))
+		ui.portraitBg:SetSize(portraitW + 8, portraitH + 8)
+	end
+	if ui.portrait then
+		ui.portrait:ClearAllPoints()
+		ui.portrait:SetPoint("TOP", C, "TOP", 0, -portraitTop)
+		ui.portrait:SetSize(portraitW, portraitH)
+	end
+	SU.layout.charPortrait = {
+		top = portraitTop, width = portraitW, height = portraitH,
+	}
+end
+
 SU.syncHudDecor = function()
 	local fs = SU.layout.fullscreen == true
-	local side = fs and not SU.layout.hudOverlay
-	local two = side and SU.layout.hudTwoColumn == true
+	local side = fs and SU.layout.sideColumns == true
 	local wanted = SU.hudVisibleWanted == true
 	local decor = SU.hudDecor
 	if decor then
@@ -3434,17 +3571,18 @@ SU.syncHudDecor = function()
 			if fs and side and wanted then decor.rule:Show() else decor.rule:Hide() end
 		end
 		if decor.divider then
-			if two and wanted then decor.divider:Show() else decor.divider:Hide() end
+			if fs and side and wanted then decor.divider:Show() else decor.divider:Hide() end
 		end
 	end
 	if hud then
 		for i = 1, #SU.HUD_EXTRA_WIDGETS do
 			local w = hud[SU.HUD_EXTRA_WIDGETS[i]]
 			if w then
-				if two and wanted then w:Show() else w:Hide() end
+				if side and wanted then w:Show() else w:Hide() end
 			end
 		end
 	end
+	if SU.syncCharVisibility then SU.syncCharVisibility() end
 end
 
 SU.applyLayout = function()
@@ -3458,10 +3596,13 @@ SU.applyLayout = function()
 	L.playfieldScale = m.playfieldScale
 	L.overlayScale = m.overlayScale
 	L.hudScale = m.hudScale
+	L.charScale = m.charScale
 	L.hudOverlay = m.hudOverlay
+	L.charOverlay = m.charOverlay
+	L.sideColumns = m.sideColumns == true
 	L.hudTwoColumn = m.hudTwoColumn == true
 	local win = L.window
-	local headerBar, footerBar, hudCol = L.header, L.footer, L.hud
+	local headerBar, footerBar, hudCol, charCol = L.header, L.footer, L.hud, L.char
 	if m.fullscreen then
 		layoutScale = m.playfieldScale
 		if frame.SetClampedToScreen then frame:SetClampedToScreen(false) end
@@ -3494,11 +3635,27 @@ SU.applyLayout = function()
 			hudCol:SetSize(h.logicalW, h.logicalH)
 			hudCol:SetScale(hs)
 		end
+		if charCol and win then
+			local ch = m.char
+			local cs = ch.scale > 0 and ch.scale or 1
+			charCol:ClearAllPoints()
+			charCol:SetPoint("TOPLEFT", win, "TOPLEFT", ch.left / cs, -(m.uiH - ch.top) / cs)
+			charCol:SetSize(ch.logicalW, ch.logicalH)
+			charCol:SetScale(cs)
+			charCol:Show()
+		end
 		if L.hudBg then
 			if m.hudOverlay then
 				L.hudBg:SetColorTexture(0.015, 0.016, 0.025, 0.78)
 			else
-				L.hudBg:SetColorTexture(0.024, 0.028, 0.040, 0.94)
+				L.hudBg:SetColorTexture(0.023, 0.026, 0.039, 0.96)
+			end
+		end
+		if L.charBg then
+			if m.charOverlay then
+				L.charBg:SetColorTexture(0.015, 0.016, 0.025, 0.78)
+			else
+				L.charBg:SetColorTexture(0.023, 0.026, 0.039, 0.96)
 			end
 		end
 		if overlay and win then
@@ -3537,6 +3694,7 @@ SU.applyLayout = function()
 			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, -6)
 		end
 		SU.applyHudLayout(m)
+		SU.applyCharLayout(m)
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Show() end
 	else
@@ -3564,7 +3722,15 @@ SU.applyLayout = function()
 			hudCol:SetSize(208, 480)
 			hudCol:SetScale(1)
 		end
+		if charCol and win then
+			charCol:ClearAllPoints()
+			charCol:SetPoint("TOPLEFT", win, "TOPLEFT", 8 + HUD_X, -34)
+			charCol:SetSize(208, 480)
+			charCol:SetScale(1)
+			charCol:Hide()
+		end
 		if L.hudBg then L.hudBg:SetColorTexture(0.015, 0.016, 0.025, 1) end
+		if L.charBg then L.charBg:SetColorTexture(0.015, 0.016, 0.025, 1) end
 		if overlay and win then
 			overlay:ClearAllPoints()
 			overlay:SetPoint("TOPLEFT", win, "TOPLEFT", 8, -34)
@@ -3594,10 +3760,100 @@ SU.applyLayout = function()
 			SU.fps.label:SetPoint("TOPRIGHT", footerBar, "TOPRIGHT", -12, 8)
 		end
 		SU.applyHudLayout(m)
+		SU.applyCharLayout(m)
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Hide() end
 	end
 	return layoutScale
+end
+
+-- Character card content (selected character/shot identity) and visibility.
+SU.CHAR_PROFILES = {
+	[0] = { name = "REIMU", full = "Reimu Hakurei", shotDesc = "Homing Amulets", bomb = "Fantasy Seal" },
+	[1] = { name = "REIMU", full = "Reimu Hakurei", shotDesc = "Persuasion Needles", bomb = "Dream Seal" },
+	[2] = { name = "MARISA", full = "Marisa Kirisame", shotDesc = "Magic Missiles", bomb = "Stardust Reverie" },
+	[3] = { name = "MARISA", full = "Marisa Kirisame", shotDesc = "Orb Lasers", bomb = "Master Spark" },
+}
+
+SU.refreshCharPanel = function()
+	local ui = SU.charUI
+	if not ui then return end
+	local char = tonumber(activeCharacter) or 0
+	local st = tonumber(activeShotType) or 0
+	local key = char * 2 + st
+	local prof = SU.CHAR_PROFILES[key] or SU.CHAR_PROFILES[0]
+	local sid = (stageData and stageData.id) or activeStageId or 1
+	local mode = SU.isReplayActive() and "  -  Replay"
+		or (SU.practiceRunActive() and "  -  Practice" or "")
+	setText(ui.caption, "CHARACTER")
+	setText(ui.name, prof.name)
+	setText(ui.fullName, prof.full)
+	setText(ui.shot, shotName(char, st))
+	setText(ui.shotDesc, prof.shotDesc)
+	setText(ui.diff, difficultyName(sid) .. " difficulty" .. mode)
+	setText(ui.bomb, "BOMB  -  " .. prof.bomb)
+	-- Shared face sheet portrait (Reimu face00a / Marisa face01a, sprite 1,
+	-- 128x256): loaded from the private data pack at runtime, never bundled.
+	local faceKey = characterFaceKeys(char)[1]
+	local path, u0, v0, u1, v1
+	local sheets = stageSheets()
+	local sheet = sheets and sheets[faceKey]
+	local anmFiles = stageData and stageData.anmFiles
+	local file = anmFiles and anmFiles[faceKey]
+	if not file and data and data.shared and data.shared.anmFiles then
+		file = data.shared.anmFiles[faceKey]
+	end
+	if sheet and file then
+		local sp = file.sprites and (file.sprites[1] or file.sprites[0])
+		if sp then
+			local tw = file.width or SPRITE_SHEET
+			local th = file.height or SPRITE_SHEET
+			local rx = sp.x % tw
+			local ry = sp.y % th
+			u0, u1 = rx / tw, (rx + sp.w) / tw
+			v0, v1 = ry / th, (ry + sp.h) / th
+			if u1 > 1 and sp.w <= tw then u1 = 1 end
+			if v1 > 1 and sp.h <= th then v1 = 1 end
+			path = sheet.path
+		end
+	end
+	if path then
+		if ui.portraitPath ~= path then
+			ui.portraitPath = path
+			ui.portrait:SetTexture(path)
+		end
+		local tcKey = string.format("%.6f,%.6f,%.6f,%.6f", u0, v0, u1, v1)
+		if ui.portraitTcKey ~= tcKey then
+			ui.portraitTcKey = tcKey
+			ui.portrait:SetTexCoord(u0, v0, u0, v1, u1, v0, u1, v1)
+		end
+	else
+		ui.portraitPath = nil
+	end
+	SU.charVisibleApplied = nil
+	SU.syncCharVisibility()
+end
+
+SU.charVisibleApplied = nil
+SU.syncCharVisibility = function()
+	local ui = SU.charUI
+	if not ui then return end
+	local show = SU.layout.fullscreen == true and SU.hudVisibleWanted == true
+	if SU.charVisibleApplied == show then return end
+	SU.charVisibleApplied = show
+	local widgets = { ui.caption, ui.name, ui.fullName, ui.shot, ui.shotDesc, ui.diff, ui.bomb }
+	for i = 1, #widgets do
+		local w = widgets[i]
+		if w then
+			if show then w:Show() else w:Hide() end
+		end
+	end
+	if ui.portrait then
+		if show and ui.portraitPath then ui.portrait:Show() else ui.portrait:Hide() end
+	end
+	if ui.portraitBg then
+		if show and ui.portraitPath then ui.portraitBg:Show() else ui.portraitBg:Hide() end
+	end
 end
 
 function Play.RefreshLayoutScale()
@@ -3681,6 +3937,22 @@ function Play.ScreenToHud(sx, sy)
 	return hx, hy, inside
 end
 
+function Play.CharToScreen(cx, cy)
+	local c = SU.layoutMetrics().char
+	return c.left + (cx or 0) * c.scale, c.top - (cy or 0) * c.scale
+end
+
+function Play.ScreenToChar(sx, sy)
+	local m = SU.layoutMetrics()
+	local c = m.char
+	local cx = (sx - c.left) / c.scale
+	local cy = (c.top - sy) / c.scale
+	local e = 1e-6
+	local inside = cx >= -e and cx <= (c.logicalW or 208) + e
+		and cy >= -e and cy <= (c.logicalH or 448) + e
+	return cx, cy, inside
+end
+
 function Play.FooterToScreen(fx, fy)
 	local f = SU.layoutMetrics().footer
 	return f.left + (fx or 0) * f.scale, f.top - (fy or 0) * f.scale
@@ -3712,13 +3984,22 @@ function Play._GetLayoutState()
 		playfieldScale = m.playfieldScale,
 		overlayScale = m.overlayScale,
 		hudScale = m.hudScale,
+		charScale = m.charScale,
 		hudOverlay = m.hudOverlay,
+		charOverlay = m.charOverlay,
+		sideColumns = m.sideColumns == true,
 		hudTwoColumn = m.hudTwoColumn == true,
 		frame = SU.copyLayoutRect(f),
 		content = SU.copyLayoutRect(c),
 		playfield = SU.copyLayoutRect(m.playfield),
 		view = SU.copyLayoutRect(m.view),
 		hud = SU.copyLayoutRect(m.hud),
+		char = SU.copyLayoutRect(m.char),
+		charPortrait = SU.layout.charPortrait and {
+			top = SU.layout.charPortrait.top,
+			width = SU.layout.charPortrait.width,
+			height = SU.layout.charPortrait.height,
+		} or nil,
 		overlay = SU.copyLayoutRect(m.overlay),
 		header = SU.copyLayoutRect(m.header),
 		footer = SU.copyLayoutRect(m.footer),
@@ -3770,7 +4051,10 @@ SU.HUD_WIDGETS = {
 function SU.setHudVisible(visible)
 	local wanted = visible and true or false
 	SU.hudVisibleWanted = wanted
-	if SU.hudVisibleApplied == wanted then return end
+	if SU.hudVisibleApplied == wanted then
+		if SU.syncCharVisibility then SU.syncCharVisibility() end
+		return
+	end
 	SU.hudVisibleApplied = wanted
 	for i = 1, #SU.HUD_WIDGETS do
 		local w = hud[SU.HUD_WIDGETS[i]]
@@ -3778,6 +4062,7 @@ function SU.setHudVisible(visible)
 			if visible then w:Show() else w:Hide() end
 		end
 	end
+	if SU.charVisibleApplied ~= nil then SU.charVisibleApplied = nil end
 	SU.syncHudDecor()
 	if not visible then
 		if bossTrack then bossTrack:Hide() end
@@ -5175,6 +5460,18 @@ local function buildUI()
 	SU.layout.hudBg = hudCol:CreateTexture(nil, "BACKGROUND")
 	SU.layout.hudBg:SetAllPoints(hudCol)
 	SU.layout.hudBg:SetColorTexture(0.015, 0.016, 0.025, 1)
+	-- Left character panel frame (fullscreen centered-playfield layout): shows
+	-- the selected character portrait/name/shot/difficulty/bomb in the left
+	-- side region (or a compact overlay card on narrow screens). Hidden in
+	-- windowed mode, where the original layout is unchanged.
+	local charCol = CreateFrame("Frame", nil, win)
+	SU.layout.char = charCol
+	charCol:SetPoint("TOPLEFT", win, "TOPLEFT", 8 + HUD_X, -34)
+	charCol:SetSize(208, 480)
+	charCol:SetFrameLevel(base + 7)
+	SU.layout.charBg = charCol:CreateTexture(nil, "BACKGROUND")
+	SU.layout.charBg:SetAllPoints(charCol)
+	SU.layout.charBg:SetColorTexture(0.015, 0.016, 0.025, 1)
 	-- Card/panel overlay frame: independent of the playfield scale so menu
 	-- cards and submenu panels always fit the screen in fullscreen, while
 	-- windowed mode keeps the exact original 640x480 placement in the view.
@@ -5235,11 +5532,12 @@ local function buildUI()
 	hud.hint2 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -348, "Z  shoot    X  bomb", COLORS.dim)
 	hud.hint3 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -366, "Shift  focus", COLORS.dim)
 	hud.hint4 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -384, "Esc / P  pause", COLORS.dim)
-	-- Fullscreen two-column extras (hidden in windowed/overlay layouts).
+	-- Fullscreen side-panel extras (hidden in windowed/overlay layouts).
 	hud.controlsCaption = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -136, "CONTROLS", COLORS.gold)
+	hud.statusCaption = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -210, "STATUS", COLORS.gold)
 	hud.hint5 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -278, "Z / Enter  dialogue", COLORS.dim)
 	hud.hint6 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -306, "Footer  panels", COLORS.dim)
-	hud.controlsCaption:Hide(); hud.hint5:Hide(); hud.hint6:Hide()
+	hud.controlsCaption:Hide(); hud.statusCaption:Hide(); hud.hint5:Hide(); hud.hint6:Hide()
 	SU.hudDecor = {
 		rule = hudCol:CreateTexture(nil, "BORDER"),
 		divider = hudCol:CreateTexture(nil, "BORDER"),
@@ -5247,6 +5545,25 @@ local function buildUI()
 	SU.hudDecor.rule:SetColorTexture(0.24, 0.27, 0.36, 0.85)
 	SU.hudDecor.divider:SetColorTexture(0.24, 0.27, 0.36, 0.85)
 	SU.hudDecor.rule:Hide(); SU.hudDecor.divider:Hide()
+
+	-- Left character card widgets (portrait from the shared character face
+	-- sheet + identity labels). Positioned by SU.applyCharLayout and made
+	-- visible only while the fullscreen playfield HUD is shown.
+	local charUI = {
+		caption = label(charCol, "GameFontNormalSmall", "TOP", 0, -12, "CHARACTER", COLORS.gold),
+		name = label(charCol, "GameFontHighlightLarge", "TOP", 0, -40, "REIMU", COLORS.gold),
+		fullName = label(charCol, "GameFontNormalSmall", "TOP", 0, -66, "Reimu Hakurei", COLORS.dim),
+		shot = label(charCol, "GameFontNormal", "TOP", 0, -88, "ReimuA", COLORS.text),
+		shotDesc = label(charCol, "GameFontNormalSmall", "TOP", 0, -106, "Homing Amulets", COLORS.text),
+		diff = label(charCol, "GameFontNormalSmall", "TOP", 0, -124, "Normal difficulty", COLORS.dim),
+		bomb = label(charCol, "GameFontNormalSmall", "TOP", 0, -140, "BOMB  -  Fantasy Seal", COLORS.dim),
+		portraitBg = charCol:CreateTexture(nil, "BACKGROUND"),
+		portrait = charCol:CreateTexture(nil, "ARTWORK"),
+	}
+	charUI.portraitBg:SetColorTexture(0.055, 0.062, 0.088, 0.95)
+	charUI.portrait:SetTexCoord(0, 0, 0, 1, 1, 0, 1, 1)
+	charUI.portrait:SetVertexColor(1, 1, 1, 1)
+	SU.charUI = charUI
 
 	-- Boss health bar across the top of the playfield.
 	bossTrack = uiLayer:CreateTexture(nil, "ARTWORK")
@@ -5403,6 +5720,7 @@ local function buildUI()
 	SU.gcFrame:Hide()
 	SU.refreshKeyHints()
 	SU.refreshSettingsLabels()
+	SU.refreshCharPanel()
 	SU.syncFps()
 	return true
 end
@@ -5416,6 +5734,7 @@ local function refreshStageLabels()
 	refreshStageChoice()
 	refreshSetupChoice()
 	SU.updateHudHigh()
+	if SU.refreshCharPanel then SU.refreshCharPanel() end
 end
 
 ------------------------------------------------------------------------ capture / phases
@@ -10157,6 +10476,8 @@ function Play._GetContentFrame() return SU.layout.window end
 function Play._GetLayoutBackdrop() return SU.layout.frameBg end
 function Play._GetView() return view end
 function Play._GetHudFrame() return SU.layout.hud end
+function Play._GetCharFrame() return SU.layout.char end
+function Play._GetCharUI() return SU.charUI end
 function Play._GetHeaderFrame() return SU.layout.header end
 function Play._GetFooterFrame() return SU.layout.footer end
 function Play._GetLayoutScale() return layoutScale end
