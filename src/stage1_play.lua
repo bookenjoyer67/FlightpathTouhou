@@ -90,6 +90,10 @@ SU.perf = {
 	bgCulledTotal = 0, bgInstCulledTotal = 0,
 	hudFormats = 0, footerFormats = 0, footerSkips = 0,
 }
+-- Compact numeric accumulator for per-frame background totals (0.88.0):
+-- updated in Render with numeric-index bytecode, synced to the named
+-- SU.perf fields on perf reads/reset.
+SU.bgTotals = { 0, 0, 0, 0, 0, 0, 0, 0 }
 -- Solid-colour additive fog overlay pool (0.37.0): one tiny white
 -- SetColorTexture quad per fogged bg cell adds fogColor*fog on top of the
 -- base cell's c*(1-fog) tint. Kept in SU so no top-level locals are added.
@@ -1533,6 +1537,7 @@ SU.releasePoolResources = function()
 		if pool then releasePool(pool) end
 	end
 	pools = {}
+	SU.fogPoolRef = nil
 	SU.poolLookup = {}
 	SU.allPools = {}
 	SU.allPoolCount = 0
@@ -1850,6 +1855,7 @@ SU.getFogPool = function()
 		pools[key] = pool
 		SU.registerPool(pool, nil, nil, key)
 	end
+	SU.fogPoolRef = pool
 	return pool
 end
 
@@ -2193,6 +2199,8 @@ end
 
 local function drawVM(layerKey, vm, wx, wy, opts)
 	if not vm or not vm.visible then return end
+	local SU = SU
+	local drawCounts = drawCounts
 	opts = opts or SU.emptyOpts
 	local isDef = opts == SU.emptyOpts
 	local epoch = SU.sheetEpoch
@@ -2202,7 +2210,8 @@ local function drawVM(layerKey, vm, wx, wy, opts)
 	-- token proving all pooled texture properties; on hit validate the raw
 	-- VM inputs directly (skipping file/sheet lookup, sprite bounds and scale
 	-- math) and only run the position guard + token compare.
-	local d = isDef and vm._defCache or vm._drawCache
+	local d
+	if isDef then d = vm._defCache else d = vm._drawCache end
 	local sx, sy, px, py, rot, add
 	local hit = false
 	if d and d.geoRev == vm._geoRev
@@ -2461,6 +2470,8 @@ end
 -- vm._defCache for the next hit.
 local function drawVMDef(layerKey, vm, wx, wy)
 	if not vm or not vm.visible then return end
+	local SU = SU
+	local drawCounts = drawCounts
 	local epoch = SU.sheetEpoch
 	local d = vm._defCache
 	if d and d.geoRev == vm._geoRev
@@ -2617,6 +2628,7 @@ SU.newFxSnap = function()
 end
 
 SU.drawFxList = function(fx)
+	local SU = SU
 	local n = #fx
 	local dc = drawCounts
 	local epoch = SU.sheetEpoch
@@ -2631,9 +2643,15 @@ SU.drawFxList = function(fx)
 	if snap and snap.valid and snap.n == n and snap.epoch == epoch then
 		local ok = true
 		local pools = snap.pools
-		for p = 1, snap.poolN do
-			local pe = pools[p]
-			if dc[pe.pid] ~= pe.start then ok = false; break end
+		local poolN = snap.poolN
+		if poolN == 1 then
+			local pe = pools[1]
+			if dc[pe.pid] ~= pe.start then ok = false end
+		elseif poolN > 1 then
+			for p = 1, poolN do
+				local pe = pools[p]
+				if dc[pe.pid] ~= pe.start then ok = false; break end
+			end
 		end
 		if ok then
 			local tx, tok = snap.tex, snap.tok
@@ -2647,9 +2665,14 @@ SU.drawFxList = function(fx)
 				end
 			end
 			if ok then
-				for p = 1, snap.poolN do
-					local pe = pools[p]
+				if poolN == 1 then
+					local pe = pools[1]
 					dc[pe.pid] = pe.start + pe.count
+				else
+					for p = 1, poolN do
+						local pe = pools[p]
+						dc[pe.pid] = pe.start + pe.count
+					end
 				end
 				return n, snap.tails
 			end
@@ -3237,6 +3260,67 @@ local function drawTiled(layerKey, sheetKey, fileKey, rectX, rectY, rectW, rectH
 	cache.r, cache.g, cache.b, cache.a, cache.add = r, g, b, a, add
 	cache.items = items
 	cache.draws = dc[pid] - startCount
+end
+
+-- Spell-cloud background fast path (0.88.0): the spellcard eff-cloud draw is
+-- the only drawTiled caller. Its VM render inputs (uv scroll, tint, alpha,
+-- blend) sit behind a revision-bump proxy and the unchanged-frame cache
+-- validates one shared revision plus the VM identity/sheet/epoch/pool start
+-- instead of recomputing the 14 drawTiled arguments and comparing them every
+-- frame; any raw VM write or argument change bumps the revision / changes the
+-- key and falls through to the exact drawTiled miss path.
+SU.spellVmRev = { n = 0 }
+SU.spellVmWrap = setmetatable({}, { __mode = "k" })
+SU.SPELL_VM_FIELDS = {
+	uvx = true, uvy = true, r = true, g = true, b = true, a = true, blendAdd = true,
+}
+
+function SU.wrapSpellVm(vm)
+	local h = SU.spellVmWrap[vm]
+	if h then
+		h.watch = true
+		return
+	end
+	local state = {
+		uvx = vm.uvx, uvy = vm.uvy, r = vm.r, g = vm.g, b = vm.b,
+		a = vm.a, blendAdd = vm.blendAdd,
+	}
+	h = { watch = true, state = state }
+	SU.makeFxProxy(vm, state, SU.SPELL_VM_FIELDS, SU.spellVmRev, h)
+	SU.spellVmWrap[vm] = h
+end
+
+function SU.drawSpellCloud(v, vm, stats)
+	local alpha = vm.a / 255
+	if alpha <= 0.001 then return end
+	local dc = drawCounts
+	local epoch = SU.sheetEpoch
+	local cache = SU.tileCache
+	local rev = SU.spellVmRev
+	if cache and cache.vmRef == vm and cache.rev == rev.n
+		and cache.epoch == epoch
+		and cache.fxCloudSheet == v.fxCloudSheet and cache.effectsKey == v.effectsKey
+		and dc[cache.pid] == cache.start then
+		local cpid = cache.pid
+		cache.hits = (cache.hits or 0) + 1
+		dc[cpid] = cache.start + cache.draws
+		stats.spellBackground = true
+		return
+	end
+	SU.wrapSpellVm(vm)
+	local revN = rev.n
+	local sheetKey = v.fxCloudSheet or "fx_cloud"
+	local fileKey = v.effectsKey or "effects"
+	drawTiled("bg", sheetKey, fileKey, 0, 0, PF_W, PF_H, vm.uvx, vm.uvy,
+		vm.r / 255, vm.g / 255, vm.b / 255, alpha, vm.blendAdd)
+	cache = SU.tileCache
+	if cache then
+		cache.vmRef = vm
+		cache.rev = revN
+		cache.fxCloudSheet = v.fxCloudSheet
+		cache.effectsKey = v.effectsKey
+	end
+	stats.spellBackground = true
 end
 ------------------------------------------------------------------------ UI construction
 -- The play window keeps its original 640x480 logical layout (and 656x576
@@ -7911,6 +7995,7 @@ local function ensureVisual()
 	Anm.InitStage(stageData)
 	SU.fileCacheKey, SU.fileCacheFile = nil, nil
 	SU.hitDotX, SU.hitDotY = nil, nil
+	SU.hitPlayerX, SU.hitPlayerY = nil, nil
 	local v = {
 		sim = sim,
 		tick = 0,
@@ -8720,11 +8805,11 @@ end
 -- drawRect -> getPool -> placeOnPool calls per cell and the per-cell
 -- Bg.FogBlend call. Behaviour, draw order, counters and stale-region hiding
 -- are identical to the general path.
-SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
+SU.drawBackgroundCells = function(quads, stats, bg)
 	local n = #quads
 	if n < 1 then return end
+	local SU = SU
 	local sheetEpoch = SU.sheetEpoch
-	local fogRn, fogGn, fogBn = fogR or 0, fogG or 0, fogB or 0
 	-- Whole-background draw cache (0.57.0, early-validated 0.78.0): when
 	-- CollectQuads did not rewrite the cell list and the pool/fog inputs are
 	-- unchanged, every pooled quad already has the exact state from the
@@ -8732,26 +8817,27 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 	-- (textures stay shown/placed). Validated before pool lookup/setup locals.
 	local cache = quads._bgCache
 	local quadsRev = quads._bgRev or 0
-	if cache and quadsRev ~= 0 and cache.rev == quadsRev
-		and cache.epoch == sheetEpoch and cache.n == n
-		and cache.fogR == fogRn and cache.fogG == fogGn and cache.fogB == fogBn
+	if cache and cache.rev == quadsRev and cache.epoch == sheetEpoch
+		and cache.fogRev == bg._fogRev.n
 		and SU.drawSheetValid["bg_objects"] then
 		local pool = cache.pool
 		if pool and cache.path == pool.path
-			and (cache.fogN == 0 or cache.fogPool == pools[SU.FOG_POOL_KEY]) then
+			and (cache.fogN == 0 or cache.fogPool == SU.fogPoolRef) then
 			local dc = drawCounts
-			stats.bgDrawn = stats.bgDrawn + cache.addDrawn
-			stats.bgFogged = stats.bgFogged + cache.addFogged
-			stats.bgFogAdd = stats.bgFogAdd + cache.addFogAdd
+			stats.bgDrawn = cache.addDrawn
+			stats.bgFogged = cache.addFogged
+			stats.bgFogAdd = cache.addFogAdd
 			local pid = cache.poolId
-			dc[pid] = dc[pid] + cache.bgN
+			dc[pid] = cache.bgN
 			if cache.fogN > 0 then
 				local fpid = cache.fogPid
-				dc[fpid] = dc[fpid] + cache.fogN
+				dc[fpid] = cache.fogN
 			end
 			return
 		end
 	end
+	local fogRawR, fogRawG, fogRawB = bg.fogR, bg.fogG, bg.fogB
+	local fogRn, fogGn, fogBn = fogRawR / 255, fogRawG / 255, fogRawB / 255
 	local perf = SU.perf
 	local valid = SU.drawSheetValid["bg_objects"]
 	local pool = valid and getPool("bg", "bg_objects") or nil
@@ -9023,6 +9109,7 @@ SU.drawBackgroundCells = function(quads, stats, fogR, fogG, fogB)
 		cache.path = pool.path
 		cache.n = n
 		cache.fogR, cache.fogG, cache.fogB = fogRn, fogGn, fogBn
+		cache.fogRev = bg._fogRev.n
 		cache.addDrawn = bgDrawnN - baseDrawn
 		cache.addFogged = bgFoggedN - baseFogged
 		cache.addFogAdd = bgFogAddN - baseFogAdd
@@ -9057,18 +9144,37 @@ SU.bulletFrame = nil
 SU.bulletMetaRev = { n = 0 }
 SU.bulletWrap = setmetatable({}, { __mode = "k" })
 
-function SU.wrapBulletMeta(b, rev, watchAngle)
+function SU.wrapBulletMeta(b, rev, watchAngle, watchAge)
 	local h = SU.bulletWrap[b]
+	local wantAge = watchAge and true or false
 	if h then
 		h.watch = true
 		h.watchAngle = watchAngle and true or false
+		if wantAge ~= h.watchAge then
+			if wantAge then
+				h.state.age = b.age
+				rawset(b, "age", nil)
+				h.ageHooked = true
+			elseif h.ageHooked then
+				rawset(b, "age", h.state.age)
+				h.ageHooked = false
+			end
+			h.watchAge = wantAge
+		end
 		return
 	end
 	local state = { sprite = b.sprite, spriteOffset = b.spriteOffset, angle = b.angle }
 	rawset(b, "sprite", nil)
 	rawset(b, "spriteOffset", nil)
 	rawset(b, "angle", nil)
-	h = { watch = true, state = state, watchAngle = watchAngle and true or false }
+	if wantAge then
+		state.age = b.age
+		rawset(b, "age", nil)
+	end
+	h = {
+		watch = true, state = state, watchAngle = watchAngle and true or false,
+		watchAge = wantAge, ageHooked = wantAge,
+	}
 	setmetatable(b, {
 		__index = state,
 		__newindex = function(t, k, v)
@@ -9084,6 +9190,12 @@ function SU.wrapBulletMeta(b, rev, watchAngle)
 					state.angle = v
 					if h.watch and h.watchAngle then rev.n = rev.n + 1 end
 				end
+			elseif k == "age" then
+				local old = state.age
+				if old ~= v then
+					state.age = v
+					if h.watch and h.watchAge then rev.n = rev.n + 1 end
+				end
 			else
 				rawset(t, k, v)
 			end
@@ -9094,7 +9206,14 @@ end
 
 function SU.setBulletWatch(b, on)
 	local h = SU.bulletWrap[b]
-	if h then h.watch = on end
+	if h then
+		h.watch = on
+		if not on and h.ageHooked then
+			rawset(b, "age", h.state.age)
+			h.ageHooked = false
+			h.watchAge = false
+		end
+	end
 end
 
 local function newBulletFrame()
@@ -9123,8 +9242,16 @@ local function newBulletFrame()
 	}
 end
 
-function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fxPool,
-	mainCount, fxCount, sheetEpoch, stats, dc)
+function SU.bulletFrameHit(v, templates, pool, poolN)
+	local SU = SU
+	local dc = drawCounts
+	local sheetEpoch = SU.sheetEpoch
+	local mainPool = v.bfMainPool
+	local mainId = v.bfMainId
+	local fxPool = v.bfFxPool
+	local fxId = v.bfFxId
+	local mainCount = mainId and dc[mainId] or 0
+	local fxCount = fxId and dc[fxId] or 0
 	local bf = SU.bulletFrame
 	if not bf or bf.owner ~= v or bf.templates ~= templates or bf.epoch ~= sheetEpoch then
 		bf = newBulletFrame()
@@ -9135,7 +9262,6 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 	if not fc then fc = newBulletFrame(); bf.frame = fc end
 	bf.capture = false
 	if fc.valid and not fc.forceMiss and fc.mainId == mainId and fc.fxId == fxId
-		and fc.mainPool == mainPool and fc.fxPool == fxPool
 		and fc.epoch == sheetEpoch and fc.mainStart == mainCount
 		and fc.fxStart == fxCount and fc.poolN == poolN and fc.pool == pool
 		and fc.metaRev == SU.bulletMetaRev.n then
@@ -9244,7 +9370,7 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 				local v3, n3 = fc.v3, fc.n3
 				for i = 1, v3 do
 					local b = r3[i]
-					if not b.active or b.state ~= 1 or b.age ~= age3[i] then
+					if not b.active or b.state ~= 1 then
 						hit = false; fc.probeRef = b; break
 					end
 					local bx, by = b.x, b.y
@@ -9374,7 +9500,7 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 				local v3, n3 = fc.v3, fc.n3
 				for i = 1, v3 do
 					local b = r3[i]
-					if not b.active or b.state ~= 1 or b.age ~= age3[i] then
+					if not b.active or b.state ~= 1 then
 						hit = false; fc.probeRef = b; break
 					end
 					local bx, by = b.x, b.y
@@ -9416,9 +9542,9 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 			end
 			local endMain, endFx, ebn = fc.endMain, fc.endFx, fc.enemyBulletsN
 			if moved then bf.moveHits = (bf.moveHits or 0) + 1 else bf.hits = (bf.hits or 0) + 1 end
-			stats.enemyBullets = ebn
-			if mainId then dc[mainId] = endMain end
-			if fxId then dc[fxId] = endFx end
+			lastRenderStats.enemyBullets = ebn
+			if mainId then drawCounts[mainId] = endMain end
+			if fxId then drawCounts[fxId] = endFx end
 			return true
 		end
 		if pu > 0 then perf.pointUpdates = perf.pointUpdates + pu end
@@ -9570,9 +9696,9 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 	local oldW, oldWN = fc.watched, fc.watchedN
 	for j = 1, oldWN do SU.setBulletWatch(oldW[j], false) end
 	local wN = 0
-	for i = 1, v1 do local wb = r1[i]; SU.wrapBulletMeta(wb, rev, false); wN = wN + 1; oldW[wN] = wb end
-	for i = 1, v2 do local wb = r2[i]; SU.wrapBulletMeta(wb, rev, true); wN = wN + 1; oldW[wN] = wb end
-	for i = 1, v3 do local wb = r3[i]; SU.wrapBulletMeta(wb, rev, ang3[i] ~= false); wN = wN + 1; oldW[wN] = wb end
+	for i = 1, v1 do local wb = r1[i]; SU.wrapBulletMeta(wb, rev, false, false); wN = wN + 1; oldW[wN] = wb end
+	for i = 1, v2 do local wb = r2[i]; SU.wrapBulletMeta(wb, rev, true, false); wN = wN + 1; oldW[wN] = wb end
+	for i = 1, v3 do local wb = r3[i]; SU.wrapBulletMeta(wb, rev, ang3[i] ~= false, true); wN = wN + 1; oldW[wN] = wb end
 	fc.watchedN = wN
 	fc.metaRev = rev.n
 	fc.forceMiss = hasNilOffset
@@ -9668,32 +9794,37 @@ function SU.wrapLaserMeta(l, rev)
 end
 
 function SU.drawLasers(v, combat, stats, dc, sheetEpoch)
+	local SU = SU
 	local lasers = combat.lasers
 	local n = #lasers
+	local cache = SU.laserDrawCache
+	if cache and cache.owner == v and cache.epoch == sheetEpoch
+		and cache.n == n and cache.sheetValid == SU.drawSheetValid["bullets"] then
+		local poolId = cache.poolId
+		local startCount = (poolId and dc[poolId]) or 0
+		if cache.startCount == startCount then
+			local refs = cache.refs
+			local hit = cache.rev == SU.laserMetaRev.n
+			if hit then
+				-- One direct slot-identity pass over the whole array (0.86.0):
+				-- active/inactive index lists are only needed on recapture.
+				for i = 1, n do
+					if lasers[i] ~= refs[i] then hit = false; break end
+				end
+			end
+			if hit then
+				cache.hits = (cache.hits or 0) + 1
+				if poolId and cache.draws > 0 then dc[poolId] = startCount + cache.draws end
+				stats.lasers = cache.beams
+				return
+			end
+		end
+		cache.valid = false
+	end
 	local pool = SU.poolLookup["bullet"] and SU.poolLookup["bullet"]["bullets"]
 	if pool and pool.epoch ~= sheetEpoch then pool = nil end
 	local poolId = pool and pool.id
 	local startCount = (poolId and dc[poolId]) or 0
-	local cache = SU.laserDrawCache
-	if cache and cache.owner == v and cache.epoch == sheetEpoch and cache.poolId == poolId
-		and cache.startCount == startCount and cache.n == n and cache.valid and cache.sheetValid == SU.drawSheetValid["bullets"] then
-		local refs = cache.refs
-		local hit = cache.rev == SU.laserMetaRev.n
-		if hit then
-			-- One direct slot-identity pass over the whole array (0.86.0):
-			-- active/inactive index lists are only needed on recapture.
-			for i = 1, n do
-				if lasers[i] ~= refs[i] then hit = false; break end
-			end
-		end
-		if hit then
-			cache.hits = (cache.hits or 0) + 1
-			if poolId and cache.draws > 0 then dc[poolId] = startCount + cache.draws end
-			stats.lasers = cache.beams
-			return
-		end
-		cache.valid = false
-	end
 	local beams0 = 0
 	-- Lasers (etama3 scripts 9.. + color sprite offset, additive beam + origin
 	-- big-ball glow from BulletManager::OnDraw).
@@ -9878,7 +10009,8 @@ local function newItemFrame()
 	}
 end
 
-function SU.itemFrameHit(v, combat, stats, dc, poolId, itemStart, itemsLen)
+function SU.itemFrameHit(v, combat)
+	local SU = SU
 	local bf = SU.itemFrame
 	local epoch = SU.sheetEpoch
 	if not bf or bf.owner ~= v or bf.epoch ~= epoch then
@@ -9890,10 +10022,13 @@ function SU.itemFrameHit(v, combat, stats, dc, poolId, itemStart, itemsLen)
 	if not fc then fc = newItemFrame(); bf.frame = fc end
 	bf.capture = false
 	local items = combat.items
+	local itemsLen = #items
+	local poolId = v.itemPid
+	local itemStart = poolId and drawCounts[poolId] or 0
 	if fc.valid and fc.poolId == poolId and fc.start == itemStart
 		and fc.len == itemsLen and fc.items == items
 		and fc.itemRev == SU.itemMetaRev.n then
-		local r, ty, xs, ys = fc.r, fc.ty, fc.xs, fc.ys
+		local r, xs, ys = fc.r, fc.xs, fc.ys
 		local n = fc.snapN
 		local hit = true
 		for i = 1, n do
@@ -9913,8 +10048,8 @@ function SU.itemFrameHit(v, combat, stats, dc, poolId, itemStart, itemsLen)
 		end
 		if hit then
 			bf.hits = (bf.hits or 0) + 1
-			if poolId then dc[poolId] = fc.endCount end
-			stats.items = fc.itemsN
+			if poolId then drawCounts[poolId] = fc.endCount end
+			lastRenderStats.items = fc.itemsN
 			return true
 		end
 		fc.valid = false
@@ -9937,7 +10072,8 @@ function SU.itemFrameHit(v, combat, stats, dc, poolId, itemStart, itemsLen)
 	return false
 end
 
-function SU.itemFrameEnd(v, combat, stats, dc, poolId, itemStart, itemsLen, itemsN, endCount)
+function SU.itemFrameEnd(v, combat, poolId, itemStart, itemsLen, itemsN, endCount)
+	local SU = SU
 	local bf = SU.itemFrame
 	if not bf or not bf.capture then return end
 	bf.capture = false
@@ -9971,6 +10107,257 @@ function SU.itemFrameEnd(v, combat, stats, dc, poolId, itemStart, itemsLen, item
 end
 
 ------------------------------------------------------------------------ rendering
+SU.renderTail = function(v, sim, pl, stats, P, bgInfo, dlgOn)
+	local SU = SU
+	local hudUpdates = 0
+	-- Spellcard orbit effects (ECL SPELLCARDEFFECT / Enemy::UpdateEffects).
+	local fxCount = 0
+	local tails = 0
+	local orbits = v.orbits
+	if #orbits > 0 then
+	for i = 1, #orbits do
+		local o = orbits[i]
+		local ovm = o.vm
+		if not ovm.finished then
+			drawVMDef("fx", ovm, o.pos1x, o.pos1y)
+			fxCount = fxCount + 1
+		end
+	end
+	end
+	-- Particles / effects (etama4 scripts + EffectManager callbacks).
+	local fxAdd, tailAdd = SU.drawFxList(v.fx)
+	fxCount = fxCount + fxAdd
+	tails = tails + tailAdd
+	stats.effects = fxCount
+	stats.tailParticles = tails
+
+	-- Player bullet collision animations (player00 script 96/97, source
+	-- Player::DrawBulletExplosions; additive 30/20-tick fade).
+	local collisionsN = 0
+	local collisions = v.collisions
+	if collisions and #collisions > 0 then
+		for i = 1, #collisions do
+			local c = collisions[i]
+			if not c.vm.finished then
+				drawVMDef("fx", c.vm, c.x, c.y)
+				collisionsN = collisionsN + 1
+			end
+		end
+	end
+	stats.collisions = collisionsN
+
+	-- Declaration portraits first, then the source front.anm name-bar
+	-- backgrounds + text banners in Gui::DrawStageElements order:
+	-- playerSpellcardPortrait, enemySpellcardPortrait, bomb background+name,
+	-- enemy spellcard background+name.
+	if v.bombPortraitVM and v.bombPortraitVM.visible then
+		drawVM("ui", v.bombPortraitVM, v.bombPortraitVM.posX - PF_X,
+			v.bombPortraitVM.posY - PF_Y, nil)
+		stats.bombPortrait = true
+	end
+	if v.spellPortraitVM and v.spellPortraitVM.visible then
+		drawVM("ui", v.spellPortraitVM, v.spellPortraitVM.posX - PF_X,
+			v.spellPortraitVM.posY - PF_Y, nil)
+		stats.spellPortrait = true
+	end
+
+	-- Player bomb declaration background + left-aligned name
+	-- (Gui::ShowBombNamePortrait; front.anm script 23 sprite 21 with the
+	-- source pos.x/scaleX override).
+	if v.bombNameVM and v.bombNameVM.visible and v.bombNameCell then
+		local vm = v.bombNameVM
+		local cell = v.bombNameCell
+		local len = v.bombNameBarLength or 0
+		local bgVM = v.bombBgVM
+		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
+			bgVM.posX = vm.posX + len * 16 / 15 / 2 - 128 - 16
+			bgVM.posY = vm.posY
+			bgVM.scaleX = len / 14
+			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
+			stats.bombBar = true
+		end
+		local a = vm.a / 255
+		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
+			local sheets = stageSheets()
+			local sheet, sheetKey = textSheetForCell(sheets, cell)
+			local texW = sheet and sheet.width or SPRITE_SHEET
+			local texH = sheet and sheet.height or SPRITE_SHEET
+			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
+			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
+			local left = cx - 128 * vm.scaleX
+			local top = cy - h / 2
+			if w > 0 and h > 0 then
+				drawRect("ui", sheetKey, left, top, w, h,
+					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
+					1, 1, 1, a)
+				stats.bombName = true
+			end
+		end
+	end
+
+	-- Enemy spellcard background + right-aligned name (Gui::ShowSpellcard;
+	-- front.anm script 24 sprite 22 with the source pos.x/scaleX override).
+	if v.spellNameVM and v.spellNameVM.visible and v.spellNameCell then
+		local vm = v.spellNameVM
+		local cell = v.spellNameCell
+		local len = v.spellNameBarLength or 0
+		local bgVM = v.spellBgVM
+		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
+			bgVM.posX = vm.posX + 128 - len * 16 / 15 / 2
+			bgVM.posY = vm.posY
+			bgVM.scaleX = len / 14
+			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
+			stats.spellBar = true
+		end
+		local a = vm.a / 255
+		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
+			local sheets = stageSheets()
+			local sheet, sheetKey = textSheetForCell(sheets, cell)
+			local texW = sheet and sheet.width or SPRITE_SHEET
+			local texH = sheet and sheet.height or SPRITE_SHEET
+			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
+			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
+			local left = cx + 128 * vm.scaleX - w
+			local top = cy - h / 2
+			if w > 0 and h > 0 then
+				drawRect("ui", sheetKey, left, top, w, h,
+					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
+					1, 1, 1, a)
+				stats.spellName = true
+			end
+		end
+	end
+
+	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
+	if dlgOn or SU.dialogueUiShown then
+		drawDialogueState(v)
+	end
+
+	finishDraws()
+
+	-- Hitbox dot (guarded so a steady player position does no API call).
+	local hpx, hpy = pl.x, pl.y
+	if SU.hitPlayerX ~= hpx or SU.hitPlayerY ~= hpy then
+		SU.hitPlayerX, SU.hitPlayerY = hpx, hpy
+		hitboxDot:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", PF_X + hpx - 2, -(PF_Y + hpy - 2))
+	end
+	if not SU.hitboxShown then
+		SU.hitboxShown = true
+		hitboxDot:Show()
+	end
+
+	-- Boss health bar and labels (guarded so unchanged frames do no
+	-- SetWidth/SetText/format work).
+	local hc = SU.hudCache
+	local boss
+	for _, b in pairs(sim.bosses) do
+		if not b._dead then boss = b; break end
+	end
+	if boss and (boss.maxLife or 0) > 0 then
+		local frac = clamp((boss.life or 0) / boss.maxLife, 0, 1)
+		if not SU.bossTrackShown then SU.bossTrackShown = true; bossTrack:Show() end
+		if not SU.bossFillShown then SU.bossFillShown = true; bossFill:Show() end
+		local width = math.max(1, (PF_W - 72) * frac)
+		if hc.bossWidth ~= width then
+			hc.bossWidth = width
+			bossFill:SetWidth(width)
+		end
+		local pct = math.floor(frac * 100 + 0.5)
+		if hc.bossPct ~= pct or not hc.bossShown then
+			hc.bossPct, hc.bossShown = pct, true
+			setText(hud.boss, string.format("BOSS  %d%%", pct))
+			hudUpdates = hudUpdates + 1
+			P.hudFormats = P.hudFormats + 1
+		end
+	else
+		if SU.bossTrackShown then SU.bossTrackShown = false; bossTrack:Hide() end
+		if SU.bossFillShown then SU.bossFillShown = false; bossFill:Hide() end
+		hc.bossWidth, hc.bossPct = nil, nil
+		if hc.bossShown then
+			hc.bossShown = false
+			setText(hud.boss, "")
+			hudUpdates = hudUpdates + 1
+		end
+	end
+	local spellActive = sim.spellcardActive
+	local spellSeconds = sim.spellcardSecondsRemaining or 0
+	local msgActive = sim.msgActive
+	local finalBoss = sim.timelineIndex > #sim.timeline and #sim.enemies > 0
+	if hc.spellActive ~= spellActive or hc.spellSeconds ~= spellSeconds
+		or hc.spellMsg ~= msgActive or hc.spellFinal ~= finalBoss then
+		hc.spellActive, hc.spellSeconds = spellActive, spellSeconds
+		hc.spellMsg, hc.spellFinal = msgActive, finalBoss
+		local spell = ""
+		if spellActive then
+			spell = string.format("SPELL CARD  %ds", spellSeconds)
+		elseif msgActive then
+			spell = "DIALOGUE"
+		elseif finalBoss then
+			spell = "FINAL BOSS"
+		end
+		setText(hud.spell, spell)
+		hudUpdates = hudUpdates + 1
+		if spellActive then P.hudFormats = P.hudFormats + 1 end
+	end
+
+	-- HUD values: format strings only when the underlying values change
+	-- (previously every rendered frame re-ran formatScore/string.format even
+	-- though setText discarded the result).
+	local score = sim.score
+	if hc.score ~= score then
+		hc.score = score
+		setText(hud.score, formatScore(score))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local high = sim.highScore
+	if hc.high ~= high then
+		hc.high = high
+		setText(hud.high, "High " .. formatScore(high))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local lives, bombs = pl.lives, pl.bombs
+	if hc.lives ~= lives or hc.bombs ~= bombs then
+		hc.lives, hc.bombs = lives, bombs
+		setText(hud.lives, string.format("Lives %d   Bombs %d", lives, bombs))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local power = sim.power
+	if hc.power ~= power then
+		hc.power = power
+		setText(hud.power, string.format("Power %d / 128", power))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+	local graze, items = sim.graze, sim.itemsCollected
+	if hc.graze ~= graze or hc.items ~= items then
+		hc.graze, hc.items = graze, items
+		setText(hud.graze, string.format("Graze %d   Items %d", graze, items))
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
+
+	-- Per-frame deterministic HUD update counter; perf deltas are resolved
+	-- lazily in Play._GetRenderStats from the start snapshots stored above.
+	stats.hudUpdates = hudUpdates
+	P.frames = P.frames + 1
+	if phase == "playing" and SU.fps.tickerShown then
+		SU.fps.frames = SU.fps.frames + 1
+	end
+	local tb = SU.bgTotals
+	tb[1] = tb[1] + stats.bgCells
+	tb[2] = tb[2] + stats.bgDrawn
+	tb[3] = tb[3] + stats.bgFogAdd
+	tb[4] = tb[4] + bgInfo.coarsened
+	tb[5] = tb[5] + bgInfo.dropped
+	tb[6] = tb[6] + bgInfo.refined
+	tb[7] = tb[7] + bgInfo.culled
+	tb[8] = tb[8] + bgInfo.instancesCulled
+	lastRenderStats = stats
+end
+
 function Play.Render()
 	if not frame or not view then return end
 	if not sim or not combat then
@@ -9992,9 +10379,16 @@ function Play.Render()
 		setText(hud.spell, "")
 		return
 	end
+	-- Local aliases for the module tables used repeatedly below (avoids an
+	-- upvalue load before each table access on the hot path).
+	local SU = SU
+	local sim = sim
+	local combat = combat
+	local Bg = Bg
+	local Combat = Combat
 	local v = advanceVisuals()
 	if not v then return end
-	if SU.hudVisibleWanted ~= true or SU.hudVisibleApplied ~= true then
+	if SU.hudVisibleApplied ~= true then
 		SU.setHudVisible(true)
 	end
 	local dlg = v.dialogue
@@ -10004,8 +10398,8 @@ function Play.Render()
 		stepDialogueState(v)
 	end
 	local pl = sim.player
+	local pstate = pl.state
 	local P = SU.perf
-	local hudUpdates = 0
 	-- Reuse the render stats table across frames (0.52.0): it has ~45 fields
 	-- (~3 KB/frame of steady allocation churn when recreated). Every field is
 	-- reset to the same defaults as the old per-frame table literal. Perf
@@ -10025,7 +10419,7 @@ function Play.Render()
 	stats.bgFogged = 0
 	stats.bgFogAdd = 0
 	stats.spellBackground = false
-	stats.sfxPlayed = v.sfxPlayed or 0
+	stats.sfxPlayed = v.sfxPlayed
 	stats.spellName = false
 	stats.spellPortrait = false
 	stats.spellBar = false
@@ -10036,40 +10430,27 @@ function Play.Render()
 	stats.dialogue = not not (sim.msgActive and v.dialogue and v.dialogue.active)
 
 	-- Source clear colour is the stage sky/fog colour (dark indigo at start).
-	local fogPacked = v.bg.fogColor
+	local bgv = v.bg
+	local fogPacked = bgv.fogColor
 	if bgFill._fog ~= fogPacked then
 		bgFill._fog = fogPacked
-		bgFill:SetColorTexture(v.bg.fogR / 255, v.bg.fogG / 255, v.bg.fogB / 255, 1)
+		bgFill:SetColorTexture(bgv.fogR / 255, bgv.fogG / 255, bgv.fogB / 255, 1)
 	end
-	local fogR = v.bg.fogR / 255
-	local fogG = v.bg.fogG / 255
-	local fogB = v.bg.fogB / 255
 
 	-- Stage 1 STD background (perspective-projected, axis-aligned quads).
-	local quads = Bg.CollectQuads(v.bg, v.bgQuads)
+	local quads = Bg.CollectQuads(bgv, v.bgQuads)
 	local qn = #quads
 	stats.bgVisible = qn
 	stats.bgCells = qn
 	local bgInfo = Bg.lastStats
-	stats.bgCoarsened = bgInfo.coarsened
-	stats.bgDropped = bgInfo.dropped
-	stats.bgRefined = bgInfo.refined
-	stats.bgCulled = bgInfo.culled
-	stats.bgInstCulled = bgInfo.instancesCulled
-	stats.bgBudget = Bg.CELL_BUDGET
-	stats.bgTolerance = Bg.CELL_TOLERANCE
-	stats.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
-	SU.drawBackgroundCells(quads, stats, fogR, fogG, fogB)
+	stats._bgInfo = bgInfo
+	SU.drawBackgroundCells(quads, stats, bgv)
 
 	-- Spellcard declaration background (eff01 cloud tiled over the playfield).
-	if sim.spellcardActive and v.spellVM and v.spellVM.visible then
-		local vm = v.spellVM
-		local alpha = vm.a / 255
-		if alpha > 0.001 then
-			drawTiled("bg", v.fxCloudSheet or "fx_cloud", v.effectsKey or "effects",
-				0, 0, PF_W, PF_H, vm.uvx, vm.uvy,
-				vm.r / 255, vm.g / 255, vm.b / 255, alpha, vm.blendAdd)
-			stats.spellBackground = true
+	if sim.spellcardActive then
+		local svm = v.spellVM
+		if svm and svm.visible then
+			SU.drawSpellCloud(v, svm, stats)
 		end
 	end
 
@@ -10078,7 +10459,7 @@ function Play.Render()
 	-- instead of repeating the lookup chain for every item (0.52.0).
 	local itemsN = 0
 	local itemEpoch = SU.sheetEpoch
-	if #combat.items > 0 and v.itemResolveEpoch ~= itemEpoch then
+	if v.itemResolveEpoch ~= itemEpoch and #combat.items > 0 then
 		v.itemResolveEpoch = itemEpoch
 		if SU.drawSheetValid["bullets"] then
 			v.itemPool = getPool("bullet", "bullets")
@@ -10108,13 +10489,14 @@ function Play.Render()
 			v.itemFile = nil
 			v.itemInfos = nil
 		end
+		v.itemPid = v.itemPool and v.itemPool.id
 	end
+	if not SU.itemFrameHit(v, combat) then
 	local itemPool = v.itemPool
-	local itemPid = itemPool and itemPool.id
+	local itemPid = v.itemPid
 	local itemStartCount = itemPid and drawCounts[itemPid] or 0
 	local itemsList = combat.items
 	local itemsLen = #itemsList
-	if not SU.itemFrameHit(v, combat, stats, drawCounts, itemPid, itemStartCount, itemsLen) then
 	local itemInfos = v.itemInfos
 	local itemItems = itemPool and itemPool.items
 	local itemLayer = itemPool and itemPool.layer
@@ -10223,7 +10605,7 @@ function Play.Render()
 	if itemPointUpdates > 0 then itemPerf.pointUpdates = itemPerf.pointUpdates + itemPointUpdates end
 	stats.items = itemsN
 	if itemCap then
-		SU.itemFrameEnd(v, combat, stats, drawCounts, itemPid, itemStartCount, itemsLen, itemsN, itemCount)
+		SU.itemFrameEnd(v, combat, itemPid, itemStartCount, itemsLen, itemsN, itemCount)
 	end
 	end
 
@@ -10254,13 +10636,13 @@ function Play.Render()
 	-- focus option orbs.
 	if not pl.gameOver then
 		local opts
-		if pl.state == Combat.PLAYER_STATE_SPAWNING then
+		if pstate == Combat.PLAYER_STATE_SPAWNING then
 			local f = clamp((pl.stateTimer or 0) / 30, 0, 1)
 			opts = { scaleX = f, scaleY = 2 * (1 - f) + 1, alpha = f, add = true }
-		elseif pl.state == Combat.PLAYER_STATE_DEAD then
+		elseif pstate == Combat.PLAYER_STATE_DEAD then
 			local f = clamp((pl.stateTimer or 0) / 30, 0, 1)
 			opts = { scaleX = 1 - f, scaleY = 3 * f + 1, alpha = 1 - f, add = true }
-		elseif pl.state == Combat.PLAYER_STATE_INVULNERABLE then
+		elseif pstate == Combat.PLAYER_STATE_INVULNERABLE then
 			local t = pl.stateTimer or 0
 			if t > 0 and (t % 8) < 2 then
 				opts = { flash = true, add = true }
@@ -10273,7 +10655,7 @@ function Play.Render()
 		end
 		stats.player = true
 		if pl.optionState ~= Combat.OPTION_HIDDEN
-			and (pl.state == Combat.PLAYER_STATE_ALIVE or pl.state == Combat.PLAYER_STATE_INVULNERABLE) then
+			and (pstate == Combat.PLAYER_STATE_ALIVE or pstate == Combat.PLAYER_STATE_INVULNERABLE) then
 			local o1, o2 = pl.optionPosition[1], pl.optionPosition[2]
 			drawVMDef("entity", v.orbs[1], o1.x, o1.y)
 			drawVMDef("entity", v.orbs[2], o2.x, o2.y)
@@ -10299,13 +10681,13 @@ function Play.Render()
 	end
 	stats.playerBullets = playerBulletsN
 
-	SU.drawLasers(v, combat, stats, drawCounts, SU.sheetEpoch)
+	local sheetEpoch = SU.sheetEpoch
+	SU.drawLasers(v, combat, stats, drawCounts, sheetEpoch)
 
 	-- Enemy bullets (template scripts/sprites, spawn-effect states 2..4 and
 	-- donut fade state 5 driven by per-bullet ANM VMs).
 	local pool = combat.enemyBullets
 	local templates = v.templates
-	local sheetEpoch = SU.sheetEpoch
 	local dc = drawCounts
 	-- Resolve all bullet template sheet pools once per sheet epoch (0.55.0):
 	-- removes per-bullet pool/epoch checks from the dense bullet loop.
@@ -10323,16 +10705,22 @@ function Play.Render()
 				end
 			end
 		end
+		local t0, t9 = templates[0], templates[9]
+		local mp = t0 and t0.pool
+		local fp = t9 and t9.pool
+		local fid = fp and fp.id
+		if fid == (mp and mp.id) then fid = nil end
+		v.bfMainPool, v.bfMainId = mp, mp and mp.id
+		v.bfFxPool, v.bfFxId = fp, fid
 	end
 	local poolN = #pool
-	local mainPool = templates[0] and templates[0].pool
-	local mainId = mainPool and mainPool.id
-	local fxPool = templates[9] and templates[9].pool
-	local fxId = fxPool and fxPool.id
-	if fxId == mainId then fxId = nil end
+	if not SU.bulletFrameHit(v, templates, pool, poolN) then
+	local mainPool = v.bfMainPool
+	local mainId = v.bfMainId
+	local fxPool = v.bfFxPool
+	local fxId = v.bfFxId
 	local mainCount = mainId and dc[mainId] or 0
 	local fxCount = fxId and dc[fxId] or 0
-	if not SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fxPool, mainCount, fxCount, sheetEpoch, stats, dc) then
 	local defaultTemplate = templates[0]
 	local halfPiMinus = PI * 0.5
 	local maxX, maxY = PF_W + 64, PF_H + 64
@@ -10547,6 +10935,7 @@ function Play.Render()
 	if fxId then dc[fxId] = fxCount end
 	stats.enemyBullets = enemyBulletsN
 	SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId, fxId, mainPool, fxPool, mainCount, fxCount, sheetEpoch, enemyBulletsN, stats, dc, hasNonFast, usedOtherPool)
+
 	end
 
 	-- Bomb viewport darkening (all four bombs) + shot-type sprites.
@@ -10627,251 +11016,7 @@ function Play.Render()
 		if SU.bombDarkShown then SU.bombDarkShown = false; bombDark:Hide() end
 	end
 
-	-- Spellcard orbit effects (ECL SPELLCARDEFFECT / Enemy::UpdateEffects).
-	local fxCount = 0
-	local tails = 0
-	local orbits = v.orbits
-	if #orbits > 0 then
-	for i = 1, #orbits do
-		local o = orbits[i]
-		local ovm = o.vm
-		if not ovm.finished then
-			drawVMDef("fx", ovm, o.pos1x, o.pos1y)
-			fxCount = fxCount + 1
-		end
-	end
-	end
-	-- Particles / effects (etama4 scripts + EffectManager callbacks).
-	local fxAdd, tailAdd = SU.drawFxList(v.fx)
-	fxCount = fxCount + fxAdd
-	tails = tails + tailAdd
-	stats.effects = fxCount
-	stats.tailParticles = tails
-
-	-- Player bullet collision animations (player00 script 96/97, source
-	-- Player::DrawBulletExplosions; additive 30/20-tick fade).
-	local collisionsN = 0
-	local collisions = v.collisions
-	if collisions and #collisions > 0 then
-		for i = 1, #collisions do
-			local c = collisions[i]
-			if not c.vm.finished then
-				drawVMDef("fx", c.vm, c.x, c.y)
-				collisionsN = collisionsN + 1
-			end
-		end
-	end
-	stats.collisions = collisionsN
-
-	-- Declaration portraits first, then the source front.anm name-bar
-	-- backgrounds + text banners in Gui::DrawStageElements order:
-	-- playerSpellcardPortrait, enemySpellcardPortrait, bomb background+name,
-	-- enemy spellcard background+name.
-	if v.bombPortraitVM and v.bombPortraitVM.visible then
-		drawVM("ui", v.bombPortraitVM, v.bombPortraitVM.posX - PF_X,
-			v.bombPortraitVM.posY - PF_Y, nil)
-		stats.bombPortrait = true
-	end
-	if v.spellPortraitVM and v.spellPortraitVM.visible then
-		drawVM("ui", v.spellPortraitVM, v.spellPortraitVM.posX - PF_X,
-			v.spellPortraitVM.posY - PF_Y, nil)
-		stats.spellPortrait = true
-	end
-
-	-- Player bomb declaration background + left-aligned name
-	-- (Gui::ShowBombNamePortrait; front.anm script 23 sprite 21 with the
-	-- source pos.x/scaleX override).
-	if v.bombNameVM and v.bombNameVM.visible and v.bombNameCell then
-		local vm = v.bombNameVM
-		local cell = v.bombNameCell
-		local len = v.bombNameBarLength or 0
-		local bgVM = v.bombBgVM
-		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
-			bgVM.posX = vm.posX + len * 16 / 15 / 2 - 128 - 16
-			bgVM.posY = vm.posY
-			bgVM.scaleX = len / 14
-			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
-			stats.bombBar = true
-		end
-		local a = vm.a / 255
-		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
-			local sheets = stageSheets()
-			local sheet, sheetKey = textSheetForCell(sheets, cell)
-			local texW = sheet and sheet.width or SPRITE_SHEET
-			local texH = sheet and sheet.height or SPRITE_SHEET
-			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
-			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
-			local left = cx - 128 * vm.scaleX
-			local top = cy - h / 2
-			if w > 0 and h > 0 then
-				drawRect("ui", sheetKey, left, top, w, h,
-					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
-					1, 1, 1, a)
-				stats.bombName = true
-			end
-		end
-	end
-
-	-- Enemy spellcard background + right-aligned name (Gui::ShowSpellcard;
-	-- front.anm script 24 sprite 22 with the source pos.x/scaleX override).
-	if v.spellNameVM and v.spellNameVM.visible and v.spellNameCell then
-		local vm = v.spellNameVM
-		local cell = v.spellNameCell
-		local len = v.spellNameBarLength or 0
-		local bgVM = v.spellBgVM
-		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
-			bgVM.posX = vm.posX + 128 - len * 16 / 15 / 2
-			bgVM.posY = vm.posY
-			bgVM.scaleX = len / 14
-			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
-			stats.spellBar = true
-		end
-		local a = vm.a / 255
-		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
-			local sheets = stageSheets()
-			local sheet, sheetKey = textSheetForCell(sheets, cell)
-			local texW = sheet and sheet.width or SPRITE_SHEET
-			local texH = sheet and sheet.height or SPRITE_SHEET
-			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
-			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
-			local left = cx + 128 * vm.scaleX - w
-			local top = cy - h / 2
-			if w > 0 and h > 0 then
-				drawRect("ui", sheetKey, left, top, w, h,
-					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
-					1, 1, 1, a)
-				stats.spellName = true
-			end
-		end
-	end
-
-	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
-	if dlgOn or SU.dialogueUiShown then
-		drawDialogueState(v)
-	end
-
-	finishDraws()
-
-	-- Hitbox dot (guarded so a steady player position does no API call).
-	local hdx, hdy = PF_X + pl.x - 2, PF_Y + pl.y - 2
-	if SU.hitDotX ~= hdx or SU.hitDotY ~= hdy then
-		SU.hitDotX, SU.hitDotY = hdx, hdy
-		hitboxDot:SetPoint("TOPLEFT", uiLayer, "TOPLEFT", hdx, -hdy)
-	end
-	if not SU.hitboxShown then
-		SU.hitboxShown = true
-		hitboxDot:Show()
-	end
-
-	-- Boss health bar and labels (guarded so unchanged frames do no
-	-- SetWidth/SetText/format work).
-	local hc = SU.hudCache
-	local boss
-	for _, b in pairs(sim.bosses) do
-		if not b._dead then boss = b; break end
-	end
-	if boss and (boss.maxLife or 0) > 0 then
-		local frac = clamp((boss.life or 0) / boss.maxLife, 0, 1)
-		if not SU.bossTrackShown then SU.bossTrackShown = true; bossTrack:Show() end
-		if not SU.bossFillShown then SU.bossFillShown = true; bossFill:Show() end
-		local width = math.max(1, (PF_W - 72) * frac)
-		if hc.bossWidth ~= width then
-			hc.bossWidth = width
-			bossFill:SetWidth(width)
-		end
-		local pct = math.floor(frac * 100 + 0.5)
-		if hc.bossPct ~= pct or not hc.bossShown then
-			hc.bossPct, hc.bossShown = pct, true
-			setText(hud.boss, string.format("BOSS  %d%%", pct))
-			hudUpdates = hudUpdates + 1
-			P.hudFormats = P.hudFormats + 1
-		end
-	else
-		if SU.bossTrackShown then SU.bossTrackShown = false; bossTrack:Hide() end
-		if SU.bossFillShown then SU.bossFillShown = false; bossFill:Hide() end
-		hc.bossWidth, hc.bossPct = nil, nil
-		if hc.bossShown then
-			hc.bossShown = false
-			setText(hud.boss, "")
-			hudUpdates = hudUpdates + 1
-		end
-	end
-	local spellActive = not not sim.spellcardActive
-	local spellSeconds = sim.spellcardSecondsRemaining or 0
-	local msgActive = not not sim.msgActive
-	local finalBoss = sim.timelineIndex > #sim.timeline and #sim.enemies > 0
-	if hc.spellActive ~= spellActive or hc.spellSeconds ~= spellSeconds
-		or hc.spellMsg ~= msgActive or hc.spellFinal ~= finalBoss then
-		hc.spellActive, hc.spellSeconds = spellActive, spellSeconds
-		hc.spellMsg, hc.spellFinal = msgActive, finalBoss
-		local spell = ""
-		if spellActive then
-			spell = string.format("SPELL CARD  %ds", spellSeconds)
-		elseif msgActive then
-			spell = "DIALOGUE"
-		elseif finalBoss then
-			spell = "FINAL BOSS"
-		end
-		setText(hud.spell, spell)
-		hudUpdates = hudUpdates + 1
-		if spellActive then P.hudFormats = P.hudFormats + 1 end
-	end
-
-	-- HUD values: format strings only when the underlying values change
-	-- (previously every rendered frame re-ran formatScore/string.format even
-	-- though setText discarded the result).
-	local score = sim.score or 0
-	if hc.score ~= score then
-		hc.score = score
-		setText(hud.score, formatScore(score))
-		hudUpdates = hudUpdates + 1
-		P.hudFormats = P.hudFormats + 1
-	end
-	local high = sim.highScore or 0
-	if hc.high ~= high then
-		hc.high = high
-		setText(hud.high, "High " .. formatScore(high))
-		hudUpdates = hudUpdates + 1
-		P.hudFormats = P.hudFormats + 1
-	end
-	local lives, bombs = pl.lives or 0, pl.bombs or 0
-	if hc.lives ~= lives or hc.bombs ~= bombs then
-		hc.lives, hc.bombs = lives, bombs
-		setText(hud.lives, string.format("Lives %d   Bombs %d", lives, bombs))
-		hudUpdates = hudUpdates + 1
-		P.hudFormats = P.hudFormats + 1
-	end
-	local power = sim.power or 0
-	if hc.power ~= power then
-		hc.power = power
-		setText(hud.power, string.format("Power %d / 128", power))
-		hudUpdates = hudUpdates + 1
-		P.hudFormats = P.hudFormats + 1
-	end
-	local graze, items = sim.graze or 0, sim.itemsCollected or 0
-	if hc.graze ~= graze or hc.items ~= items then
-		hc.graze, hc.items = graze, items
-		setText(hud.graze, string.format("Graze %d   Items %d", graze, items))
-		hudUpdates = hudUpdates + 1
-		P.hudFormats = P.hudFormats + 1
-	end
-
-	-- Per-frame deterministic HUD update counter; perf deltas are resolved
-	-- lazily in Play._GetRenderStats from the start snapshots stored above.
-	stats.hudUpdates = hudUpdates
-	P.frames = P.frames + 1
-	if phase == "playing" and SU.fps.tickerShown then
-		SU.fps.frames = SU.fps.frames + 1
-	end
-	P.bgCellsTotal = P.bgCellsTotal + stats.bgCells
-	P.bgDrawnTotal = P.bgDrawnTotal + stats.bgDrawn
-	P.bgFogAddTotal = P.bgFogAddTotal + stats.bgFogAdd
-	P.bgCoarsenedTotal = P.bgCoarsenedTotal + stats.bgCoarsened
-	P.bgDroppedTotal = P.bgDroppedTotal + stats.bgDropped
-	P.bgRefinedTotal = P.bgRefinedTotal + stats.bgRefined
-	P.bgCulledTotal = P.bgCulledTotal + stats.bgCulled
-	P.bgInstCulledTotal = P.bgInstCulledTotal + stats.bgInstCulled
-	lastRenderStats = stats
+	SU.renderTail(v, sim, pl, stats, P, bgInfo, dlgOn)
 end
 
 ------------------------------------------------------------------------ settings panel API
@@ -11458,6 +11603,17 @@ function Play._GetRenderStats()
 	local s = lastRenderStats
 	if s and s._pPoint ~= nil then
 		local P = SU.perf
+		local bi = s._bgInfo
+		if bi then
+			s.bgCoarsened = bi.coarsened
+			s.bgDropped = bi.dropped
+			s.bgRefined = bi.refined
+			s.bgCulled = bi.culled
+			s.bgInstCulled = bi.instancesCulled
+			s.bgBudget = Bg.CELL_BUDGET
+			s.bgTolerance = Bg.CELL_TOLERANCE
+			s.bgSubstepTolerance = Bg.SUBSTEP_TOLERANCE
+		end
 		s.hudFormats = P.hudFormats - s._pHud
 		s.textUpdates = P.textUpdates - s._pText
 		s.poolCreated = P.poolCreated - s._pPool
@@ -11474,14 +11630,27 @@ function Play._GetRenderStats()
 	end
 	return s
 end
-function Play._GetPerfMetrics() return SU.perf end
+function Play._GetPerfMetrics()
+	local p, tb = SU.perf, SU.bgTotals
+	p.bgCellsTotal = tb[1]
+	p.bgDrawnTotal = tb[2]
+	p.bgFogAddTotal = tb[3]
+	p.bgCoarsenedTotal = tb[4]
+	p.bgDroppedTotal = tb[5]
+	p.bgRefinedTotal = tb[6]
+	p.bgCulledTotal = tb[7]
+	p.bgInstCulledTotal = tb[8]
+	return p
+end
 function Play.ResetPerf()
 	for k, v in pairs(SU.perf) do
 		if type(v) == "number" then SU.perf[k] = 0 end
 	end
+	local tb = SU.bgTotals
+	for i = 1, 8 do tb[i] = 0 end
 end
 function Play.GetPerfSummary()
-	local p = SU.perf
+	local p = Play._GetPerfMetrics()
 	local f = p.frames > 0 and p.frames or 1
 	local g = SU.gc
 	local s = Play.GetGCState()

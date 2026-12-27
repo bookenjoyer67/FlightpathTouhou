@@ -46,11 +46,15 @@ end
 -- CollectQuads cache validates that single revision instead of reading every
 -- instance placement table each frame (0.78.0).
 local instanceWraps = setmetatable({}, { __mode = "k" })
+-- Shared background content revision (0.88.0): object/instance/scene changes
+-- all bump one counter so the CollectQuads cache validates a single value
+-- instead of three revision fields per frame.
+local bgContentRev = { n = 0 }
 
 local function wrapInstances(std)
 	local wrap = instanceWraps[std]
 	if wrap then return wrap end
-	local rev = { n = 0 }
+	local rev = bgContentRev
 	local list = {}
 	local insts = std.instances
 	if insts then
@@ -101,9 +105,60 @@ local function wrapObject(o, rev)
 	return o
 end
 
+-- Background camera/config watcher (0.88.0): camera position/facing/fog
+-- fields sit behind a revision-bump proxy (same mechanism as the play-window
+-- watchers) so the unchanged-frame CollectQuads cache validates a shared
+-- revision instead of comparing 17 raw scalar fields per frame. Direct
+-- assignments (Bg.Step interpolation, tests) still update the proxy state and
+-- bump the revision on value change; same-value writes keep the cache hit.
+local bgFieldRev = { n = 0 }
+local bgFogRev = { n = 0 }
+local bgCfgRev = { n = 0 }
+local BG_WATCH_FIELDS = {
+	posX = true, posY = true, posZ = true,
+	facingX = true, facingY = true, facingZ = true,
+	fogNear = true, fogFar = true,
+}
+local BG_FOG_FIELDS = { fogR = true, fogG = true, fogB = true }
+
+local function wrapBg(bg)
+	if bg._watched then return bg end
+	local state = {
+		posX = bg.posX, posY = bg.posY, posZ = bg.posZ,
+		facingX = bg.facingX, facingY = bg.facingY, facingZ = bg.facingZ,
+		fogNear = bg.fogNear, fogFar = bg.fogFar,
+		fogR = bg.fogR, fogG = bg.fogG, fogB = bg.fogB,
+	}
+	for k in pairs(state) do rawset(bg, k, nil) end
+	bg._watched = true
+	bg._rev = bgFieldRev
+	bg._fogRev = bgFogRev
+	setmetatable(bg, {
+		__index = state,
+		__newindex = function(t, k, v)
+			if BG_WATCH_FIELDS[k] then
+				local old = state[k]
+				if old ~= v then
+					state[k] = v
+					bgFieldRev.n = bgFieldRev.n + 1
+				end
+			elseif BG_FOG_FIELDS[k] then
+				local old = state[k]
+				if old ~= v then
+					state[k] = v
+					bgFogRev.n = bgFogRev.n + 1
+				end
+			else
+				rawset(t, k, v)
+			end
+		end,
+	})
+	return bg
+end
+
 function Bg.New(std, anmData)
 	local iwrap = wrapInstances(std)
-	local objRev = { n = 0 }
+	local objRev = bgContentRev
 	local bg = {
 		std = std,
 		script = std.script or {},
@@ -146,7 +201,7 @@ function Bg.New(std, anmData)
 		end
 		bg.objects[oi] = o
 	end
-	return bg
+	return wrapBg(bg)
 end
 
 local function updateObjects(bg)
@@ -166,7 +221,10 @@ local function updateObjects(bg)
 			if unfinished == 0 then o.active = false end
 		end
 	end
-	if stepped then bg._sceneRev = (bg._sceneRev or 0) + 1 end
+	if stepped then
+		bg._sceneRev = (bg._sceneRev or 0) + 1
+		bgContentRev.n = bgContentRev.n + 1
+	end
 end
 
 -- Stage::OnUpdate (the parts that affect the 2D background: camera path,
@@ -919,22 +977,12 @@ function Bg.CollectQuads(bg, out)
 	-- a cache hit skips buildCamera's sqrt/normalization work as well (0.58.0).
 	-- Config globals are compared raw (0.77.0) so a hit skips every tonumber/
 	-- floor/validation local used only for projection/emission.
+	if not bg._watched then wrapBg(bg) end
 	local cacheData = bg._cacheData
 	local cacheHit = out._bgOwner == bg and bg._cacheOut == out and cacheData ~= nil
 	if cacheHit then
-		if bg._cachePosX ~= bg.posX or bg._cachePosY ~= bg.posY or bg._cachePosZ ~= bg.posZ
-			or bg._cacheFacingX ~= bg.facingX or bg._cacheFacingY ~= bg.facingY
-			or bg._cacheFacingZ ~= bg.facingZ
-			or bg._cacheRawFogNear ~= bg.fogNear or bg._cacheRawFogFar ~= bg.fogFar
-			or bg._cacheRawBudget ~= Bg.CELL_BUDGET or bg._cacheRawTolerance ~= Bg.CELL_TOLERANCE
-			or bg._cacheRawSubstep ~= Bg.SUBSTEP_TOLERANCE or bg._cacheRawMaxSubGrid ~= Bg.MAX_SUBGRID
-			or bg._cacheRawMaxSubStrips ~= Bg.MAX_SUBSTRIPS or bg._cacheMaxStrips ~= Bg.MAX_STRIPS
-			or bg._cacheMaxGrid ~= Bg.MAX_GRID or bg._cacheNEAR ~= Bg.NEAR
-			or bg._cachePosCull ~= (Bg.QUAD_CULL ~= false)
-			or bg._cacheInstCull ~= (Bg.INSTANCE_CULL ~= false)
-			or bg._cacheSceneRev ~= (bg._sceneRev or 0)
-			or bg._cacheInstRev ~= bg._instRev.n
-			or bg._cacheObjRev ~= bg._objRev.n then
+		if bg._cacheRev ~= bg._rev.n or bg._cacheCfgRev ~= bgCfgRev.n
+			or bg._cacheContentRev ~= bgContentRev.n then
 			cacheHit = false
 		end
 	end
@@ -957,6 +1005,7 @@ function Bg.CollectQuads(bg, out)
 	local NEAR = Bg.NEAR
 	local positionCull = Bg.QUAD_CULL ~= false
 	local instanceCull = Bg.INSTANCE_CULL ~= false
+	local bgPosX, bgPosY, bgPosZ = bg.posX, bg.posY, bg.posZ
 	local fogNear = tonumber(bg.fogNear) or 200
 	local fogFar = tonumber(bg.fogFar) or 500
 	local CAM_ = CAM
@@ -992,9 +1041,9 @@ function Bg.CollectQuads(bg, out)
 		local obj = bg.objects[inst.id + 1]
 		if obj then
 			local ip = inst.pos
-			local ox = ip[1] - bg.posX
-			local oy = ip[2] - bg.posY
-			local oz = ip[3] - bg.posZ
+			local ox = ip[1] - bgPosX
+			local oy = ip[2] - bgPosY
+			local oz = ip[3] - bgPosZ
 			local instVx, instVy, instVz
 			if flatYaw then
 				local dz = oz - camEz
@@ -2622,20 +2671,40 @@ end
 	cacheData.instN = #(bg._instData or {})
 	bg._cacheOut = out
 	out._bgOwner = bg
-	bg._cachePosX, bg._cachePosY, bg._cachePosZ = bg.posX, bg.posY, bg.posZ
-	bg._cacheFacingX, bg._cacheFacingY, bg._cacheFacingZ = bg.facingX, bg.facingY, bg.facingZ
-	bg._cacheRawFogNear, bg._cacheRawFogFar = bg.fogNear, bg.fogFar
-	bg._cacheRawBudget, bg._cacheRawTolerance = Bg.CELL_BUDGET, Bg.CELL_TOLERANCE
-	bg._cacheRawSubstep = Bg.SUBSTEP_TOLERANCE
-	bg._cacheRawMaxSubGrid, bg._cacheRawMaxSubStrips = Bg.MAX_SUBGRID, Bg.MAX_SUBSTRIPS
-	bg._cacheMaxStrips, bg._cacheMaxGrid = maxStrips, maxGrid
-	bg._cacheNEAR = NEAR
-	bg._cachePosCull, bg._cacheInstCull = positionCull, instanceCull
-	bg._cacheSceneRev = bg._sceneRev or 0
-	bg._cacheInstRev = bg._instRev.n
-	bg._cacheObjRev = bg._objRev.n
+	bg._cacheRev = bg._rev.n
+	bg._cacheCfgRev = bgCfgRev.n
+	bg._cacheContentRev = bgContentRev.n
 	jobCount = jobCountL
 	return out
 end
+
+-- Background configuration watcher (0.88.0): tunables and cull switches live
+-- behind a revision-bump metatable on Bg so the CollectQuads cache hit checks
+-- one config revision instead of comparing 10 globals every frame. Reads and
+-- writes (Bg.CELL_BUDGET = ..., tests) behave exactly like the raw fields.
+local BG_CFG_FIELDS = {
+	CELL_BUDGET = true, CELL_TOLERANCE = true, SUBSTEP_TOLERANCE = true,
+	MAX_SUBGRID = true, MAX_SUBSTRIPS = true, MAX_STRIPS = true,
+	MAX_GRID = true, NEAR = true, INSTANCE_CULL = true, QUAD_CULL = true,
+}
+local bgCfgState = {}
+for k in pairs(BG_CFG_FIELDS) do
+	bgCfgState[k] = Bg[k]
+	rawset(Bg, k, nil)
+end
+setmetatable(Bg, {
+	__index = bgCfgState,
+	__newindex = function(t, k, v)
+		if BG_CFG_FIELDS[k] then
+			local old = bgCfgState[k]
+			if old ~= v then
+				bgCfgState[k] = v
+				bgCfgRev.n = bgCfgRev.n + 1
+			end
+		else
+			rawset(t, k, v)
+		end
+	end,
+})
 
 return Bg
