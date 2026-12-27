@@ -7118,19 +7118,25 @@ local function onGameOver()
 	if saveState.replay then finishReplay("Game over") return end
 	phase = "gameover"
 	local practice = saveState.practice == true
+	local campaign = saveState.campaign == true
 	local continued = (tonumber(sim and sim.continues) or 0) > 0
 	saveState.continued = continued
+	-- Continue is only allowed outside Campaign mode (or with practice set,
+	-- for any future combination): Campaign game over is final.
+	local canContinue = (not campaign) or practice
 	local db = rawget(_G, "FlightpathTouhouDB")
 	-- Snapshot the score/replay/leaderboard tables so choosing Continue can
 	-- roll back a provisional game-over finalize cleanly (no high score,
 	-- pscr, replay or broadcast from a continued run remains).
-	if T.CopyPlain and type(db) == "table" and type(db.play) == "table" then
+	if canContinue and T.CopyPlain and type(db) == "table" and type(db.play) == "table" then
 		saveState.gameOverRollback = {
 			scores = db.play.scores and T.CopyPlain(db.play.scores) or nil,
 			replays = db.play.replays and T.CopyPlain(db.play.replays) or nil,
 			leaderboard = db.play.leaderboard and T.CopyPlain(db.play.leaderboard) or nil,
 			highScore = sim and sim.highScore or nil,
 		}
+	else
+		saveState.gameOverRollback = nil
 	end
 	if T.Save and not practice then T.Save.Clear(db) end
 	Play.StopCapture()
@@ -7143,10 +7149,9 @@ local function onGameOver()
 		scoreResult = SU.disqualifiedScoreResult()
 		saveState.lastScoreResult = scoreResult
 	else
-		scoreResult = SU.recordRun({ deferBroadcast = true })
+		scoreResult = SU.recordRun(canContinue and { deferBroadcast = true } or nil)
 	end
 	local sid = stageInfo()
-	local campaign = saveState.campaign == true
 	local desc = string.format("Stage %d%s%s%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
 		sid, practice and " (Practice)" or "", campaign and " (Campaign)" or "",
 		continued and " (Continued)" or "",
@@ -7154,8 +7159,12 @@ local function onGameOver()
 	desc = desc .. SU.scoreResultLines(scoreResult)
 	showCard("GAME OVER", desc, "Try Again", false, true)
 	if SU.continueRunBtn then
-		SU.continueRunBtn:SetLabel("Continue (3 lives)")
-		SU.setMainCardState("continueRun", SU.continueRunBtn, true)
+		if canContinue then
+			SU.continueRunBtn:SetLabel("Continue (3 lives)")
+			SU.setMainCardState("continueRun", SU.continueRunBtn, true)
+		else
+			SU.setMainCardState("continueRun", SU.continueRunBtn, false)
+		end
 	end
 	refreshFooter()
 end
@@ -7165,6 +7174,9 @@ end
 -- records, clear the run save and mark the run continued/disqualified.
 function Play.Continue()
 	if phase ~= "gameover" or not sim or not combat or replayUI.mode == "play" then return false end
+	-- Continue is disallowed in Campaign mode unless practice is also set;
+	-- refusal leaves the Game Over card/finalized campaign state untouched.
+	if saveState.campaign == true and saveState.practice ~= true then return false end
 	if not sim.player or not sim.player.gameOver then return false end
 	if not (combat.continueRun) then return false end
 	local db = rawget(_G, "FlightpathTouhouDB")
@@ -7472,6 +7484,11 @@ local function newSimulation(opts)
 		if restored.continues ~= nil and (tonumber(restored.continues) or 0) > (tonumber(sim.continues) or 0) then
 			sim.continues = floor(tonumber(restored.continues) or 0)
 		end
+	end
+	if isCampaign and (tonumber(sim.continues) or 0) > 0 then
+		-- A continued run/state can never be a Campaign run.
+		sim, combat = nil, nil
+		return false
 	end
 	sim.input = {}
 	saveState.seed = seed
@@ -8590,7 +8607,7 @@ function Play.OnUpdate(elapsed)
 		if sim.player.gameOver then
 			if replayUI.mode == "play" then
 				local target = tonumber(replayUI.record and replayUI.record.continues) or 0
-				if (tonumber(sim.continues) or 0) < target and combat and combat.continueRun then
+				if saveState.campaign ~= true and (tonumber(sim.continues) or 0) < target and combat and combat.continueRun then
 					combat:continueRun()
 					accumulator = 0
 					break

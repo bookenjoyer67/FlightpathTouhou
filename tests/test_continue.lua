@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
 local Save, Replay, Checkpoint = T.Save, T.Replay, T.Checkpoint
-H.eq(T.VERSION, "0.92.0", "addon version")
+H.eq(T.VERSION, "0.93.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 local function readDb() return rawget(_G, "FlightpathTouhouDB") end
 local frame = Play._GetFrame()
@@ -267,6 +267,53 @@ do
 	H.eq(Play._GetPhase(), "clear", "resumed continued run clear")
 	H.eq(Scores.GetHighScore("ReimuA", "Normal"), 1000000, "resumed continued clear adds no high score")
 	Play.Close()
+end
+
+-- ---------------------------------------------------------- campaign continue refused (final game over)
+do
+	Settings.SetPractice(false)
+	Settings.SetCampaign(true)
+	Settings.SetExtraUnlocked(false)
+	Scores.Clear()
+	if T.Settings.SetEndingUnlocked then T.Settings.SetEndingUnlocked("stage6", false) end
+	Play.SetStage(1)
+	Play.Open()
+	Play.RefreshMenu()
+	Play._GetButtons().resume:Click()
+	H.eq(Play._GetPhase(), "playing", "campaign run started")
+	H.check(Play.IsCampaign(), "campaign flag active")
+	sim, combat = Play._GetSim(), Play._GetCombat()
+	env.step(1 / 60)
+	sim.score = 3456789
+	sim.guiScore = 3456789
+	sim.player.lives = 1
+	sim.player.gameOver = true
+	env.step(1 / 60)
+	H.eq(Play._GetPhase(), "gameover", "campaign game over")
+	local campButtons = Play._GetButtons()
+	H.check(not campButtons.continueRun:IsShown(), "campaign game over hides Continue button")
+	M.sentAddonMessages = {}
+	H.eq(Play.Continue(), false, "Play.Continue refuses in campaign mode")
+	H.eq(Play._GetPhase(), "gameover", "campaign phase stays gameover")
+	H.eq(sim.player.gameOver, true, "campaign player stays game over")
+	H.eq(sim.continues, 0, "campaign continues count stays 0")
+	H.eq(db.play.save, nil, "campaign game over leaves no run save")
+	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), 3456789, "campaign game over keeps campaign high score")
+	H.eq(Scores.GetHighScore("ReimuA", "Normal"), 1000000, "campaign game over does not touch Arcade table")
+	local campRec = Replay.GetLatest(readDb())
+	H.check(campRec ~= nil and campRec.campaign == true and campRec.reason == "gameover",
+		"campaign game over replay stays committed")
+	H.eq(campRec.continues, 0, "campaign game over replay has no continues")
+	env.step(0.2)
+	-- Continued campaign replay/save validation stays rejected.
+	local badRec = T.CopyPlain(campRec)
+	badRec.continues = 1
+	H.eq(Replay.Validate(badRec, function(id) return id >= 1 and id <= 7 end), nil,
+		"continued campaign replay rejected")
+	H.eq(Play.StartReplay(badRec), false, "continued campaign replay cannot start")
+	Play.Close()
+	Play.SetMode("arcade")
+	Settings.SetCampaign(false)
 end
 
 -- ---------------------------------------------------------- practice continue works, stays unranked

@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play = env.T, env.T.Play
-H.eq(T.VERSION, "0.92.0", "addon version")
+H.eq(T.VERSION, "0.93.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local MAIN_KEYS = {

@@ -535,6 +535,14 @@ function Scores.RecordRun(info)
 	local practice = info.practice and true or false
 	local campaign = info.campaign and true or false
 	if campaign and diff == "Extra" then campaign = false end
+	if info.continued == true or info.disqualified == true or (tonumber(info.continues) or 0) > 0 then
+		return {
+			shot = shot, difficulty = diff, stage = stage, score = score,
+			practice = practice, campaign = campaign, continued = true, disqualified = true,
+			pscrUpdated = false, pscrScore = 0,
+			highScore = 0, highRank = nil, highEntry = nil,
+		}
+	end
 	if not shot or not diff then
 		return {
 			shot = shot, difficulty = diff, stage = stage, score = score,

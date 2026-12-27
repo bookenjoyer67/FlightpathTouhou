@@ -109,6 +109,7 @@ local function validateFields(r, stageExists)
 	if campaign == nil then campaign = false end
 	if type(campaign) ~= "boolean" then return nil, "invalid campaign flag" end
 	if campaign and (stage > 6 or difficulty == 4) then return nil, "invalid campaign stage" end
+	if campaign and continues > 0 then return nil, "campaign save cannot be continued" end
 	local savedAt = r.savedAt
 	if savedAt == nil then savedAt = 0 end
 	if not isFiniteNumber(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end

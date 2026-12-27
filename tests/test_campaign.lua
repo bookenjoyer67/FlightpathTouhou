@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Scores, LB, Settings, Replay, Save =
 	env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings, env.T.Replay, env.T.Save
-H.eq(T.VERSION, "0.92.0", "addon version")
+H.eq(T.VERSION, "0.93.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 local function readDb() return rawget(_G, "FlightpathTouhouDB") end
 local function advance(seconds, dt)
@@ -329,7 +329,9 @@ H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), finalCampaignScore, "prac
 H.eq(LB.OnScoreRecorded({ practice = true, highEntry = { score = 9999999 }, stage = 1, difficulty = "Normal", score = 9999999 }), false,
 	"practice result cannot broadcast campaign")
 Settings.SetPractice(false)
--- Continued campaign cannot rank: record a continued campaign replay and check exclusion.
+-- Campaign game over is final: Continue is hidden/refused, score/replay/board
+-- finalize normally and no run save is written; continued campaign states are
+-- rejected everywhere.
 do
 	Scores.Clear()
 	Settings.SetExtraUnlocked(false)
@@ -338,45 +340,63 @@ do
 	Play.SetMode("campaign")
 	Play.RefreshMenu()
 	Play._GetButtons().resume:Click()
-	H.eq(Play._GetPhase(), "playing", "continued campaign run started")
+	H.eq(Play._GetPhase(), "playing", "campaign game over test run started")
 	sim, combat = Play._GetSim(), Play._GetCombat()
 	env.step(1 / 60)
+	sim.score = 5000000
+	sim.guiScore = 5000000
 	sim.player.lives = 1
 	sim.player.gameOver = true
 	env.step(1 / 60)
 	H.eq(Play._GetPhase(), "gameover", "campaign game over")
-	H.check(Play.Continue(), "campaign continue works")
-	sim, combat = Play._GetSim(), Play._GetCombat()
-	H.eq(sim.continues, 1, "campaign continue counted")
-	sim.score = 5000000
-	sim.guiScore = 5000000
-	-- Run through stages 1-6 continued (clear each stage).
-	for stage = 1, 6 do
-		sim = Play._GetSim()
-		sim.player.lives = 1
-		sim.player.bombs = 1
-		sim.power = 0
-		clearStageNow()
-		if stage < 6 then
-			H.eq(Play._GetPhase(), "clear", "continued campaign stage " .. stage .. " transition")
-			H.contains(Play._GetOverlayDesc(), "Continued - score does not count", "continued transition marked")
-			Play._GetButtons().resume:Click()
-			H.eq(Play._GetPhase(), "playing", "continued campaign advanced " .. stage)
-			sim = Play._GetSim()
-			H.eq(sim.continues, 1, "continue count carries to stage " .. (stage + 1))
-		end
-	end
-	H.eq(Play._GetPhase(), "clear", "continued campaign final clear")
-	H.contains(Play._GetOverlayDesc(), "Continued - score does not count", "continued campaign clear card marked")
-	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), 1000000, "continued campaign adds no campaign high score")
-	H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 0, "continued campaign not ranked")
-	H.eq(LB.OnScoreRecorded(Play._GetLastScoreResult()), false, "continued campaign result not broadcast")
-	H.eq(Settings.GetExtraUnlocked(), false, "continued campaign does not unlock Extra")
-	H.eq(Settings.GetEndingUnlocked("stage6"), false, "continued campaign does not unlock ending")
-	local contCampRec = Replay.GetLatest(readDb())
-	H.check(contCampRec ~= nil and contCampRec.campaign == true, "continued campaign replay recorded")
-	H.eq(contCampRec.continues, 1, "continued campaign replay continues count")
-	H.eq(LB.SyncOwnReplay(0, 1), nil, "continued campaign replay not synced")
+	H.check(not Play._GetButtons().continueRun:IsShown(), "campaign game over hides Continue button")
+	H.eq(Play.Continue(), false, "Play.Continue refuses in campaign")
+	H.eq(Play._GetPhase(), "gameover", "campaign phase stays gameover after refused Continue")
+	H.eq(sim.player.gameOver, true, "player stays game over after refused Continue")
+	H.eq(sim.continues, 0, "campaign game over never increments continues")
+	H.eq(db.play.save, nil, "campaign game over writes no run save")
+	H.contains(Play._GetOverlayDesc(), "(Campaign)", "campaign game over card marker")
+	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), 5000000, "campaign gameover records campaign high score")
+	H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 5000000, "campaign gameover ranked best")
+	H.eq(LB.OwnBestForStageDiff(0, 1), 5000000, "campaign gameover own campaign board best")
+	local rec = Replay.GetLatest(readDb())
+	H.check(rec ~= nil and rec.campaign == true, "campaign gameover commits campaign replay")
+	H.eq(rec.reason, "gameover", "campaign gameover replay reason")
+	H.eq(rec.continues, 0, "campaign replay has no continues")
+	-- Continued campaign records are rejected at validation/compact/start.
+	local badRec = T.CopyPlain(rec)
+	badRec.continues = 1
+	H.eq(Replay.Validate(badRec, function(id) return id >= 1 and id <= 7 end), nil,
+		"continued campaign replay rejected by Validate")
+	H.eq(Replay.EncodeCompact(badRec), nil, "continued campaign replay cannot encode compact")
+	local enc = Replay.EncodeCompact(rec)
+	H.check(enc ~= nil, "valid campaign replay encodes compact")
+	H.check(Replay.DecodeCompact(enc) ~= nil, "valid campaign replay decodes compact")
+	H.eq(Play.StartReplay(badRec), false, "StartReplay rejects continued campaign record")
+	-- Continued campaign saves/states are rejected.
+	local snap = Save.Capture(sim, {
+		stage = 1, difficulty = 1, character = 0, shot = 0, seed = 4660, reason = "checkpoint", campaign = true,
+	})
+	H.check(snap ~= nil, "campaign save snapshot valid")
+	local badSave = T.CopyPlain(snap)
+	badSave.continues = 1
+	H.eq(Save.Validate(badSave, function(id) return id >= 1 and id <= 7 end), nil,
+		"continued campaign save rejected")
+	sim.continues = 1
+	H.eq(Save.Capture(sim, {
+		stage = 1, difficulty = 1, character = 0, shot = 0, seed = 4660, reason = "checkpoint", campaign = true,
+	}), nil, "Save.Capture refuses continued campaign state")
+	sim.continues = 0
+	-- Defensive score guard: continued campaign results never rank.
+	local badResult = Scores.RecordRun({
+		shot = "ReimuA", difficulty = "Normal", stage = 1,
+		score = 9999999, campaign = true, continues = 1,
+	})
+	H.check(badResult ~= nil and badResult.disqualified == true and badResult.continued == true,
+		"continued campaign result disqualified")
+	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), 5000000, "continued campaign result adds no score")
+	H.eq(Scores.GetRankedCampaignBest("ReimuA", "Normal"), 5000000, "continued campaign result not ranked")
+	H.eq(LB.OnScoreRecorded(badResult), false, "continued campaign result not broadcast")
 	Play.Close()
 end
 
@@ -583,6 +603,9 @@ do
 	sim.player.gameOver = true
 	env.step(1 / 60)
 	H.eq(Play._GetPhase(), "gameover", "campaign game over")
+	H.check(not Play._GetButtons().continueRun:IsShown(), "campaign game over hides Continue")
+	H.eq(Play.Continue(), false, "campaign game over refuses Continue")
+	H.eq(Play._GetPhase(), "gameover", "campaign game over remains final")
 	H.contains(Play._GetOverlayDesc(), "(Campaign)", "campaign game over card marker")
 	H.eq(Scores.GetCampaignHighScore("ReimuA", "Normal"), 3456789, "campaign gameover records campaign high score")
 	H.eq(Scores.GetHighScore("ReimuA", "Normal"), 1000000, "campaign gameover does not touch Arcade table")
