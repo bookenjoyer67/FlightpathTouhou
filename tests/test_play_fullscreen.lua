@@ -1,15 +1,16 @@
 -- Fullscreen play-window layout (centered playfield + left character card +
 -- right stats panel): persistent play.playFullscreen (default off), Settings
 -- panel Fullscreen toggle + /fpttouhou fullscreen. Fullscreen centers the
--- 384x448 playfield horizontally at maximum height (full-height, aspect
--- preserved) with slim header/footer overlay bars. On wide screens the left
--- side region shows the selected character portrait (shared face sheet from
--- the data pack) plus name/shot/difficulty/bomb, and the right side region
--- shows the game stats and controls; on narrow/portrait/square screens both
--- become compact translucent cards over the centered playfield without
--- shrinking it. Menu cards and submenu panels are independently contain-
--- scaled between the bars. Windowed geometry is unchanged and restored
--- exactly on toggle-off; the setting persists across close/reopen/reload.
+-- 384x448 playfield inside the safe area between the slim header/footer
+-- bars (aspect preserved, horizontally centered, never overlapped by chrome).
+-- On wide screens the left side panel shows the selected character portrait
+-- (shared face sheet from the data pack) plus name/shot/difficulty/bomb, and
+-- the right side panel shows the game stats and controls, both inside the
+-- same safe area; on narrow/portrait/square screens both become compact
+-- translucent cards inside the centered playfield between the bars. Menu
+-- cards and submenu panels are independently contain-scaled between the
+-- bars. Windowed geometry is unchanged and restored exactly on toggle-off;
+-- the setting persists across close/reopen/reload.
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -22,7 +23,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.80.0", "addon version")
+H.eq(T.VERSION, "0.81.0", "addon version")
 local frame = Play._GetFrame()
 local win = Play._GetContentFrame()
 local backdrop = Play._GetLayoutBackdrop()
@@ -452,10 +453,11 @@ H.near(pf.height, PF_H * fs.playfieldScale, 1e-6, "fullscreen playfield height =
 H.near(pf.width, PF_W * fs.playfieldScale, 1e-6, "fullscreen playfield width = logical * scale")
 H.check(pf.width > oldPfW * 1.15, "fullscreen playfield wider than old combined-frame scale")
 H.check(pf.height > oldPfH * 1.15, "fullscreen playfield taller than old combined-frame scale")
-H.check(pf.height >= 0.88 * 900, "fullscreen playfield fills most of screen height")
-H.near(pf.height, 900, 1e-6, "fullscreen playfield fills full screen height")
-H.near(pf.width, 900 * PF_ASPECT, 1e-6, "fullscreen playfield width = height * 384/448")
-H.check(pf.width * pf.height >= 0.35 * 1600 * 900, "fullscreen playfield is a dominant screen portion")
+local safeAvail = 900 - fs.header.height - fs.footer.height
+H.check(pf.height >= 0.88 * safeAvail, "fullscreen playfield fills most of safe height")
+H.near(pf.height, safeAvail, 1e-6, "fullscreen playfield height equals safe area height")
+H.near(pf.width, safeAvail * PF_ASPECT, 1e-6, "fullscreen playfield width = safe height * 384/448")
+H.check(pf.width * pf.height >= 0.30 * 1600 * 900, "fullscreen playfield is a dominant screen portion")
 -- Centered horizontally: equal left/right gaps on the 16:9 screen.
 H.near(pf.left, (1600 - pf.width) / 2, 1e-6, "fullscreen playfield centered left gap")
 H.near(1600 - pf.right, pf.left, 1e-6, "fullscreen playfield equal left/right gaps")
@@ -465,8 +467,8 @@ assertInside(pf, fs.content, EPS, "playfield inside content root")
 H.near(view:GetWidth(), 640, 1e-9, "logical 640x480 view width unchanged in fullscreen")
 H.near(view:GetHeight(), 480, 1e-9, "logical 640x480 view height unchanged in fullscreen")
 H.near(view:GetScale(), fs.playfieldScale, 1e-9, "view uniform playfield scale applied")
--- Slim full-width header/footer bars overlay the screen edges instead of
--- reserving height from the playfield.
+-- Slim full-width header/footer bars occupy the screen edges; the playfield
+-- fits strictly inside the safe area between them with no overlap.
 H.near(fs.header.left, 0, 1e-9, "header left edge")
 H.near(fs.header.right, 1600, 1e-9, "header spans width")
 H.near(fs.header.top, 900, 1e-9, "header at screen top")
@@ -476,12 +478,12 @@ H.near(fs.footer.bottom, 0, 1e-9, "footer at screen bottom")
 H.check(fs.header.height <= 0.04 * 900, "header bar slim")
 H.check(fs.footer.height <= 0.06 * 900, "footer bar slim")
 H.check(fs.header.height + fs.footer.height <= 0.09 * 900, "chrome bars steal little height")
-H.near(pf.top, fs.frame.top, 1e-6, "playfield reaches screen top behind overlay bar")
-H.near(pf.bottom, fs.frame.bottom, 1e-6, "playfield reaches screen bottom behind overlay bar")
-H.check(fs.header.bottom > pf.bottom and fs.header.top == pf.top,
-	"header overlay sits over top playfield edge")
-H.check(fs.footer.top < pf.top and fs.footer.bottom == pf.bottom,
-	"footer overlay sits over bottom playfield edge")
+H.check(pf.top <= fs.header.bottom + EPS, "playfield top at or below header bottom")
+H.check(pf.bottom >= fs.footer.top - EPS, "playfield bottom at or above footer top")
+assertNoOverlap(pf, fs.header, EPS, "playfield clears header bar")
+assertNoOverlap(pf, fs.footer, EPS, "playfield clears footer bar")
+H.near(pf.top, fs.header.bottom, 1e-6, "height-limited playfield starts at header bottom")
+H.near(pf.bottom, fs.footer.top, 1e-6, "height-limited playfield ends at footer top")
 H.eq(headerFrame:GetParent(), win, "header frame parent content root")
 H.eq(footerFrame:GetParent(), win, "footer frame parent content root")
 H.eq(hudFrame:GetParent(), win, "HUD frame parent content root")
@@ -498,12 +500,12 @@ local hudR = fs.hud
 local charR = fs.char
 H.near(charR.left, 0, 1e-6, "char panel reaches left screen edge")
 H.near(charR.right, pf.left, 1e-6, "char panel immediately adjacent to playfield")
-H.near(charR.top, 900, 1e-6, "char panel fills full screen height")
-H.near(charR.bottom, 0, 1e-6, "char panel reaches screen bottom")
+H.near(charR.top, fs.header.bottom, 1e-6, "char panel top at header bottom")
+H.near(charR.bottom, fs.footer.top, 1e-6, "char panel bottom at footer top")
 H.near(hudR.left, pf.right, 1e-6, "stats panel immediately adjacent to playfield")
 H.near(hudR.right, 1600, 1e-6, "stats panel reaches right screen edge")
-H.near(hudR.top, 900, 1e-6, "stats panel fills full screen height")
-H.near(hudR.bottom, 0, 1e-6, "stats panel reaches screen bottom")
+H.near(hudR.top, fs.header.bottom, 1e-6, "stats panel top at header bottom")
+H.near(hudR.bottom, fs.footer.top, 1e-6, "stats panel bottom at footer top")
 H.near(charR.width, hudR.width, 1e-6, "balanced equal side panel widths")
 H.near(pf.left, 1600 - pf.right, 1e-6, "equal left/right side widths")
 assertInside(hudR, fs.frame, EPS, "side stats panel inside screen")
@@ -511,11 +513,15 @@ assertInside(charR, fs.frame, EPS, "side char panel inside screen")
 assertNoOverlap(pf, hudR, EPS, "stats panel does not overlap playfield")
 assertNoOverlap(pf, charR, EPS, "char panel does not overlap playfield")
 assertNoOverlap(charR, hudR, EPS, "left/right panels do not overlap")
+assertNoOverlap(hudR, fs.header, EPS, "stats panel clears header")
+assertNoOverlap(hudR, fs.footer, EPS, "stats panel clears footer")
+assertNoOverlap(charR, fs.header, EPS, "char panel clears header")
+assertNoOverlap(charR, fs.footer, EPS, "char panel clears footer")
 H.near(hudFrame:GetScale(), fs.hudScale, 1e-9, "HUD frame scale applied")
 H.near(charFrame:GetScale(), fs.charScale, 1e-9, "char frame scale applied")
 H.check(hudFrame.textures[1] ~= nil, "HUD background texture exists")
 H.check(charFrame.textures[1] ~= nil, "char background texture exists")
-H.near(charR.height, 900, 1e-6, "char panel full height")
+H.near(charR.height, safeAvail, 1e-6, "char panel spans safe area height")
 assertAnchorGeometry(fs, "fullscreen 1600x900")
 assertHudLabelsInside(fs, "fullscreen 1600x900", false)
 assertCharPanel(fs, "fullscreen 1600x900", false)
@@ -702,7 +708,7 @@ local function assertFullscreenShape(w, h, label, opts)
 	H.near(pf2.width / pf2.height, PF_ASPECT, 1e-9, label .. ": playfield aspect preserved")
 	H.near(pf2.height, PF_H * st.playfieldScale, 1e-6, label .. ": playfield height scale")
 	H.near(pf2.width, PF_W * st.playfieldScale, 1e-6, label .. ": playfield width scale")
-	-- Playfield is always horizontally centered at maximum scale.
+	-- Playfield is always horizontally centered at maximum safe-area scale.
 	H.near(pf2.left, (w - pf2.width) / 2, 1e-6, label .. ": playfield horizontally centered")
 	H.near(w - pf2.right, pf2.left, 1e-6, label .. ": equal left/right playfield gaps")
 	H.check(pf2.left >= -EPS and (w - pf2.right) >= -EPS, label .. ": centered playfield fits width")
@@ -720,11 +726,19 @@ local function assertFullscreenShape(w, h, label, opts)
 	local oldW, oldH = PF_W * oldS, PF_H * oldS
 	H.check(pf2.width >= oldW * 1.10, label .. ": playfield much wider than 0.70.0 fullscreen")
 	H.check(pf2.height >= oldH * 1.10, label .. ": playfield much taller than 0.70.0 fullscreen")
-	-- Playfield maximised to the full screen (header/footer overlay, never
-	-- reserve height) while preserving the 384x448 aspect.
-	H.near(st.playfieldScale, math.min(h / PF_H, w / PF_W), 1e-9,
-		label .. ": playfield maximised independently of HUD and chrome")
-	H.near((pf2.top + pf2.bottom) / 2, h / 2, 1e-6, label .. ": playfield vertically centered")
+	-- The playfield fits strictly inside the safe area between the header and
+	-- footer bars, preserving the 384x448 aspect and centered both axes.
+	local avail2 = h - st.header.height - st.footer.height
+	H.near(st.playfieldScale, math.min(avail2 / PF_H, w / PF_W), 1e-9,
+		label .. ": playfield maximised inside safe area between bars")
+	H.check(pf2.top <= st.header.bottom + EPS, label .. ": playfield top below header bottom")
+	H.check(pf2.bottom >= st.footer.top - EPS, label .. ": playfield bottom above footer top")
+	assertNoOverlap(pf2, st.header, EPS, label .. ": playfield clears header")
+	assertNoOverlap(pf2, st.footer, EPS, label .. ": playfield clears footer")
+	H.near((pf2.top + pf2.bottom) / 2, (st.header.bottom + st.footer.top) / 2, 1e-6,
+		label .. ": playfield vertically centered in safe area")
+	H.near(pf2.top, (st.header.bottom + st.footer.top) / 2 + pf2.height / 2, 1e-6,
+		label .. ": playfield top centered in safe area")
 	if opts.overlayHud then
 		H.eq(st.hudOverlay, true, label .. ": narrow screen overlays compact HUD")
 		H.eq(st.charOverlay, true, label .. ": narrow screen overlays compact character card")
@@ -736,6 +750,12 @@ local function assertFullscreenShape(w, h, label, opts)
 		local char2 = st.char
 		assertInside(hud2, st.frame, EPS, label .. ": overlay HUD inside screen")
 		assertInside(char2, st.frame, EPS, label .. ": overlay char card inside screen")
+		assertInside(hud2, pf2, EPS, label .. ": overlay HUD inside playfield")
+		assertInside(char2, pf2, EPS, label .. ": overlay char card inside playfield")
+		assertNoOverlap(hud2, st.header, EPS, label .. ": overlay HUD clears header")
+		assertNoOverlap(hud2, st.footer, EPS, label .. ": overlay HUD clears footer")
+		assertNoOverlap(char2, st.header, EPS, label .. ": overlay char card clears header")
+		assertNoOverlap(char2, st.footer, EPS, label .. ": overlay char card clears footer")
 		H.check(hud2.width < pf2.width, label .. ": overlay HUD narrower than playfield")
 		H.check(char2.width < pf2.width, label .. ": overlay char card narrower than playfield")
 		H.check(hud2.height <= pf2.height, label .. ": overlay HUD fits inside playfield height")
@@ -777,30 +797,33 @@ local function assertFullscreenShape(w, h, label, opts)
 		assertNoOverlap(char2, hud2, EPS, label .. ": side panels no overlap")
 		assertInside(hud2, st.frame, EPS, label .. ": side stats inside screen")
 		assertInside(char2, st.frame, EPS, label .. ": side char inside screen")
-		H.near(pf2.height, h, 1e-6, label .. ": playfield fills full screen height")
-		H.check(pf2.width >= 0.85 * h * PF_ASPECT, label .. ": playfield width dominates screen height")
-		if w == 1920 and h == 1080 then
-			H.check(pf2.width >= 900, label .. ": playfield at least 900px wide at 1080p")
-			H.near(pf2.left, 497.14, 0.02, label .. ": playfield left 497.14 at 1080p")
-			H.near(pf2.right, 1422.86, 0.02, label .. ": playfield right 1422.86 at 1080p")
-			H.near(char2.width, 497.14, 0.02, label .. ": left char panel width at 1080p")
-			H.near(hud2.width, 497.14, 0.02, label .. ": right stats panel width at 1080p")
+		assertNoOverlap(hud2, st.header, EPS, label .. ": side stats clears header")
+		assertNoOverlap(hud2, st.footer, EPS, label .. ": side stats clears footer")
+		assertNoOverlap(char2, st.header, EPS, label .. ": side char clears header")
+		assertNoOverlap(char2, st.footer, EPS, label .. ": side char clears footer")
+		H.check(pf2.height <= avail2 + EPS, label .. ": playfield height fits safe area")
+		if st.playfieldScale == avail2 / PF_H then
+			H.near(pf2.height, avail2, 1e-6, label .. ": height-limited playfield fills safe height")
 		end
-		H.near(hud2.top, h, 1e-6, label .. ": side stats fills full screen height top")
-		H.near(hud2.bottom, 0, 1e-6, label .. ": side stats fills full screen height bottom")
-		H.near(char2.top, h, 1e-6, label .. ": side char fills full screen height top")
-		H.near(char2.bottom, 0, 1e-6, label .. ": side char fills full screen height bottom")
-		H.check(st.header.bottom > pf2.bottom and st.header.top == pf2.top,
-			label .. ": header overlay over top playfield edge")
-		H.check(st.footer.top < pf2.top and st.footer.bottom == pf2.bottom,
-			label .. ": footer overlay over bottom playfield edge")
+		H.check(pf2.width >= 0.85 * avail2 * PF_ASPECT, label .. ": playfield width dominates safe height")
+		if w == 1920 and h == 1080 then
+			H.check(pf2.width >= 860, label .. ": playfield at least 860px wide at 1080p")
+			H.near(pf2.left, 529.23, 0.02, label .. ": playfield left 529.23 at 1080p")
+			H.near(pf2.right, 1390.77, 0.02, label .. ": playfield right 1390.77 at 1080p")
+			H.near(char2.width, 529.23, 0.02, label .. ": left char panel width at 1080p")
+			H.near(hud2.width, 529.23, 0.02, label .. ": right stats panel width at 1080p")
+		end
+		H.near(hud2.top, st.header.bottom, 1e-6, label .. ": side stats top at header bottom")
+		H.near(hud2.bottom, st.footer.top, 1e-6, label .. ": side stats bottom at footer top")
+		H.near(char2.top, st.header.bottom, 1e-6, label .. ": side char top at header bottom")
+		H.near(char2.bottom, st.footer.top, 1e-6, label .. ": side char bottom at footer top")
 		local hudBg = hudFrame.textures[1]
 		H.check(hudBg ~= nil and hudBg.color ~= nil and hudBg.color[4] >= 0.85,
 			label .. ": side stats panel mostly opaque dark")
 		local charBg = charFrame.textures[1]
 		H.check(charBg ~= nil and charBg.color ~= nil and charBg.color[4] >= 0.85,
 			label .. ": side char panel mostly opaque dark")
-		-- Playfield is a large fraction of the screen.
+		-- Playfield is a large fraction of the safe screen area.
 		H.check(pf2.width * pf2.height >= 0.30 * w * h, label .. ": playfield area dominates")
 		H.eq(st.hudTwoColumn, false, label .. ": side stats panel single spread column")
 	end
@@ -944,12 +967,17 @@ for i = 1, #playShapes do
 	H.eq(stp.hudOverlay, false, label .. " playing: no HUD overlay")
 	H.eq(stp.charOverlay, false, label .. " playing: no char overlay")
 	H.eq(stp.hudTwoColumn, false, label .. " playing: single stats column")
-	H.near(stp.playfield.height, h, 1e-6, label .. " playing: full-height playfield")
+	local availP = h - stp.header.height - stp.footer.height
+	H.near(stp.playfield.height, availP, 1e-6, label .. " playing: safe-area-height playfield")
+	H.check(stp.playfield.top <= stp.header.bottom + EPS, label .. " playing: playfield below header")
+	H.check(stp.playfield.bottom >= stp.footer.top - EPS, label .. " playing: playfield above footer")
+	assertNoOverlap(stp.playfield, stp.header, EPS, label .. " playing: playfield clears header")
+	assertNoOverlap(stp.playfield, stp.footer, EPS, label .. " playing: playfield clears footer")
 	H.near(stp.playfield.left, (w - stp.playfield.width) / 2, 1e-6, label .. " playing: playfield centered")
 	H.near(w - stp.playfield.right, stp.playfield.left, 1e-6, label .. " playing: equal side gaps")
-	H.check(stp.playfield.width >= 0.85 * h * PF_ASPECT, label .. " playing: playfield width dominates")
+	H.check(stp.playfield.width >= 0.85 * availP * PF_ASPECT, label .. " playing: playfield width dominates")
 	if w == 1920 and h == 1080 then
-		H.check(stp.playfield.width >= 900, label .. " playing: playfield at least 900px wide at 1080p")
+		H.check(stp.playfield.width >= 860, label .. " playing: playfield at least 860px wide at 1080p")
 	end
 	H.near(stp.char.right, stp.playfield.left, 1e-6,
 		label .. " playing: char panel adjacent to playfield")
@@ -1015,9 +1043,18 @@ for i = 1, #narrowShapes do
 	H.eq(st.sideColumns, false, label .. ": side columns off")
 	H.eq(st.hudOverlay, true, label .. ": HUD overlay")
 	H.eq(st.charOverlay, true, label .. ": char overlay")
-	H.near(st.playfieldScale, math.min(h / PF_H, w / PF_W), 1e-9,
-		label .. ": playfield not shrunk for side cards")
+	local availN = h - st.header.height - st.footer.height
+	H.near(st.playfieldScale, math.min(availN / PF_H, w / PF_W), 1e-9,
+		label .. ": playfield scaled to safe area between bars")
 	H.near(st.playfield.left, (w - st.playfield.width) / 2, 1e-6, label .. ": playfield centered")
+	H.check(st.playfield.top <= st.header.bottom + EPS, label .. ": playfield below header")
+	H.check(st.playfield.bottom >= st.footer.top - EPS, label .. ": playfield above footer")
+	assertNoOverlap(st.playfield, st.header, EPS, label .. ": playfield clears header")
+	assertNoOverlap(st.playfield, st.footer, EPS, label .. ": playfield clears footer")
+	assertNoOverlap(st.char, st.header, EPS, label .. ": compact char clears header")
+	assertNoOverlap(st.char, st.footer, EPS, label .. ": compact char clears footer")
+	assertNoOverlap(st.hud, st.header, EPS, label .. ": compact HUD clears header")
+	assertNoOverlap(st.hud, st.footer, EPS, label .. ": compact HUD clears footer")
 	H.check(st.char.left >= st.playfield.left - EPS and st.char.right <= st.playfield.right + EPS,
 		label .. ": compact char card over playfield horizontally")
 	H.check(st.hud.left >= st.playfield.left - EPS and st.hud.right <= st.playfield.right + EPS,
@@ -1243,7 +1280,10 @@ local stFs = PlayFs._GetLayoutState()
 H.eq(stFs.fullscreen, true, "reload layout state fullscreen")
 assertInside(stFs.content, stFs.frame, 1e-6, "reload content inside UIParent")
 H.near(stFs.playfield.width / stFs.playfield.height, PF_ASPECT, 1e-9, "reload playfield aspect preserved")
-H.check(stFs.playfield.height >= 0.88 * 900, "reload playfield dominates screen height")
+local reloadAvail = 900 - stFs.header.height - stFs.footer.height
+H.check(stFs.playfield.height >= 0.88 * reloadAvail, "reload playfield dominates safe screen height")
+H.check(stFs.playfield.top <= stFs.header.bottom + EPS, "reload playfield below header")
+H.check(stFs.playfield.bottom >= stFs.footer.top - EPS, "reload playfield above footer")
 envFs.command("/fpttouhou fullscreen off")
 H.eq(envFs.T.Settings.GetPlayFullscreen(), false, "reload instance toggles off")
 H.check(not PlayFs.IsFullscreen(), "reload instance windowed after off")

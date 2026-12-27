@@ -3257,35 +3257,31 @@ function SU.layoutMetrics()
 			bars = { left = 0, right = 0, bottom = 0, top = 0 },
 		}
 	end
-	-- Fullscreen: slim header/footer chrome overlays sit on top of the
-	-- screen edges. The 384x448 playfield is maximised to the full screen
-	-- height and centered horizontally (1920x1080 -> 925.71x1080 px at
-	-- x=497.14), leaving two equal side regions. On wide screens the left
-	-- side region is the character identity panel (portrait + name + shot +
-	-- difficulty + bomb) and the right side region is the game-stats/help
-	-- panel, both filling the full side height. On narrow/portrait/square
-	-- screens where the side regions are tight, compact translucent
-	-- character and HUD cards overlay the top corners of the centered
-	-- playfield instead without shrinking it.
+	-- Fullscreen: slim header/footer chrome bars occupy the screen edges and
+	-- the 384x448 playfield fits strictly inside the safe area between them
+	-- (aspect preserved, never overlapped by the bars, horizontally centered).
+	-- The leftover left/right regions are the character identity panel (left)
+	-- and game-stats/help panel (right), vertically spanning the same safe
+	-- area. On narrow/portrait/square screens compact translucent character
+	-- and HUD cards sit inside the playfield between the bars.
 	local chromeScale = ph / 1080 * 0.78
 	if chromeScale < 0.62 then chromeScale = 0.62 end
 	if chromeScale > 1.25 then chromeScale = 1.25 end
 	chromeScale = floor(chromeScale * 1000 + 0.5) / 1000
 	local headerH = 34 * chromeScale
 	local footerH = 62 * chromeScale
-	-- Menu cards/submenu panels still fit between the chrome overlays.
 	local availH = ph - headerH - footerH
 	if availH < 1 then availH = 1 end
-	-- Playfield maximised to the full screen (aspect preserved) and centered
-	-- horizontally; never shrunk for side panels or chrome.
-	local pfScale = min(ph / PF_H, pw / PF_W)
+	-- Playfield fits between the chrome bars (aspect preserved) and is
+	-- centered horizontally and vertically inside the safe area.
+	local pfScale = min(availH / PF_H, pw / PF_W)
 	if pfScale <= 0 then pfScale = 0.0001 end
 	local pfW, pfH = PF_W * pfScale, PF_H * pfScale
 	local pfLeft = (pw - pfW) / 2
-	local pfTop = (ph - pfH) / 2
+	local pfTop = headerH + (availH - pfH) / 2
 	local pfRight = pfLeft + pfW
 	local sideW = pfLeft
-	local sideThreshold = max(120, 0.62 * 208 * pfScale)
+	local sideThreshold = max(120, 0.70 * 208 * pfScale)
 	local side = sideW >= sideThreshold
 	local hudLeft, hudTop, hudW, hudH, hudScale, hudOverlay, hudLogicalW, hudLogicalH
 	local charLeft, charTop, charW, charH, charScale, charOverlay, charLogicalW, charLogicalH
@@ -3293,23 +3289,24 @@ function SU.layoutMetrics()
 	if side then
 		hudOverlay = false
 		charOverlay = false
-		hudLeft = pw - sideW
-		hudTop = 0
 		if sideW < 1 then sideW = 1 end
 		local colScale = min(pfScale, sideW / 208)
 		if colScale <= 0 then colScale = 0.01 end
 		hudScale = colScale
 		charScale = colScale
+		-- Side panels span the safe area between header and footer bars.
+		hudLeft = pw - sideW
+		hudTop = headerH
 		hudW = sideW
-		hudH = ph
+		hudH = availH
 		hudLogicalW = sideW / colScale
-		hudLogicalH = ph / colScale
+		hudLogicalH = availH / colScale
 		charLeft = 0
-		charTop = 0
+		charTop = headerH
 		charW = sideW
-		charH = ph
+		charH = availH
 		charLogicalW = sideW / colScale
-		charLogicalH = ph / colScale
+		charLogicalH = availH / colScale
 	else
 		hudOverlay = true
 		charOverlay = true
@@ -3321,9 +3318,7 @@ function SU.layoutMetrics()
 		hudW = 208 * hudScale
 		hudH = 448 * hudScale
 		hudLeft = pfLeft + pfW - margin - hudW
-		-- Keep the compact overlay cards below the slim header bar (on
-		-- height-limited screens the playfield starts at y=0 under it).
-		local overlayTop = max(pfTop, headerH) + margin
+		local overlayTop = pfTop + margin
 		hudTop = overlayTop
 		charScale = hudScale
 		charLogicalW = 208
@@ -3409,16 +3404,13 @@ SU.applyHudLayout = function(m)
 		}
 		SU.layout.hudTwoColumn = false
 	else
-		-- Fullscreen side stats/help column: fill the full panel height with
-		-- balanced top/middle/bottom sections, vertically spread inside the
-		-- safe area between the slim header/footer overlays.
-		local colScale = m.hud.scale > 0 and m.hud.scale or 1
+		-- Fullscreen side stats/help column: balanced top/middle/bottom
+		-- sections spread inside the side panel (which already spans the
+		-- safe area between the header and footer bars).
 		local logicalW = m.hud.logicalW or 208
 		local logicalH = m.hud.logicalH or 448
-		local headerLogical = (m.header and m.header.height or 0) / colScale
-		local footerLogical = (m.footer and m.footer.height or 0) / colScale
-		local safeTop = headerLogical + 8
-		local safeBottom = logicalH - footerLogical - 8
+		local safeTop = 8
+		local safeBottom = logicalH - 8
 		if safeBottom < safeTop + 120 then safeBottom = safeTop + 120 end
 		local usable = safeBottom - safeTop
 		pad = logicalW >= 300 and 30 or 14
@@ -3499,10 +3491,9 @@ SU.applyCharLayout = function(m)
 	if m.charOverlay then
 		safeTop, safeBottom = 8, logicalH - 8
 	else
-		local headerLogical = (m.header and m.header.height or 0) / scale
-		local footerLogical = (m.footer and m.footer.height or 0) / scale
-		safeTop = headerLogical + 8
-		safeBottom = logicalH - footerLogical - 8
+		-- Side panel already spans the safe area between the chrome bars.
+		safeTop = 8
+		safeBottom = logicalH - 8
 	end
 	if safeBottom < safeTop + 160 then safeBottom = safeTop + 160 end
 	local usable = safeBottom - safeTop
