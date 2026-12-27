@@ -180,6 +180,9 @@ function Sim.New(eclData, opts)
 	-- Stage-clear results screen state (GuiImpl::finishedStage / stageScore).
 	self.stageResultsFinished = 0
 	self.stageScoreBonus = 0
+	-- Continue count for this run (0 = never continued). Continued runs are
+	-- disqualified from scores/leaderboards/Extra and ending unlocks.
+	self.continues = 0
 	-- EnemyManager::AddedCallback draws the initial random-item counters right
 	-- after GameManager resets generationCount at stage start (2 RNG calls).
 	self.randomItemSpawnIndex = 0

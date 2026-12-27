@@ -431,6 +431,11 @@ function SU.isReplayActive()
 	return saveState.replay == true or replayUI.mode == "play"
 end
 
+function SU.runContinued()
+	if sim and (tonumber(sim.continues) or 0) > 0 then return true end
+	return saveState.continued == true
+end
+
 -- Finish an in-progress peer-replay verification as unverified when the
 -- playback is abandoned (restart/stage switch/close) rather than reaching the
 -- end/clear/game-over result.
@@ -582,6 +587,7 @@ end
 function SU.saveSummaryLine(save)
 	local extra = ""
 	if save.state then extra = string.format("  -  Tick %d (mid-stage checkpoint)", floor(save.tick or 0)) end
+	if (tonumber(save.continues) or 0) > 0 then extra = extra .. "  -  Continued" end
 	return string.format("Stage %d  -  %s  -  %s  -  Score %s  Lives %d  Bombs %d  Power %d%s",
 		save.stage, saveDifficultyName(save), saveShotName(save), formatScore(save.score),
 		save.lives, save.bombs, save.power, extra)
@@ -633,8 +639,15 @@ end
 
 function SU.hudTag(sid)
 	local base = difficultyName(sid) .. "  -  " .. shotName()
-	if SU.isReplayActive() then return "Replay  -  " .. base end
-	if SU.practiceRunActive() then return "Practice  -  " .. base end
+	if SU.isReplayActive() then
+		if SU.runContinued() then return "Replay  -  Continued  -  " .. base end
+		return "Replay  -  " .. base
+	end
+	if SU.practiceRunActive() then
+		if SU.runContinued() then return "Practice  -  Continued  -  " .. base end
+		return "Practice  -  " .. base
+	end
+	if SU.runContinued() then return "Continued  -  " .. base end
 	return base
 end
 
@@ -725,13 +738,42 @@ function SU.scoreSummaryLines(sid, shot, diff)
 	return text
 end
 
-function SU.recordRun()
+function SU.disqualifiedScoreResult()
+	local sid = (stageData and stageData.id) or activeStageId or 1
+	local practice = saveState.practice == true
+	local shot = shotName(activeCharacter, activeShotType)
+	local diff = SU.diffKeyFor(sid)
+	local result = {
+		shot = shot, difficulty = diff, stage = sid,
+		score = floor(tonumber(sim and sim.score) or 0),
+		practice = practice, continued = true, disqualified = true,
+		pscrUpdated = false, pscrScore = 0,
+		highScore = 0, highRank = nil, highEntry = nil,
+	}
+	if T.Scores then
+		result.pscrScore = (sid >= 1 and sid <= 6 and diff ~= "Extra")
+			and (T.Scores.GetPscr(shot, sid, diff) or 0) or 0
+		if not practice then result.highScore = T.Scores.GetHighScore(shot, diff) or 0 end
+	end
+	return result
+end
+
+function SU.recordRun(opts)
 	if not sim or not T.Scores then return nil end
 	if saveState.replay then return nil end
 	if saveState.recorded then return saveState.lastScoreResult end
 	saveState.recorded = true
 	local sid = (stageData and stageData.id) or activeStageId or 1
 	local practice = saveState.practice == true
+	local continued = (tonumber(sim.continues) or 0) > 0
+	saveState.continued = continued or saveState.continued == true
+	if continued then
+		-- Continued runs are disqualified: no high score, no pscr update, no
+		-- leaderboard record or broadcast.
+		local result = SU.disqualifiedScoreResult()
+		saveState.lastScoreResult = result
+		return result
+	end
 	local result = T.Scores.RecordRun({
 		shot = shotName(activeCharacter, activeShotType),
 		difficulty = SU.diffKeyFor(sid),
@@ -744,14 +786,29 @@ function SU.recordRun()
 		sim.highScore = result.highScore
 	end
 	if result and T.Leaderboard and T.Leaderboard.OnScoreRecorded then
-		T.Leaderboard.OnScoreRecorded(result)
+		if opts and opts.deferBroadcast then
+			saveState.pendingBroadcast = result
+		else
+			T.Leaderboard.OnScoreRecorded(result)
+		end
 	end
 	saveState.lastScoreResult = result
 	return result
 end
 
+function SU.flushPendingBroadcast()
+	local result = saveState.pendingBroadcast
+	saveState.pendingBroadcast = nil
+	if result and T.Leaderboard and T.Leaderboard.OnScoreRecorded then
+		T.Leaderboard.OnScoreRecorded(result)
+	end
+end
+
 function SU.scoreResultLines(result)
 	if not result or not T.Scores then return "" end
+	if result.continued or result.disqualified then
+		return "\n\nContinued - score does not count."
+	end
 	local shot = result.shot or shotName(activeCharacter, activeShotType)
 	local diff = result.difficulty or SU.diffKeyFor(activeStageId)
 	local text = ""
@@ -4534,6 +4591,7 @@ function SU.mainCardWidgets()
 		resume = cardResume,
 		restart = cardRestart,
 		continue = cardContinue,
+		continueRun = SU.continueRunBtn,
 		endingCard = SU.endingUI.cardBtn,
 		close = cardClose,
 		stageLabel = stageSelectLabel,
@@ -4637,6 +4695,13 @@ local function buildOverlayWidgets(ov)
 	end)
 	cardContinue:SetPoint("CENTER", overlay, "CENTER", 0, L.secondY)
 	cardContinue:Hide()
+	-- Game Over card Continue button (revives in place with 3 lives; the
+	-- continued run is disqualified from ranking).
+	SU.continueRunBtn = makeButton(overlay, "Continue (3 lives)", L.secondW, L.secondH, "primary", function()
+		Play.Continue()
+	end)
+	SU.continueRunBtn:SetPoint("CENTER", overlay, "CENTER", 0, L.secondY)
+	SU.continueRunBtn:Hide()
 	SU.endingUI.cardBtn = makeButton(overlay, "View Ending", L.secondW, L.secondH, "primary", function()
 		local kind = SU.endingUI.availableKind or "stage6"
 		Play.OpenEnding(kind)
@@ -6589,6 +6654,7 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, sh
 		cardContinue:SetLabel("Resume Run")
 	end
 	SU.setMainCardState("continue", cardContinue, showContinue and true or false)
+	SU.setMainCardState("continueRun", SU.continueRunBtn, false)
 	SU.setMainCardState("endingCard", SU.endingUI.cardBtn, false)
 	SU.endingUI.availableKind = nil
 	if SU.menuBadge and phase == "menu" then
@@ -6759,6 +6825,7 @@ local function finishReplay(reason)
 		result.playerY = sim.player and sim.player.y
 		result.shotsFired = combat and combat.shotsFired or 0
 		result.practice = saveState.practice == true
+		result.continues = tonumber(sim.continues) or 0
 	end
 	local verification = nil
 	if verify then
@@ -6818,7 +6885,12 @@ local function finishReplay(reason)
 	phase = "menu"
 	local sid, shortName = stageInfo()
 	local desc = "Stage " .. sid .. " - " .. shortName .. " replay finished (" .. tostring(reason or "End of replay") .. ").\n"
-	if rec then desc = desc .. T.Replay.Describe(rec) .. "\n" end
+	if rec then
+		desc = desc .. T.Replay.Describe(rec) .. "\n"
+		if (tonumber(rec.continues) or 0) > 0 then
+			desc = desc .. "\nContinued - score does not count."
+		end
+	end
 	if result.score then
 		desc = desc .. string.format("\nFinal state: Score %s   Lives %d   Bombs %d   Tick %d",
 			formatScore(result.score), result.lives or 0, result.bombs or 0, result.ticks or 0)
@@ -6856,8 +6928,10 @@ function Play.Pause(reason, saveReason)
 	local sid = stageInfo()
 	local practice = saveState.practice == true
 	local isReplay = saveState.replay == true
+	local continued = SU.runContinued()
 	showCard(isReplay and "REPLAY PAUSED" or "PAUSED",
 		"Stage " .. sid .. (practice and " (Practice)" or "") .. (isReplay and " (Replay)" or "") ..
+		(continued and " (Continued)" or "") ..
 		"  -  " .. difficultyName(sid) .. "  -  " .. shotName() .. "\n\n" .. summaryText() .. "\n\n" ..
 		(isReplay and "Replay playback is paused." or (reason == "interrupted" and "Paused automatically after a frame hitch." or "The keyboard is released while paused.")),
 		"Resume", true, true)
@@ -6868,24 +6942,121 @@ local function onGameOver()
 	if saveState.replay then finishReplay("Game over") return end
 	phase = "gameover"
 	local practice = saveState.practice == true
-	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
+	local continued = (tonumber(sim and sim.continues) or 0) > 0
+	saveState.continued = continued
+	local db = rawget(_G, "FlightpathTouhouDB")
+	-- Snapshot the score/replay/leaderboard tables so choosing Continue can
+	-- roll back a provisional game-over finalize cleanly (no high score,
+	-- pscr, replay or broadcast from a continued run remains).
+	if T.CopyPlain and type(db) == "table" and type(db.play) == "table" then
+		saveState.gameOverRollback = {
+			scores = db.play.scores and T.CopyPlain(db.play.scores) or nil,
+			replays = db.play.replays and T.CopyPlain(db.play.replays) or nil,
+			leaderboard = db.play.leaderboard and T.CopyPlain(db.play.leaderboard) or nil,
+			highScore = sim and sim.highScore or nil,
+		}
+	end
+	if T.Save and not practice then T.Save.Clear(db) end
 	Play.StopCapture()
 	accumulator = 0
 	hideDialogue()
 	SU.commitReplay("gameover")
-	local scoreResult = SU.recordRun()
+	local scoreResult
+	if continued then
+		saveState.recorded = true
+		scoreResult = SU.disqualifiedScoreResult()
+		saveState.lastScoreResult = scoreResult
+	else
+		scoreResult = SU.recordRun({ deferBroadcast = true })
+	end
 	local sid = stageInfo()
-	local desc = string.format("Stage %d%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
-		sid, practice and " (Practice)" or "", difficultyName(sid), shotName(), summaryText())
+	local desc = string.format("Stage %d%s%s  -  %s  -  %s\n\n%s\n\nThe boss wins this time. Try again?",
+		sid, practice and " (Practice)" or "", continued and " (Continued)" or "",
+		difficultyName(sid), shotName(), summaryText())
 	desc = desc .. SU.scoreResultLines(scoreResult)
 	showCard("GAME OVER", desc, "Try Again", false, true)
+	if SU.continueRunBtn then
+		SU.continueRunBtn:SetLabel("Continue (3 lives)")
+		SU.setMainCardState("continueRun", SU.continueRunBtn, true)
+	end
 	refreshFooter()
+end
+
+-- Continue from the Game Over card: revive in place with 3 lives, keep the
+-- run's score/power/position/RNG, roll back provisional game-over score/replay
+-- records, clear the run save and mark the run continued/disqualified.
+function Play.Continue()
+	if phase ~= "gameover" or not sim or not combat or replayUI.mode == "play" then return false end
+	if not sim.player or not sim.player.gameOver then return false end
+	if not (combat.continueRun) then return false end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local rb = saveState.gameOverRollback
+	saveState.gameOverRollback = nil
+	saveState.pendingBroadcast = nil
+	if rb then
+		if rb.scores and type(db) == "table" and type(db.play) == "table" then
+			db.play.scores = rb.scores
+			if T.Scores and T.Scores.Ensure then T.Scores.Ensure(db) end
+		end
+		if rb.replays and type(db) == "table" and type(db.play) == "table" then
+			db.play.replays = rb.replays
+			if T.Replay and T.Replay.Ensure then T.Replay.Ensure(db) end
+		end
+		if rb.leaderboard and type(db) == "table" and type(db.play) == "table" then
+			db.play.leaderboard = rb.leaderboard
+			if T.Leaderboard and T.Leaderboard.Ensure then T.Leaderboard.Ensure(db) end
+		end
+		if rb.highScore ~= nil and sim then sim.highScore = rb.highScore end
+	end
+	if T.Save and saveState.practice ~= true then T.Save.Clear(db) end
+	if not combat:continueRun() then return false end
+	if replayUI.mode == "record" and replayUI.recorder then
+		replayUI.committed = false
+		replayUI.lastResult = nil
+		replayUI.recorder.continues = sim.continues or 0
+	end
+	saveState.recorded = false
+	saveState.lastScoreResult = nil
+	saveState.gameOverRollback = nil
+	saveState.continued = true
+	phase = "playing"
+	accumulator, clearTicks = 0, 0
+	overlay:Hide()
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
+	hideDialogue()
+	if not Play.StartCapture() then
+		phase = "paused"
+		showCard("PAUSED", "Could not capture the keyboard (are you in combat?).\n\nClick Resume when ready.", "Resume", true, true)
+		refreshFooter()
+		return true
+	end
+	SU.setHudVisible(true)
+	refreshStageLabels()
+	refreshFooter()
+	Play.Render()
+	return true
+end
+
+function Play.IsContinued()
+	return SU.runContinued()
+end
+
+function Play.GetContinueCount()
+	return floor(tonumber(sim and sim.continues) or 0)
 end
 
 local function onStageClear()
 	if saveState.replay then finishReplay("Stage clear") return end
 	phase = "clear"
 	local practice = saveState.practice == true
+	local continued = (tonumber(sim and sim.continues) or 0) > 0
+	saveState.continued = continued or saveState.continued == true
+	saveState.pendingBroadcast = nil
 	if T.Save and not practice then T.Save.Clear(rawget(_G, "FlightpathTouhouDB")) end
 	Play.StopCapture()
 	accumulator = 0
@@ -6893,7 +7064,7 @@ local function onStageClear()
 	if sim and sim.stageResultsFinished == 1 then sim:applyStageResultsBonus() end
 	local sid, shortName = stageInfo()
 	local justUnlocked = false
-	if not practice and sid == 6 and not SU.extraUnlocked() then
+	if not practice and not continued and sid == 6 and not SU.extraUnlocked() then
 		local diff = selectedDifficultyFor(sid)
 		if diff == 1 or diff == 2 or diff == 3 then
 			if T.Settings and T.Settings.SetExtraUnlocked then T.Settings.SetExtraUnlocked(true) end
@@ -6902,14 +7073,15 @@ local function onStageClear()
 	end
 	SU.commitReplay("clear")
 	local scoreResult = SU.recordRun()
-	-- Endings unlock after campaign clears of Stage 6 and Stage 7/Extra.
+	-- Endings unlock after non-practice, non-continued clears of Stage 6 and Stage 7/Extra.
 	local endingKind = nil
-	if not practice and sid >= 6 then
+	if not practice and not continued and sid >= 6 then
 		endingKind = (sid >= 7) and "extra" or "stage6"
 		if T.Settings and T.Settings.UnlockEnding then T.Settings.UnlockEnding(endingKind) end
 	end
-	local desc = string.format("%s cleared on %s (%s)!\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
-		shortName, difficultyName(sid), shotName(), summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0)
+	local desc = string.format("%s cleared on %s (%s)!%s\n\n%s\n\nSpell cards seen: %d   Enemies defeated: %d",
+		shortName, difficultyName(sid), shotName(), continued and " (Continued)" or "",
+		summaryText(), sim.spellcardCount or 0, (combat and combat.enemiesKilled) or 0)
 	if practice then
 		desc = desc .. "\n\nPractice clear - no saved run was changed and Extra is not unlocked in practice mode."
 	elseif justUnlocked then
@@ -6931,6 +7103,7 @@ end
 SU.captureProgress = function(reason)
 	if not sim or not combat then return nil end
 	if saveState.practice or saveState.replay then return nil end
+	if saveState.continued or (tonumber(sim.continues) or 0) > 0 then return nil end
 	if not (T.Save and T.Save.Capture) then return nil end
 	refreshStageData()
 	local snapshot = T.Save.Capture(sim, {
@@ -6966,6 +7139,7 @@ SU.commitReplay = function(reason)
 	if (sim.tick or 0) <= 0 then return nil end
 	local rec = T.Replay.Finish(replayUI.recorder, sim.tick, {
 		score = sim.score or 0,
+		continues = sim.continues or 0,
 		reason = reason or "unknown",
 		stageExists = SU.saveStageExists,
 	})
@@ -7028,11 +7202,17 @@ local function newSimulation(opts)
 			sim, combat = nil, nil
 			return false
 		end
+		if restored.continues ~= nil and (tonumber(restored.continues) or 0) > (tonumber(sim.continues) or 0) then
+			sim.continues = floor(tonumber(restored.continues) or 0)
+		end
 	end
 	sim.input = {}
 	saveState.seed = seed
 	saveState.recorded = false
 	saveState.lastScoreResult = nil
+	saveState.gameOverRollback = nil
+	saveState.pendingBroadcast = nil
+	saveState.continued = (tonumber(sim.continues) or 0) > 0
 	visual = nil
 	lastRenderStats = {}
 	accumulator, clearTicks = 0, 0
@@ -7071,6 +7251,7 @@ local function newSimulation(opts)
 				shot = activeShotType,
 				seed = seed,
 				practice = isPractice,
+				continues = sim.continues or 0,
 				restore = restoreMeta,
 			})
 		end
@@ -7086,6 +7267,7 @@ end
 
 function Play.Restart()
 	if not buildUI() then return end
+	SU.flushPendingBroadcast()
 	SU.abandonVerification("unverified")
 	SU.flushStageLoad()
 	local sw = SU.stageSwitchBegin()
@@ -7119,6 +7301,7 @@ end
 
 function Play.ResumeSavedRun()
 	if not buildUI() then return false end
+	SU.flushPendingBroadcast()
 	SU.flushStageLoad()
 	local save = SU.currentSave()
 	if not save then return false end
@@ -7225,6 +7408,7 @@ SU.abandonRunForSlotChange = function(saveFirst)
 	Play.StopCapture()
 	hideDialogue()
 	SU.abandonVerification("unverified")
+	SU.flushPendingBroadcast()
 	sim, combat, visual = nil, nil, nil
 	held = {}
 	accumulator, clearTicks = 0, 0
@@ -7388,6 +7572,7 @@ end
 function Play.StartReplay(record, opts)
 	opts = opts or {}
 	if not buildUI() then return false end
+	SU.flushPendingBroadcast()
 	SU.flushStageLoad()
 	if not (T.Replay and T.Replay.Validate) then return false end
 	local rec = T.Replay.Validate(record, SU.saveStageExists)
@@ -7494,6 +7679,7 @@ function Play.Open()
 	-- rebuilds data/pools/warm textures/caches if they were released.
 	SU.cancelGC()
 	SU.flushStageLoad()
+	SU.flushPendingBroadcast()
 	Play.RefreshLayoutScale()
 	refreshStageData()
 	refreshStageLabels()
@@ -7588,6 +7774,7 @@ function Play.SetStage(id)
 		return true
 	end
 	local sw = SU.stageSwitchBegin()
+	SU.flushPendingBroadcast()
 	local hadRun = sim ~= nil and (phase == "playing" or phase == "paused")
 	if frame and phase ~= "hidden" and hadRun then
 		SU.captureProgress("close")
@@ -7725,6 +7912,7 @@ end
 
 function Play.Close(saveReason)
 	local persist = saveReason ~= false
+	SU.flushPendingBroadcast()
 	if persist then
 		-- Same persistence a pause/close performs: mid-stage checkpoint/run
 		-- save (practice/replay rules respected), recorded replay commit and
@@ -7908,8 +8096,20 @@ function Play.OnUpdate(elapsed)
 		accumulator = accumulator - STEP
 		steps = steps + 1
 		if sim.player.gameOver then
-			if replayUI.mode == "play" then finishReplay("Game over") else onGameOver() end
-			return
+			if replayUI.mode == "play" then
+				local target = tonumber(replayUI.record and replayUI.record.continues) or 0
+				if (tonumber(sim.continues) or 0) < target and combat and combat.continueRun then
+					combat:continueRun()
+					accumulator = 0
+					break
+				else
+					finishReplay("Game over")
+					return
+				end
+			else
+				onGameOver()
+				return
+			end
 		end
 		if combat and combat.StageClearReady and combat:StageClearReady() then
 			clearTicks = clearTicks + 1
@@ -11295,7 +11495,7 @@ function Play._GetCombat() return combat end
 function Play._GetButtons()
 	return {
 		resume = cardResume, restart = cardRestart, close = cardClose,
-		continue = cardContinue, practice = SU.practiceBtn,
+		continue = cardContinue, continueRun = SU.continueRunBtn, practice = SU.practiceBtn,
 		stagePrev = stagePrevBtn, stageNext = stageNextBtn,
 		shotPrev = shotPrevBtn, shotNext = shotNextBtn,
 		diffPrev = diffPrevBtn, diffNext = diffNextBtn,
@@ -11555,6 +11755,7 @@ function Play._GetOverlayLayout()
 			resume = rect(0, L.startY, L.startW, L.startH),
 			restart = rect(0, L.secondY, L.secondW, L.secondH),
 			continue = rect(0, L.secondY, L.secondW, L.secondH),
+			continueRun = rect(0, L.secondY, L.secondW, L.secondH),
 			ending = rect(0, L.secondY, L.secondW, L.secondH),
 			close = rect(0, L.closeY, L.closeW, L.closeH),
 			stagePrev = rect(-L.stageBtnX, L.stageY, L.stageBtnW, L.stageRowH),

@@ -403,7 +403,7 @@ function LB.SyncOwnReplay(stage, diff)
 	for i = #list, 1, -1 do
 		local r = list[i]
 		if type(r) == "table" and r.stage == stage and r.difficulty == diff
-			and r.practice ~= true
+			and r.practice ~= true and (tonumber(r.continues) or 0) == 0
 			and ((r.character or 0) * 2 + (r.shot or 0)) == shot
 			and r.score == score then
 			anyMatch = true
@@ -520,7 +520,7 @@ end
 
 function LB.OnReplayAdded(record)
 	if type(record) ~= "table" then return nil end
-	if record.practice == true then return nil end
+	if record.practice == true or (tonumber(record.continues) or 0) > 0 then return nil end
 	local stage = tonumber(record.stage)
 	local diff = LB.DifficultyIndex(record.difficulty)
 	if not stage or not diff or not validStageDiff(stage, diff) then return nil end
@@ -1557,7 +1557,7 @@ function LB.OnScoreRecorded(result)
 	if not result or not LB.ShareEnabled() then return false end
 	-- Practice runs only update the per-stage practice best (pscr) and can
 	-- never rank or broadcast on the public leaderboard.
-	if result.practice == true then return false end
+	if result.practice == true or result.continued == true or result.disqualified == true then return false end
 	if not result.highEntry then return false end
 	local stage = tonumber(result.stage)
 	if not stage or stage < 1 or stage > LB.MAX_STAGE then return false end

@@ -204,7 +204,7 @@ local env = H.boot({ dataPack = true, apiCostMs = 0.00005, cvars = configCvars }
 local M, T, Play = env.M, env.T, env.T.Play
 local Settings = T.Settings
 local TARGETS, TARGET_COUNT = buildTargets(Settings)
-H.eq(T.VERSION, "0.89.0", "addon version")
+H.eq(T.VERSION, "0.90.0", "addon version")
 for name, low in pairs(EXPECTED_TARGETS) do
 	H.eq(TARGETS[name], low, "required real-profile low target " .. name)
 end

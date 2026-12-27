@@ -1298,6 +1298,27 @@ function Combat:onRespawnTimerExpired()
 	self:decreaseSubrank(1600)
 end
 
+-- Continue: revive the player in place with 3 lives without restarting the
+-- stage, resetting score/power/position or touching the gameplay RNG. Uses the
+-- normal respawn state machine so the next tick grants the source spawn
+-- invulnerability/bullet-grace branch deterministically. Increments the run's
+-- continue count (disqualifies the run from ranking).
+function Combat:continueRun()
+	local sim, pl = self.sim, self.sim.player
+	if not pl or not pl.gameOver then return false end
+	pl.gameOver = false
+	pl.lives = 3
+	pl.bombs = self.startBombs
+	pl.state = Combat.PLAYER_STATE_SPAWNING
+	pl.stateTimer = 30
+	pl.respawnTimer = 0
+	pl.invulnerable = 0
+	pl.bulletGracePeriod = 0
+	sim.continues = (sim.continues or 0) + 1
+	self:log("continue", { continues = sim.continues, lives = pl.lives })
+	return true
+end
+
 -- Player::Die: mark dead; lives/bullets/power are handled by the state machine.
 function Combat:die()
 	local pl = self.sim.player

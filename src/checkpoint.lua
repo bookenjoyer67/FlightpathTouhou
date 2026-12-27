@@ -138,6 +138,9 @@ function Checkpoint.Validate(raw, meta, stageExists)
 	end
 	if not isInt(sim.stageId) or sim.stageId < 1 then return nil, "invalid checkpoint stage" end
 	if stageExists and not stageExists(sim.stageId) then return nil, "checkpoint stage not in pack" end
+	if sim.continues ~= nil and (not isInt(sim.continues) or sim.continues < 0 or sim.continues > 99) then
+		return nil, "invalid checkpoint continues"
+	end
 	if meta then
 		if sim.stageId ~= meta.stage then return nil, "checkpoint stage mismatch" end
 		if sim.character ~= meta.character or sim.shotType ~= meta.shot then
@@ -146,6 +149,9 @@ function Checkpoint.Validate(raw, meta, stageExists)
 		local wantDiff = (meta.stage >= 7) and 4 or meta.difficulty
 		if sim.difficulty ~= wantDiff then return nil, "checkpoint difficulty mismatch" end
 		if meta.tick ~= nil and sim.tick ~= meta.tick then return nil, "checkpoint tick mismatch" end
+		if meta.continues ~= nil and sim.continues ~= nil and sim.continues ~= meta.continues then
+			return nil, "checkpoint continues mismatch"
+		end
 	end
 	if not isInt(sim.difficulty) or sim.difficulty < 0 or sim.difficulty > 4 then
 		return nil, "invalid checkpoint difficulty"

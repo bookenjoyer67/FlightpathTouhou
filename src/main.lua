@@ -1182,6 +1182,13 @@ local function stage1Command(message)
 		else
 			T.Print("No compatible saved run.")
 		end
+	elseif cmd == "continue" then
+		if not T.Play or not T.Play.Continue then T.Print("Play window module is not loaded.") return end
+		if T.Play.Continue() then
+			T.Print("Continued with 3 lives. Continued - score does not count.")
+		else
+			T.Print("No game over to continue.")
+		end
 	elseif cmd == "debug" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
 		local mode = arg:match("^taxi%s+(%S+)")
@@ -1268,6 +1275,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou perf [reset] - print or reset deterministic render performance counters")
 		T.Print("/fpttouhou mem - print retained memory/Lua KB/frame/region/pool counters (closed window also forces GC)")
 		T.Print("/fpttouhou gc [status|now|<seconds>] - closed-window release counters (release is immediate on close; <seconds> sets optional follow-up collect grace, default 0s)")
+		T.Print("/fpttouhou continue - continue from a Game Over card in place with 3 lives (continued runs are disqualified)")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")

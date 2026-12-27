@@ -13,7 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play, Settings = env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.89.0", "addon version")
+H.eq(T.VERSION, "0.90.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local function overlaps(a, b)
@@ -57,8 +57,8 @@ for i = 1, #order do
 	for j = i + 1, #order do
 		local a, b = buttonRects[order[i]], buttonRects[order[j]]
 		-- Restart/Continue/View Ending intentionally share the second slot.
-		local sameSlot = (order[i] == "restart" or order[i] == "continue" or order[i] == "ending")
-			and (order[j] == "restart" or order[j] == "continue" or order[j] == "ending")
+		local sameSlot = (order[i] == "restart" or order[i] == "continue" or order[i] == "continueRun" or order[i] == "ending")
+			and (order[j] == "restart" or order[j] == "continue" or order[j] == "continueRun" or order[j] == "ending")
 		if not sameSlot then
 			H.check(not overlaps(a, b), "card buttons do not overlap: " .. order[i] .. "/" .. order[j])
 		end

@@ -148,6 +148,7 @@ function Replay.NewRecorder(meta)
 		shot = floor(tonumber(meta.shot) or 0),
 		seed = floor(tonumber(meta.seed) or 0) % 65536,
 		practice = meta.practice == true,
+		continues = floor(tonumber(meta.continues) or 0),
 		name = Replay.NormalizeName(meta.name),
 		restore = recRestore,
 		runs = {},
@@ -231,6 +232,9 @@ function Replay.Validate(raw, stageExists)
 	local seed = r.seed
 	if not isInt(seed) or seed < 0 or seed > 65535 then return nil, "invalid seed" end
 	local practice = r.practice == true
+	local continues = r.continues
+	if continues == nil then continues = 0 end
+	if not isInt(continues) or continues < 0 or continues > 99 then return nil, "invalid continues" end
 	local ticks = r.ticks
 	if not isInt(ticks) or ticks < 1 or ticks > Replay.MAX_TICKS then return nil, "invalid ticks" end
 
@@ -293,6 +297,7 @@ function Replay.Validate(raw, stageExists)
 		shot = shot,
 		seed = seed,
 		practice = practice,
+		continues = continues,
 		name = name,
 		ticks = ticks,
 		runs = runs,
@@ -317,6 +322,7 @@ function Replay.Finish(rec, ticks, meta)
 		shot = rec.shot,
 		seed = rec.seed,
 		practice = rec.practice == true,
+		continues = meta.continues ~= nil and meta.continues or rec.continues,
 		name = meta.name ~= nil and meta.name or rec.name,
 		ticks = floor(tonumber(ticks) or 0),
 		runs = rec.runs,
@@ -542,11 +548,15 @@ function Replay.EncodeCompact(record, stageExists)
 	local hasName = #name > 0
 	local reasonCode = REASON_CODES[rec.reason]
 	if reasonCode == nil then reasonCode = #REASON_ORDER - 1 end
+	local continues = floor(tonumber(rec.continues) or 0)
+	local hasContinues = continues > 0
 	local meta2 = reasonCode + (rec.practice and 8 or 0) + (hasName and 16 or 0)
+		+ (hasContinues and 32 or 0)
 	buf[#buf + 1] = string.char(meta2)
 	buf[#buf + 1] = string.char(floor(rec.seed / 256) % 256, rec.seed % 256)
 	writeVarint(buf, rec.ticks)
 	writeVarint(buf, floor(tonumber(rec.score) or 0))
+	if hasContinues then writeVarint(buf, continues) end
 	if hasName then
 		writeVarint(buf, #name)
 		buf[#buf + 1] = name
@@ -672,7 +682,8 @@ local function decodeV2Bytes(bytes, stageExists)
 	if reasonCode >= #REASON_ORDER then return nil, "invalid replay reason" end
 	local practice = floor(meta2 / 8) % 2 == 1
 	local hasName = floor(meta2 / 16) % 2 == 1
-	if floor(meta2 / 32) ~= 0 then return nil, "invalid replay flags" end
+	local hasContinues = floor(meta2 / 32) % 2 == 1
+	if floor(meta2 / 64) ~= 0 then return nil, "invalid replay flags" end
 	local seed = string.byte(bytes, 4) * 256 + string.byte(bytes, 5)
 	local pos = 6
 	local ticks
@@ -681,6 +692,11 @@ local function decodeV2Bytes(bytes, stageExists)
 	local score
 	score, pos = readVarint(bytes, pos)
 	if not score then return nil, "truncated replay score" end
+	local continues = 0
+	if hasContinues then
+		continues, pos = readVarint(bytes, pos)
+		if not continues or continues < 1 or continues > 99 then return nil, "invalid replay continues" end
+	end
 	local name = ""
 	if hasName then
 		local nameLen
@@ -740,7 +756,7 @@ local function decodeV2Bytes(bytes, stageExists)
 	local raw = {
 		version = Replay.VERSION,
 		stage = stage, difficulty = difficulty, character = character, shot = shot,
-		seed = seed, practice = practice, name = name, ticks = ticks,
+		seed = seed, practice = practice, continues = continues, name = name, ticks = ticks,
 		runs = runs, advances = advances, score = score,
 		reason = REASON_ORDER[reasonCode + 1], savedAt = 0,
 	}
@@ -935,7 +951,8 @@ function Replay.Describe(rec)
 		floor(tonumber(rec.stage) or 1), Replay.StageName(rec), Replay.ShotName(rec),
 		floor(tonumber(rec.seed) or 0), floor(tonumber(rec.ticks) or 0),
 		reason, Replay.FormatScore(rec.score or 0),
-		rec.practice and " (Practice)" or "")
+		(rec.practice and " (Practice)" or "")
+		.. (((tonumber(rec.continues) or 0) > 0) and (" (Continued" .. (((tonumber(rec.continues) or 0) > 1) and (" x" .. tostring(rec.continues)) or "") .. ")") or ""))
 	local name = Replay.NormalizeName(rec.name)
 	if name ~= "" then return "[" .. name .. "] " .. text end
 	return text

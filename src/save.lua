@@ -102,6 +102,9 @@ local function validateFields(r, stageExists)
 	local tick = r.tick
 	if tick == nil then tick = 0 end
 	if not isInt(tick) or tick < 0 or tick > 100000000 then return nil, "invalid tick" end
+	local continues = r.continues
+	if continues == nil then continues = 0 end
+	if not isInt(continues) or continues < 0 or continues > 99 then return nil, "invalid continues" end
 	local savedAt = r.savedAt
 	if savedAt == nil then savedAt = 0 end
 	if not isFiniteNumber(savedAt) or savedAt < 0 then return nil, "invalid savedAt" end
@@ -119,6 +122,7 @@ local function validateFields(r, stageExists)
 		bombs = bombs,
 		power = power,
 		tick = tick,
+		continues = continues,
 		savedAt = savedAt,
 		reason = reason,
 	}
@@ -168,6 +172,7 @@ function Save.Capture(sim, meta)
 		bombs = sim.player.bombs or 0,
 		power = sim.power or 0,
 		tick = sim.tick or sim.timelineTime or 0,
+		continues = math.floor(tonumber(sim.continues) or tonumber(meta.continues) or 0),
 		savedAt = meta.savedAt or now,
 		reason = meta.reason or "checkpoint",
 	}
