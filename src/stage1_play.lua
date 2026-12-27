@@ -9043,27 +9043,32 @@ end
 -- turn hot rc[2..14] GETTABLE instructions into LOADK+GETTABLE pairs.
 SU.bulletFrame = nil
 
--- Visible bullet metadata watcher (0.82.0): `sprite` and `spriteOffset` are
--- the only per-bullet fields the steady/moving validation loops read that
--- are rarely touched by the simulation. Move them behind a tiny proxy that
--- bumps a shared revision counter on change; the unchanged-frame validator
--- then only compares active/state/position/angle/age. Direct assignments
--- (including tests/simulation) still update through the proxy and bump the
--- revision, preserving exact invalidation semantics. Bullets that slide
--- off-screen have their watcher disabled until the next visible capture.
+-- Visible bullet metadata watcher (0.82.0, extended 0.87.0 with angle):
+-- `sprite`, `spriteOffset` and (for rotating bullets only) `angle` are the
+-- per-bullet render fields the steady/moving validation loops read that are
+-- rarely touched by the simulation. Move them behind a tiny proxy that bumps
+-- a shared revision counter on change; the unchanged-frame validator then
+-- only compares active/state/position/age (rotating-angle changes bump the
+-- revision and miss the snapshot, while non-rotating angle writes keep the
+-- hit exactly like the old per-loop check). Direct assignments (including
+-- tests/simulation) still update through the proxy and bump the revision,
+-- preserving exact invalidation semantics. Bullets that slide off-screen
+-- have their watcher disabled until the next visible capture.
 SU.bulletMetaRev = { n = 0 }
 SU.bulletWrap = setmetatable({}, { __mode = "k" })
 
-function SU.wrapBulletMeta(b, rev)
+function SU.wrapBulletMeta(b, rev, watchAngle)
 	local h = SU.bulletWrap[b]
 	if h then
 		h.watch = true
+		h.watchAngle = watchAngle and true or false
 		return
 	end
-	local state = { sprite = b.sprite, spriteOffset = b.spriteOffset }
+	local state = { sprite = b.sprite, spriteOffset = b.spriteOffset, angle = b.angle }
 	rawset(b, "sprite", nil)
 	rawset(b, "spriteOffset", nil)
-	h = { watch = true, state = state }
+	rawset(b, "angle", nil)
+	h = { watch = true, state = state, watchAngle = watchAngle and true or false }
 	setmetatable(b, {
 		__index = state,
 		__newindex = function(t, k, v)
@@ -9072,6 +9077,12 @@ function SU.wrapBulletMeta(b, rev)
 				if old ~= v then
 					state[k] = v
 					if h.watch then rev.n = rev.n + 1 end
+				end
+			elseif k == "angle" then
+				local old = state.angle
+				if old ~= v then
+					state.angle = v
+					if h.watch and h.watchAngle then rev.n = rev.n + 1 end
 				end
 			else
 				rawset(t, k, v)
@@ -9191,11 +9202,11 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 			end
 			if hit then
 				local r2, sp2, co2, x2, y2 = fc.r2, fc.sp2, fc.co2, fc.x2, fc.y2
-				local te2, xo2, yo2, ang2 = fc.te2, fc.xo2, fc.yo2, fc.ang2
+				local te2, xo2, yo2 = fc.te2, fc.xo2, fc.yo2
 				local v2, n2 = fc.v2, fc.n2
 				for i = 1, v2 do
 					local b = r2[i]
-					if not b.active or b.state ~= 1 or b.angle ~= ang2[i] then
+					if not b.active or b.state ~= 1 then
 						hit = false; fc.probeRef = b; break
 					end
 					local bx, by = b.x, b.y
@@ -9229,13 +9240,11 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 			if hit then
 				local r3, sp3, co3, x3, y3 = fc.r3, fc.sp3, fc.co3, fc.x3, fc.y3
 				local te3, xo3, yo3 = fc.te3, fc.xo3, fc.yo3
-				local ang3, age3 = fc.ang3, fc.age3
+				local age3 = fc.age3
 				local v3, n3 = fc.v3, fc.n3
 				for i = 1, v3 do
 					local b = r3[i]
-					local sa = ang3[i]
-					if not b.active or b.state ~= 1 or b.age ~= age3[i]
-						or (sa and b.angle ~= sa) then
+					if not b.active or b.state ~= 1 or b.age ~= age3[i] then
 						hit = false; fc.probeRef = b; break
 					end
 					local bx, by = b.x, b.y
@@ -9321,11 +9330,11 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 			end
 			if hit then
 				local r2, sp2, co2, x2, y2 = fc.r2, fc.sp2, fc.co2, fc.x2, fc.y2
-				local te2, xo2, yo2, ang2 = fc.te2, fc.xo2, fc.yo2, fc.ang2
+				local te2, xo2, yo2 = fc.te2, fc.xo2, fc.yo2
 				local v2, n2 = fc.v2, fc.n2
 				for i = 1, v2 do
 					local b = r2[i]
-					if not b.active or b.state ~= 1 or b.angle ~= ang2[i] then
+					if not b.active or b.state ~= 1 then
 						hit = false; fc.probeRef = b; break
 					end
 					local bx, by = b.x, b.y
@@ -9361,13 +9370,11 @@ function SU.bulletFrameHit(v, templates, pool, poolN, mainId, fxId, mainPool, fx
 			if hit then
 				local r3, sp3, co3, x3, y3 = fc.r3, fc.sp3, fc.co3, fc.x3, fc.y3
 				local te3, xo3, yo3 = fc.te3, fc.xo3, fc.yo3
-				local ang3, age3 = fc.ang3, fc.age3
+				local age3 = fc.age3
 				local v3, n3 = fc.v3, fc.n3
 				for i = 1, v3 do
 					local b = r3[i]
-					local sa = ang3[i]
-					if not b.active or b.state ~= 1 or b.age ~= age3[i]
-						or (sa and b.angle ~= sa) then
+					if not b.active or b.state ~= 1 or b.age ~= age3[i] then
 						hit = false; fc.probeRef = b; break
 					end
 					local bx, by = b.x, b.y
@@ -9563,9 +9570,9 @@ function SU.bulletFrameEnd(v, templates, pool, poolN, startMain, startFx, mainId
 	local oldW, oldWN = fc.watched, fc.watchedN
 	for j = 1, oldWN do SU.setBulletWatch(oldW[j], false) end
 	local wN = 0
-	for i = 1, v1 do local wb = r1[i]; SU.wrapBulletMeta(wb, rev); wN = wN + 1; oldW[wN] = wb end
-	for i = 1, v2 do local wb = r2[i]; SU.wrapBulletMeta(wb, rev); wN = wN + 1; oldW[wN] = wb end
-	for i = 1, v3 do local wb = r3[i]; SU.wrapBulletMeta(wb, rev); wN = wN + 1; oldW[wN] = wb end
+	for i = 1, v1 do local wb = r1[i]; SU.wrapBulletMeta(wb, rev, false); wN = wN + 1; oldW[wN] = wb end
+	for i = 1, v2 do local wb = r2[i]; SU.wrapBulletMeta(wb, rev, true); wN = wN + 1; oldW[wN] = wb end
+	for i = 1, v3 do local wb = r3[i]; SU.wrapBulletMeta(wb, rev, ang3[i] ~= false); wN = wN + 1; oldW[wN] = wb end
 	fc.watchedN = wN
 	fc.metaRev = rev.n
 	fc.forceMiss = hasNilOffset

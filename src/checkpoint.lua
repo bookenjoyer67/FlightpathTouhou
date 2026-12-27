@@ -520,6 +520,7 @@ function Checkpoint.Capture(sim)
 			-- proxy state table (not raw pairs), so copy them explicitly.
 			c.sprite = copyPlain(b.sprite, 1)
 			c.spriteOffset = copyPlain(b.spriteOffset, 1)
+			c.angle = copyPlain(b.angle, 1)
 			bulletsOut[i] = c
 		else
 			bulletsOut[i] = false
