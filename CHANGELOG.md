@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.100.0 - 2026-12-28
+## 1.0.0 - 2026-12-28
 
 Pure code-move refactor: split the oversized `src/stage_play.lua` (12,636 lines) into four cohesive modules for readability while keeping `Play.Render` and every hot render internal in `src/stage_play.lua` with unchanged bytecode and table layout. No behavior, simulation, oracle, asset or data-pack change (pack 0.8.4, schema 2); existing 91 Lua test files + 17 Python easy-installer tests remain green.
 
