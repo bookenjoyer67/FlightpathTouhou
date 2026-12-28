@@ -21,3 +21,4 @@ dist/
 HANDOFF.md
 handoff.sh
 AGENTS.md
+release.sh
