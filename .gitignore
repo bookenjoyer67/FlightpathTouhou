@@ -16,3 +16,7 @@ dist/
 # Editor / OS noise
 .DS_Store
 *.swp
+
+# Private agent handoff notes (local only)
+HANDOFF.md
+handoff.sh
