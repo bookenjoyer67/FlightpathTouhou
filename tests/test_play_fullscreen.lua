@@ -25,7 +25,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "0.95.0", "addon version")
+H.eq(T.VERSION, "0.96.0", "addon version")
 local frame = Play._GetFrame()
 local win = Play._GetContentFrame()
 local backdrop = Play._GetLayoutBackdrop()
@@ -262,7 +262,7 @@ end
 
 local HUD_LABELS = {
 	"title", "sub", "scoreCaption", "score", "high", "lives", "power",
-	"graze", "boss", "spell", "hint1", "hint2", "hint3", "hint4",
+	"graze", "continues", "boss", "spell", "hint1", "hint2", "hint3", "hint4",
 	"controlsCaption", "statusCaption", "hint5", "hint6",
 }
 local HUD_EXTRA = { controlsCaption = true, statusCaption = true, hint5 = true, hint6 = true }

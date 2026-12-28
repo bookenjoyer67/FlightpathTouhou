@@ -1202,7 +1202,8 @@ local function stage1Command(message)
 	elseif cmd == "continue" then
 		if not T.Play or not T.Play.Continue then T.Print("Play window module is not loaded.") return end
 		if T.Play.Continue() then
-			T.Print("Continued with 3 lives. Continued - score does not count.")
+			local n = T.Play.GetContinueCount and T.Play.GetContinueCount() or 0
+			T.Print("Continued with 3 lives. Continues used: " .. tostring(n) .. ". Continued - score does not count.")
 		else
 			T.Print("No practice game over to continue (Continue is only available on practice runs).")
 		end

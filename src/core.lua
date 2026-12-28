@@ -4,7 +4,7 @@ FlightpathTouhou = FlightpathTouhou or {}
 local T = FlightpathTouhou
 T.ADDON_NAME = "FlightpathTouhou"
 T.LABEL = "Flightpath Touhou"
-T.VERSION = "0.95.0"
+T.VERSION = "0.96.0"
 T.ADDON_PATH = "Interface\\AddOns\\FlightpathTouhou\\"
 
 -- Original EoSD runs at 640x480 and 60 Hz and caps bullets at 640.

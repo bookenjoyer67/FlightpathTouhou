@@ -629,7 +629,10 @@ end
 function SU.saveSummaryLine(save)
 	local extra = ""
 	if save.state then extra = string.format("  -  Tick %d (mid-stage checkpoint)", floor(save.tick or 0)) end
-	if (tonumber(save.continues) or 0) > 0 then extra = extra .. "  -  Continued" end
+	local cont = floor(tonumber(save.continues) or 0)
+	if cont > 0 then
+		extra = extra .. "  -  Continued  -  Continues used: " .. cont
+	end
 	local campaign = save.campaign == true and "Campaign  -  " or ""
 	return string.format("%sStage %d  -  %s  -  %s  -  Score %s  Lives %d  Bombs %d  Power %d%s",
 		campaign, save.stage, saveDifficultyName(save), saveShotName(save), formatScore(save.score),
@@ -639,6 +642,8 @@ end
 function SU.saveSummary(save)
 	local extra = ""
 	if save.state then extra = string.format("   Tick %d", floor(save.tick or 0)) end
+	local cont = floor(tonumber(save.continues) or 0)
+	if cont > 0 then extra = extra .. "   Continues used: " .. cont end
 	return string.format("Saved run: %s\nScore %s   Lives %d   Bombs %d   Power %d%s",
 		string.format("Stage %d  -  %s  -  %s", save.stage, saveDifficultyName(save), saveShotName(save)),
 		formatScore(save.score), save.lives, save.bombs, save.power, extra)
@@ -780,6 +785,21 @@ function SU.updateHudHigh()
 		value = SU.highScoreForSelection()
 	end
 	setText(hud.high, "High " .. formatScore(value))
+end
+
+-- Continues counter (practice-only Continue feature). Blank when 0 or on
+-- the menu; updated immediately on Continue/campaign carry/resume/replay.
+function SU.updateHudContinues()
+	if not hud or not hud.continues then return false end
+	local hc = SU.hudCache
+	local n = sim and floor(tonumber(sim.continues) or 0) or 0
+	if n < 0 then n = 0 end
+	local text = n > 0 and ("Continues " .. n) or ""
+	if hc.continues == n and hc.continuesText == text then return false end
+	hc.continues = n
+	hc.continuesText = text
+	setText(hud.continues, text)
+	return true
 end
 
 function SU.scoreSummaryLines(sid, shot, diff)
@@ -3736,9 +3756,10 @@ end
 SU.HUD_WINDOWED_POS = {
 	title = { 0, -24 }, sub = { 0, -50 }, scoreCaption = { 0, -86 },
 	score = { 0, -102 }, high = { 0, -124 }, lives = { 0, -142 },
-	power = { 0, -164 }, graze = { 0, -186 }, boss = { 0, -224 },
-	spell = { 0, -246 }, hint1 = { 0, -330 }, hint2 = { 0, -348 },
-	hint3 = { 0, -366 }, hint4 = { 0, -384 }, hintMouse = { 0, -402 },
+	power = { 0, -164 }, graze = { 0, -186 }, continues = { 0, -204 },
+	boss = { 0, -224 }, spell = { 0, -246 }, hint1 = { 0, -330 },
+	hint2 = { 0, -348 }, hint3 = { 0, -366 }, hint4 = { 0, -384 },
+	hintMouse = { 0, -402 },
 }
 SU.HUD_EXTRA_WIDGETS = { "controlsCaption", "statusCaption", "hint5", "hint6" }
 SU.hudVisibleWanted = false
@@ -3806,9 +3827,10 @@ SU.applyHudLayout = function(m)
 		pos = {
 			title = { pad, -28 }, sub = { pad, -54 }, scoreCaption = { pad, -90 },
 			score = { pad, -106 }, high = { pad, -128 }, lives = { pad, -146 },
-			power = { pad, -168 }, graze = { pad, -190 }, boss = { pad, -226 },
-			spell = { pad, -248 }, hint1 = { pad, -326 }, hint2 = { pad, -344 },
-			hint3 = { pad, -362 }, hint4 = { pad, -380 }, hintMouse = { pad, -398 },
+			power = { pad, -168 }, graze = { pad, -190 }, continues = { pad, -208 },
+			boss = { pad, -226 }, spell = { pad, -248 }, hint1 = { pad, -326 },
+			hint2 = { pad, -344 }, hint3 = { pad, -362 }, hint4 = { pad, -380 },
+			hintMouse = { pad, -398 },
 		}
 		SU.layout.hudTwoColumn = false
 	else
@@ -3844,6 +3866,15 @@ SU.applyHudLayout = function(m)
 			fs:ClearAllPoints()
 			fs:SetPoint("TOPLEFT", H, "TOPLEFT", p[1], p[2])
 		end
+	end
+	-- Fullscreen side panel is vertically packed; place the continues counter
+	-- right-aligned on the STATUS caption row so it never overlaps any HUD or
+	-- chrome widget. Windowed/overlay use the dedicated row between graze and
+	-- boss (already anchored above).
+	if hud.continues and m.fullscreen and not m.hudOverlay then
+		local sp = SU.sidePanelMetrics(m)
+		hud.continues:ClearAllPoints()
+		hud.continues:SetPoint("TOPRIGHT", H, "TOPRIGHT", -sp.pad, -sp.y.statusCaption)
 	end
 	local decor = SU.hudDecor
 	if decor and m.fullscreen and not m.hudOverlay then
@@ -4647,7 +4678,8 @@ SU.OVERLAY_LAYOUT = {
 
 SU.HUD_WIDGETS = {
 	"title", "sub", "scoreCaption", "score", "high", "lives", "power",
-	"graze", "boss", "spell", "hint1", "hint2", "hint3", "hint4", "hintMouse",
+	"graze", "continues", "boss", "spell", "hint1", "hint2", "hint3",
+	"hint4", "hintMouse",
 }
 
 function SU.setHudVisible(visible)
@@ -5128,9 +5160,12 @@ function SU.refreshReplayPanel()
 	setText(replayUI.title, "REPLAYS")
 	local slotName = rec and T.Replay.NormalizeName(rec.name) or ""
 	if rec then
+		local contLine = ""
+		local cont = floor(tonumber(rec.continues) or 0)
+		if cont > 0 then contLine = "\nContinues used: " .. cont end
 		setText(replayUI.desc, "Replay " .. replayUI.index .. " of " .. count ..
 			"  -  " .. (slotName ~= "" and slotName or "(unnamed)") .. "\n" ..
-			T.Replay.Describe(rec) ..
+			T.Replay.Describe(rec) .. contLine ..
 			"\nInput runs: " .. #rec.runs .. "   Dialogue advances: " .. #rec.advances ..
 			"\nSeed " .. tostring(rec.seed) .. "   Saved " .. T.FormatTimestamp(rec.savedAt) ..
 			"\nRename above or /fpttouhou replay rename N <name>")
@@ -6300,6 +6335,7 @@ local function buildUI()
 	hud.lives = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -142, "Lives 3   Bombs 3", COLORS.text)
 	hud.power = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -164, "Power 0 / 128", COLORS.text)
 	hud.graze = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -186, "Graze 0   Items 0", COLORS.text)
+	hud.continues = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -204, "", COLORS.gold)
 	hud.boss = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -224, "", COLORS.gold)
 	hud.spell = label(hudCol, "GameFontNormal", "TOPLEFT", 0, -246, "", COLORS.text)
 	hud.hint1 = label(hudCol, "GameFontNormalSmall", "TOPLEFT", 0, -330, "Arrows / WASD  move", COLORS.dim)
@@ -6534,6 +6570,7 @@ local function refreshStageLabels()
 	end
 	if hud.title then setText(hud.title, "STAGE " .. sid) end
 	if hud.sub then setText(hud.sub, SU.hudTag(sid)) end
+	SU.updateHudContinues()
 	refreshStageChoice()
 	refreshSetupChoice()
 	SU.updateHudHigh()
@@ -6561,7 +6598,10 @@ end
 local function summaryText()
 	if not sim then return "" end
 	local pl = sim.player
-	return string.format("Score %s   -   Lives %d   Bombs %d   -   Graze %d", formatScore(sim.score), pl.lives, pl.bombs, sim.graze or 0)
+	local text = string.format("Score %s   -   Lives %d   Bombs %d   -   Graze %d", formatScore(sim.score), pl.lives, pl.bombs, sim.graze or 0)
+	local cont = floor(tonumber(sim.continues) or 0)
+	if cont > 0 then text = text .. "   -   Continues used: " .. cont end
+	return text
 end
 
 ------------------------------------------------------------------------ music
@@ -7087,9 +7127,15 @@ local function finishReplay(reason)
 			desc = desc .. "\nContinued - score does not count."
 		end
 	end
+	local replayContinues = floor(tonumber(result.continues) or 0)
+	local recContinues = floor(tonumber(rec and rec.continues) or 0)
+	if recContinues > replayContinues then replayContinues = recContinues end
 	if result.score then
 		desc = desc .. string.format("\nFinal state: Score %s   Lives %d   Bombs %d   Tick %d",
 			formatScore(result.score), result.lives or 0, result.bombs or 0, result.ticks or 0)
+	end
+	if replayContinues > 0 then
+		desc = desc .. "\nContinues used: " .. replayContinues
 	end
 	if verification then
 		if verification.status == "verified" then
@@ -11133,6 +11179,10 @@ SU.renderTail = function(v, sim, pl, stats, P, bgInfo, dlgOn)
 		hudUpdates = hudUpdates + 1
 		P.hudFormats = P.hudFormats + 1
 	end
+	if SU.updateHudContinues() then
+		hudUpdates = hudUpdates + 1
+		P.hudFormats = P.hudFormats + 1
+	end
 
 	-- Per-frame deterministic HUD update counter; perf deltas are resolved
 	-- lazily in Play._GetRenderStats from the start snapshots stored above.
@@ -11170,6 +11220,7 @@ function Play.Render()
 		setText(hud.lives, "Lives 3   Bombs 3")
 		setText(hud.power, "Power 0 / 128")
 		setText(hud.graze, "Graze 0   Items 0")
+		setText(hud.continues, "")
 		setText(hud.boss, "")
 		setText(hud.spell, "")
 		return

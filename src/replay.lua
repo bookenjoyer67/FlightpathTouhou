@@ -1012,8 +1012,10 @@ end
 function Replay.Describe(rec)
 	if type(rec) ~= "table" then return "No replay." end
 	local reason = REASON_LABELS[rec.reason] or "Unknown"
+	local continues = floor(tonumber(rec.continues) or 0)
 	local suffix = (rec.practice and " (Practice)" or "")
-		.. (((tonumber(rec.continues) or 0) > 0) and (" (Continued" .. (((tonumber(rec.continues) or 0) > 1) and (" x" .. tostring(rec.continues)) or "") .. ")") or "")
+		.. ((continues > 0) and (" (Continued" .. ((continues > 1) and (" x" .. tostring(continues)) or "") .. ")") or "")
+		.. ((continues > 0) and (" - Continues used: " .. continues) or "")
 	local text
 	if rec.campaign == true then
 		local firstStage = floor(tonumber(rec.stage) or 1)
