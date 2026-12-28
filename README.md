@@ -214,8 +214,7 @@ Layout of the source:
 - `tools/extract_data.py` — the standalone data-pack importer (ships inside release/CurseForge builds too).
 - `tools/` also holds development tools (oracle scripts, `render_bench.lua`, `bump_version.sh`); they are not shipped in the release zip.
 - `tests/` — offline mock-WoW test suite and fixtures.
-- `.github/workflows/` — CI (tests + package build on every push/PR) and Release (annotated semver tags publish to CurseForge project 1906649 and GitHub Releases; needs the `release` environment with `CF_API_TOKEN`). Local no-argument `./release.sh` builds `../dist/FlightpathTouhou-<version>.zip` + `.sha256`; `./release.sh <version>` runs the full publish flow.
-- `AGENTS.md` / `HANDOFF.md` / `handoff.sh` — workspace-only instructions and state for developers/agents.
+- `.github/workflows/` — CI (tests + package build on every push/PR) and Release (annotated semver tags publish to CurseForge project 1906649 and GitHub Releases; needs the `release` environment with `CF_API_TOKEN`).
 - `CHANGELOG.md` — canonical per-version history, measurements and technical details; `NOTICE.md` — provenance/licence notes; `docs/` — benchmark results and target notes.
 
 ## Known limits
