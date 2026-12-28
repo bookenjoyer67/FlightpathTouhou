@@ -104,7 +104,7 @@ for entry in entries:
     rel = Path(entry.replace("\\", "/"))
     assert (root / rel).is_file(), f"TOC entry missing: {entry}"
     assert rel.suffix == ".lua", f"unexpected TOC entry: {entry}"
-for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 0.96.0"):
+for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 0.97.0"):
     assert any(l.startswith("## " + required) for l in lines), f"TOC missing {required}"
 
 # WoW TGA textures should be power-of-two. Check size, dimensions, uncompressed
@@ -182,6 +182,37 @@ done
 if [ "$failed" -ne 0 ]; then
 	echo "Test suite FAILED" >&2
 	exit 1
+fi
+
+# Easy-installer Python unit tests (auto-detection, prompts, pure-Python
+# decoders vs thtk, ffmpeg hash rejection, launchers, original CLI regression).
+run_easy_install_test=0
+if [ "${#filters[@]}" -eq 0 ]; then
+	run_easy_install_test=1
+else
+	for pat in "${filters[@]}"; do
+		tpat="${pat%.lua}"
+		tpat="${tpat#test_}"
+		if [[ "test_easy_install.py" == *"$tpat"* || "test_easy_install" == *"$tpat"* ]]; then
+			run_easy_install_test=1
+		fi
+	done
+fi
+if [ "$run_easy_install_test" -eq 1 ]; then
+	echo "== Easy installer tests =="
+	easy_out="$tmp/test_easy_install.out"
+	easy_rc=0
+	python3 "$here/test_easy_install.py" > "$easy_out" 2>&1 || easy_rc=$?
+	if [ "$easy_rc" -eq 0 ] && tail -n 1 "$easy_out" | grep -q "^ALL OK: easy_install"; then
+		echo "  PASS test_easy_install ($(tail -n 1 "$easy_out"))"
+	else
+		echo "  FAIL test_easy_install"
+		tail -n 40 "$easy_out"
+		echo "Test suite FAILED" >&2
+		exit 1
+	fi
+else
+	echo "  (easy installer tests skipped for filtered run)"
 fi
 
 if [ "${#filters[@]}" -eq 0 ]; then

@@ -2,10 +2,12 @@
 # Everything not listed here ships inside FlightpathTouhou-<version>.zip,
 # which contains a single top-level FlightpathTouhou/ folder. The private
 # local/ data pack, tests, dev/CI files, and every tools/ file except the
-# standalone data-pack extractor tools/extract_data.py never ship. BigWigs
-# packager ignore entries have no negation support, so the non-shipping
-# tools/ entries are listed individually (verify-package.sh enforces the
-# exact tools/ file set).
+# standalone data-pack extractor tools/extract_data.py and the easy installer
+# tools/install_data.py never ship. The one-click launchers at the addon root
+# (Install FlightpathTouhou Data.command, Install FlightpathTouhou Data.bat,
+# install_data.sh) also ship. BigWigs packager ignore entries have no negation
+# support, so the non-shipping tools/ entries are listed individually
+# (verify-package.sh enforces the exact root launcher and tools/ file set).
 ignore:
   - .github
   - .pkgmeta

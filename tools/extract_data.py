@@ -884,10 +884,26 @@ def convert_wav_to_ogg(ffmpeg: str, src_wav: Path, dst_ogg: Path, extra_af: str 
 
 
 def build_pack(args) -> Path:
+    easy_mode = bool(getattr(args, "easy_mode", False))
     thtk = Path(args.thtk).resolve() if args.thtk else None
-    thdat = find_tool(thtk, "thdat")
-    thanm = find_tool(thtk, "thanm")
-    thmsg = find_tool(thtk, "thmsg")
+    if easy_mode:
+        # Easy-installer opt-in path only: thtk is optional and the pure-Python
+        # DAT extractor supplied by install_data.py is used when thdat is absent.
+        # The manual CLI path below is unchanged.
+        thdat = None
+        if thtk is not None:
+            try:
+                thdat = find_tool(thtk, "thdat")
+            except SystemExit:
+                thdat = None
+        if thdat is None and getattr(args, "pure_dat_extractor", None) is None:
+            raise SystemExit(
+                "pure-python DAT decoder is required when thtk is unavailable"
+            )
+    else:
+        thdat = find_tool(thtk, "thdat")
+        thanm = find_tool(thtk, "thanm")
+        thmsg = find_tool(thtk, "thmsg")
     out: Path = Path(args.out).resolve()
     stage_ids = parse_stage_ids(getattr(args, "stages", "1,2,3,4,5,6,7"))
     wav_names = sorted({w for n in stage_ids for w in stage_audio_wavs(n)})
@@ -910,7 +926,10 @@ def build_pack(args) -> Path:
         for key, dat in archives.items():
             dest = tmp / f"extracted_{key}"
             dest.mkdir()
-            run_tool([str(thdat), "-C", str(dest), "-x", "6", str(dat)])
+            if thdat is not None:
+                run_tool([str(thdat), "-C", str(dest), "-x", "6", str(dat)])
+            else:
+                args.pure_dat_extractor(dat, dest)
             extracted[key] = dest
         st_dir = extracted["ST"]
 

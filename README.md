@@ -1,4 +1,4 @@
-> **Current status: 0.96.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
+> **Current status: 0.97.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
 >
 > Play Stages 1–7 (and Extra) with all four shot types, Easy–Lunatic difficulties, practice mode, checkpoint saves, named save slots, deterministic replays, in-game Guild/Server leaderboards with replay-backed score verification, music room, endings, fullscreen mode, an optional FPS counter and auto-low graphics.
 >
@@ -9,6 +9,28 @@
 A complete, playable bullet-hell game inside World of Warcraft. It runs standalone in its own window at any time, and can also open automatically when you take a taxi flight (auto-pauses for combat, loading screens, death and landing).
 
 **No Touhou game data is included.** The addon code, rendering and rules are here; the original art, music, text and stage data must be generated locally from your own legally owned Japanese Touhou 6 ~ the Embodiment of Scarlet Devil ~ 1.02h copy. Without the data pack only the benchmark and import check work.
+
+## Easy install (no terminal)
+
+You need your own Japanese Touhou 6 1.02h zip (or extracted folder) and World of Warcraft Forever 1.60 with the addon unzipped into `World of Warcraft/_forever_/Interface/AddOns/FlightpathTouhou/`.
+
+Inside that `FlightpathTouhou` folder, double-click the launcher for your system:
+
+- **Windows:** `Install FlightpathTouhou Data.bat`  
+  It uses `py` or `python`. If Python is missing, it shows the python.org download link (`https://www.python.org/downloads/`).
+- **macOS:** `Install FlightpathTouhou Data.command`  
+  The file is executable. If macOS blocks a downloaded file, right-click it and choose **Open** (or run `chmod +x "Install FlightpathTouhou Data.command"` once).
+- **Linux:** `install_data.sh` (or run `./install_data.sh`)
+
+The launcher finds your Touhou 6 zip/folder automatically (Downloads, Desktop, Documents, `~/Documents/downloads`) and asks you to pick from a numbered list if there is more than one. It also finds your WoW `Interface/AddOns` folder automatically (Windows Program Files, macOS `/Applications/World of Warcraft/_forever_`, Linux Wine/Proton paths), picks a CJK font and the tools, builds the data pack, and copies `FlightpathTouhou_Data` into `AddOns`. Just press **Enter** to accept each default.
+
+On the easy path it also handles the usual setup automatically:
+
+- Installs **Pillow** to your user Python folder if it is missing.
+- Uses **thtk** if present, otherwise a built-in pure-Python Touhou 6 decoder (no thtk build needed).
+- Uses **ffmpeg** if present, otherwise downloads a pinned static ffmpeg build for your OS/architecture and verifies its pinned SHA-256 before using it.
+
+When it finishes it prints the exact install path and `Start WoW and enable FlightpathTouhou_Data in the AddOns list`. On errors the launcher pauses/shows a dialog instead of closing immediately. If you prefer the manual command-line steps, they remain below unchanged.
 
 ## Install (for WoW players)
 
@@ -25,7 +47,7 @@ A complete, playable bullet-hell game inside World of Warcraft. It runs standalo
 Or copy from source:
 
 - Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
-- Or unzip `dist/FlightpathTouhou-0.96.0.zip` there.
+- Or unzip `dist/FlightpathTouhou-0.97.0.zip` there.
 
 During development you can also skip the zip step entirely by copying/symlinking the repo folder itself into `AddOns/`.
 

@@ -15,7 +15,7 @@ local M, T, Play = env.M, env.T, env.T.Play
 Play.SetExtraUnlocked(true)
 local Sim, Combat, Ecl = T.StageSim, T.Combat, T.Ecl
 local OP = Ecl.OP
-H.eq(T.VERSION, "0.96.0", "addon version")
+H.eq(T.VERSION, "0.97.0", "addon version")
 
 local NOP = { frame = 1000000, op = OP.NOP, offset = 0, args = {} }
 local staticData = { subs = { { NOP } }, timeline = {} }

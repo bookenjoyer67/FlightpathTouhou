@@ -110,6 +110,18 @@ awk -v add_notes="$add_notes" -v add_meta="$add_meta" '
     }
 ' .pkgmeta > .release-pkgmeta.yaml
 
+for required_easy in \
+    "tools/extract_data.py" \
+    "tools/install_data.py" \
+    "Install FlightpathTouhou Data.command" \
+    "Install FlightpathTouhou Data.bat" \
+    "install_data.sh"; do
+    if grep -Fxq "  - $required_easy" .release-pkgmeta.yaml; then
+        echo ".release-pkgmeta.yaml must not ignore required easy-install file: $required_easy" >&2
+        exit 1
+    fi
+done
+
 cat >> .release-pkgmeta.yaml <<'YAML'
 
 manual-changelog:
