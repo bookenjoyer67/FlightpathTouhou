@@ -18,7 +18,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00002 })
 local M, T, Play, Anm = env.M, env.T, env.T.Play, env.T.Anm
-H.eq(T.VERSION, "0.97.0", "addon version")
+H.eq(T.VERSION, "0.98.0", "addon version")
 
 local PF_X, PF_Y = 32, 16
 local EPS = 1e-4

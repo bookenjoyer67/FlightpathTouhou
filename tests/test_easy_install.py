@@ -682,6 +682,157 @@ class EasyInstallTests(unittest.TestCase):
             self.assertIn("tools/install_data.py", text)
             self.assertIn('"$@"', text)
 
+    # ------------------------------------------------------------------ packaging split
+    def _toc_version(self):
+        toc = (ROOT / "FlightpathTouhou.toc").read_text(encoding="utf-8")
+        m = re.search(r"^## Version:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*$", toc, re.M)
+        self.assertIsNotNone(m, "missing TOC version")
+        return m.group(1)
+
+    def _run_cmd(self, args, **kwargs):
+        return subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, timeout=120, **kwargs)
+
+    def test_launchers_not_in_addon_zip_and_separate_asset(self):
+        version = self._toc_version()
+        launchers = [
+            "Install FlightpathTouhou Data.command",
+            "Install FlightpathTouhou Data.bat",
+            "install_data.sh",
+        ]
+        shipped_tools = [
+            "tools/extract_data.py",
+            "tools/install_data.py",
+        ]
+        # .pkgmeta must exclude every launcher and still ship both .py tools.
+        pkgmeta = (ROOT / ".pkgmeta").read_text(encoding="utf-8").splitlines()
+        ignore = set()
+        in_ignore = False
+        for line in pkgmeta:
+            if line.startswith("ignore:"):
+                in_ignore = True
+                continue
+            if in_ignore and line.startswith("  - "):
+                ignore.add(line[4:].strip().strip('"'))
+        for launcher in launchers:
+            self.assertIn(launcher, ignore, ".pkgmeta must ignore launcher " + launcher)
+        for tool in shipped_tools:
+            self.assertNotIn(tool, ignore, ".pkgmeta must ship " + tool)
+        self.assertIn("tools/build_launchers_zip.sh", ignore)
+        self.assertIn("tools/build_addon_zip.sh", ignore)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            addon_zip = base / ("FlightpathTouhou-%s.zip" % version)
+            proc = self._run_cmd(["bash", str(TOOLS / "build_addon_zip.sh"), version, str(addon_zip)])
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            with zipfile.ZipFile(addon_zip) as zf:
+                names = zf.namelist()
+                for launcher in launchers:
+                    self.assertNotIn("FlightpathTouhou/" + launcher, names,
+                                     "addon zip must not contain launcher " + launcher)
+                self.assertIn("FlightpathTouhou/tools/extract_data.py", names)
+                self.assertIn("FlightpathTouhou/tools/install_data.py", names)
+                tool_files = sorted(n for n in names
+                                    if n.startswith("FlightpathTouhou/tools/") and not n.endswith("/"))
+                self.assertEqual(tool_files, ["FlightpathTouhou/" + t for t in shipped_tools])
+                # No .bat/.command/.sh/executable launchers anywhere in the addon zip.
+                for name in names:
+                    if name.endswith("/"):
+                        continue
+                    self.assertFalse(name.lower().endswith((".bat", ".command", ".sh", ".exe")),
+                                     "addon zip contains runnable file: " + name)
+            # Deterministic: building again produces identical bytes.
+            addon_zip2 = base / "again.zip"
+            proc = self._run_cmd(["bash", str(TOOLS / "build_addon_zip.sh"), version, str(addon_zip2)])
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            self.assertEqual(addon_zip.read_bytes(), addon_zip2.read_bytes())
+
+            # The main verifier rejects each launcher if injected into the addon zip.
+            verify = str(ROOT / ".github" / "scripts" / "verify-package.sh")
+            for launcher in launchers:
+                bad = base / ("bad-" + launcher.replace(" ", "_") + ".zip")
+                with zipfile.ZipFile(addon_zip) as zin, zipfile.ZipFile(bad, "w") as zout:
+                    for info in zin.infolist():
+                        zout.writestr(info, zin.read(info))
+                    zout.writestr("FlightpathTouhou/" + launcher, b"launcher\n")
+                proc = self._run_cmd(["bash", verify, str(bad), version])
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertIn("must not contain one-click launcher", proc.stdout)
+
+            # Separate launchers asset: exact file set, byte-identical to repo files.
+            launchers_zip = base / ("FlightpathTouhou-%s-launchers.zip" % version)
+            proc = self._run_cmd(["bash", str(TOOLS / "build_launchers_zip.sh"),
+                                  version, str(launchers_zip)])
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            expected = {
+                "FlightpathTouhou/Install FlightpathTouhou Data.command",
+                "FlightpathTouhou/Install FlightpathTouhou Data.bat",
+                "FlightpathTouhou/install_data.sh",
+                "FlightpathTouhou/tools/install_data.py",
+                "FlightpathTouhou/tools/extract_data.py",
+                "FlightpathTouhou/LAUNCHERS.txt",
+            }
+            with zipfile.ZipFile(launchers_zip) as zf:
+                names = zf.namelist()
+                self.assertEqual(set(names), expected)
+                self.assertEqual(len(names), len(expected), "no extra or duplicate entries")
+                for rel in launchers + shipped_tools:
+                    self.assertEqual(zf.read("FlightpathTouhou/" + rel),
+                                     (ROOT / rel).read_bytes(), "asset copy differs: " + rel)
+                text = zf.read("FlightpathTouhou/LAUNCHERS.txt").decode("utf-8")
+                self.assertIn("Interface/AddOns/FlightpathTouhou/", text)
+                self.assertIn("extract", text.lower())
+                for rel in ("Install FlightpathTouhou Data.command", "install_data.sh"):
+                    info = zf.getinfo("FlightpathTouhou/" + rel)
+                    self.assertTrue((info.external_attr >> 16) & 0o111,
+                                    "launcher not executable in zip: " + rel)
+            # Deterministic asset build.
+            launchers_zip2 = base / "launchers-again.zip"
+            proc = self._run_cmd(["bash", str(TOOLS / "build_launchers_zip.sh"),
+                                  version, str(launchers_zip2)])
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            self.assertEqual(launchers_zip.read_bytes(), launchers_zip2.read_bytes())
+
+            # Launchers verifier accepts the exact asset and rejects extras/missing files.
+            proc = self._run_cmd(["bash", verify, "--launchers", str(launchers_zip), version])
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            extra_zip = base / "launchers-extra.zip"
+            with zipfile.ZipFile(launchers_zip) as zin, zipfile.ZipFile(extra_zip, "w") as zout:
+                for info in zin.infolist():
+                    zout.writestr(info, zin.read(info))
+                zout.writestr("FlightpathTouhou/tests/test_evil.lua", b"bad\n")
+            proc = self._run_cmd(["bash", verify, "--launchers", str(extra_zip), version])
+            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+            missing_zip = base / "launchers-missing.zip"
+            with zipfile.ZipFile(launchers_zip) as zin, zipfile.ZipFile(missing_zip, "w") as zout:
+                for info in zin.infolist():
+                    if info.filename == "FlightpathTouhou/tools/extract_data.py":
+                        continue
+                    zout.writestr(info, zin.read(info))
+            proc = self._run_cmd(["bash", verify, "--launchers", str(missing_zip), version])
+            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+
+            # Extracting addon zip then launchers zip over the same AddOns folder
+            # yields a working launcher tree (--help runs install_data.py safely).
+            addons = base / "AddOns"
+            with zipfile.ZipFile(addon_zip) as zf:
+                zf.extractall(addons)
+            with zipfile.ZipFile(launchers_zip) as zf:
+                zf.extractall(addons)
+            merged = addons / "FlightpathTouhou"
+            env = dict(os.environ)
+            env["FLIGHTPATH_NO_PAUSE"] = "1"
+            env["FLIGHTPATH_PYTHON"] = sys.executable
+            for launcher in ("install_data.sh", "Install FlightpathTouhou Data.command"):
+                for base_dir in (merged, ROOT):
+                    proc = subprocess.run(["/bin/bash", str(base_dir / launcher), "--help"],
+                                          cwd=base_dir, env=env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT, text=True, timeout=30)
+                    self.assertEqual(proc.returncode, 0, proc.stdout)
+                    self.assertIn("usage: install_data.py", proc.stdout)
+                    self.assertIn("AddOns list", proc.stdout)
+
     # ------------------------------------------------------------------ CLI regression
     def test_original_cli_path_regression(self):
         extract_data = load_extract_data()

@@ -63,6 +63,14 @@ jobs:
           fi
           bash .github/scripts/verify-package.sh "${zips[0]}" "$EXPECTED_VERSION"
 
+      - name: Build and verify launchers asset
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^## Version: *//p' FlightpathTouhou.toc | tr -d '\r')"
+          out="$RUNNER_TEMP/FlightpathTouhou-${VERSION}-launchers.zip"
+          bash tools/build_launchers_zip.sh "$VERSION" "$out"
+          bash .github/scripts/verify-package.sh --launchers "$out" "$VERSION"
+
       - name: Upload package artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -71,3 +79,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
+
+      - name: Upload launchers asset artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launchers-package-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/FlightpathTouhou-*-launchers.zip
+          if-no-files-found: error
+          retention-days: 7

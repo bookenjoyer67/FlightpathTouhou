@@ -76,6 +76,15 @@ jobs:
           fi
           bash .github/scripts/verify-package.sh "${zips[0]}" "$VERSION"
 
+      - name: Build and verify launchers asset
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/FlightpathTouhou-${VERSION}-launchers.zip"
+          bash tools/build_launchers_zip.sh "$VERSION" "$out"
+          bash .github/scripts/verify-package.sh --launchers "$out" "$VERSION"
+
       - name: Require CurseForge token
         if: ${{ !inputs.skip_curseforge }}
         env:
@@ -105,3 +114,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: -L -m .release-pkgmeta.yaml -n "{package-name}-{project-version}:{project-version}"
+
+      - name: Attach launchers zip to GitHub release
+        env:
+          VERSION: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          asset="$RUNNER_TEMP/FlightpathTouhou-${VERSION}-launchers.zip"
+          test -f "$asset"
+          # Upload only to GitHub; the launchers asset is never sent to CurseForge.
+          gh release upload "$VERSION" "$asset" --clobber

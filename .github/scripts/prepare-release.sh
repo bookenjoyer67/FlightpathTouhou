@@ -112,12 +112,29 @@ awk -v add_notes="$add_notes" -v add_meta="$add_meta" '
 
 for required_easy in \
     "tools/extract_data.py" \
-    "tools/install_data.py" \
+    "tools/install_data.py"; do
+    if grep -Fxq "  - $required_easy" .release-pkgmeta.yaml; then
+        echo ".release-pkgmeta.yaml must not ignore required easy-install file: $required_easy" >&2
+        exit 1
+    fi
+done
+
+# The addon zip must never ship runnable launchers (CurseForge rejects them);
+# tools/build_launchers_zip.sh packages them separately for the GitHub release.
+for excluded_launcher in \
     "Install FlightpathTouhou Data.command" \
     "Install FlightpathTouhou Data.bat" \
     "install_data.sh"; do
-    if grep -Fxq "  - $required_easy" .release-pkgmeta.yaml; then
-        echo ".release-pkgmeta.yaml must not ignore required easy-install file: $required_easy" >&2
+    if ! grep -Fxq "  - $excluded_launcher" .release-pkgmeta.yaml; then
+        echo ".release-pkgmeta.yaml must ignore one-click launcher (separate GitHub asset): $excluded_launcher" >&2
+        exit 1
+    fi
+done
+for excluded_tool in \
+    "tools/build_addon_zip.sh" \
+    "tools/build_launchers_zip.sh"; do
+    if ! grep -Fxq "  - $excluded_tool" .release-pkgmeta.yaml; then
+        echo ".release-pkgmeta.yaml must ignore non-shipping tool: $excluded_tool" >&2
         exit 1
     fi
 done

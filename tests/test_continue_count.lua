@@ -16,7 +16,7 @@ local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Scores, Replay, Save = env.M, env.T, env.T.Play, env.T.Scores, env.T.Replay, env.T.Save
 local Settings = T.Settings
 local UIParent = rawget(_G, "UIParent")
-H.eq(T.VERSION, "0.97.0", "addon version")
+H.eq(T.VERSION, "0.98.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 
 local function assertInside(inner, outer, eps, label)

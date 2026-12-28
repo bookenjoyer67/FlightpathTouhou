@@ -1,4 +1,4 @@
-> **Current status: 0.97.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
+> **Current status: 0.98.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
 >
 > Play Stages 1–7 (and Extra) with all four shot types, Easy–Lunatic difficulties, practice mode, checkpoint saves, named save slots, deterministic replays, in-game Guild/Server leaderboards with replay-backed score verification, music room, endings, fullscreen mode, an optional FPS counter and auto-low graphics.
 >
@@ -13,6 +13,8 @@ A complete, playable bullet-hell game inside World of Warcraft. It runs standalo
 ## Easy install (no terminal)
 
 You need your own Japanese Touhou 6 1.02h zip (or extracted folder) and World of Warcraft Forever 1.60 with the addon unzipped into `World of Warcraft/_forever_/Interface/AddOns/FlightpathTouhou/`.
+
+The one-click launchers are **not** inside the normal addon zip (CurseForge rejects executable launcher files in mod packages). Download `FlightpathTouhou-<version>-launchers.zip` from the same GitHub release and extract it **over** the installed `Interface/AddOns/FlightpathTouhou/` folder so the launchers merge into the existing addon folder next to `FlightpathTouhou.toc`. CurseForge users install the addon normally (or through the CurseForge client) and can grab `FlightpathTouhou-<version>-launchers.zip` from the GitHub release if they want the one-click wizard; the manual command-line steps below work with the addon zip alone.
 
 Inside that `FlightpathTouhou` folder, double-click the launcher for your system:
 
@@ -44,10 +46,12 @@ When it finishes it prints the exact install path and `Start WoW and enable Flig
    so that the folder `Interface/AddOns/FlightpathTouhou/` contains `FlightpathTouhou.toc`.
 3. Start WoW, open the **AddOns** list on the character screen and enable **Flightpath Touhou**.
 
+The addon zip contains `tools/extract_data.py` and `tools/install_data.py` but no one-click launchers (`Install FlightpathTouhou Data.bat`, `Install FlightpathTouhou Data.command`, `install_data.sh`). If you want the wizard, also download `FlightpathTouhou-<version>-launchers.zip` from the GitHub release and extract it over `Interface/AddOns/FlightpathTouhou/` (see **Easy install** above). The manual steps below work with just the addon zip.
+
 Or copy from source:
 
 - Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
-- Or unzip `dist/FlightpathTouhou-0.97.0.zip` there.
+- Or unzip `dist/FlightpathTouhou-0.98.0.zip` there.
 
 During development you can also skip the zip step entirely by copying/symlinking the repo folder itself into `AddOns/`.
 

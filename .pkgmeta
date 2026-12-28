@@ -5,9 +5,13 @@
 # standalone data-pack extractor tools/extract_data.py and the easy installer
 # tools/install_data.py never ship. The one-click launchers at the addon root
 # (Install FlightpathTouhou Data.command, Install FlightpathTouhou Data.bat,
-# install_data.sh) also ship. BigWigs packager ignore entries have no negation
-# support, so the non-shipping tools/ entries are listed individually
-# (verify-package.sh enforces the exact root launcher and tools/ file set).
+# install_data.sh) are NOT shipped in the addon zip (CurseForge rejects
+# executable launcher files in mod packages); they ship separately as the
+# FlightpathTouhou-<version>-launchers.zip GitHub release asset built by
+# tools/build_launchers_zip.sh, containing the three launchers, both tools and
+# LAUNCHERS.txt. BigWigs packager ignore entries have no negation support, so
+# the non-shipping tools/ entries and launchers are listed individually
+# (verify-package.sh enforces the exact addon and launchers file sets).
 ignore:
   - .github
   - .pkgmeta
@@ -18,6 +22,8 @@ ignore:
   - dist
   - tests
   - tools/__pycache__
+  - tools/build_addon_zip.sh
+  - tools/build_launchers_zip.sh
   - tools/bump_version.sh
   - tools/lua_oracle_trace.lua
   - tools/make_bench_assets.py
@@ -36,5 +42,8 @@ ignore:
   - HANDOFF.md
   - handoff.sh
   - release.sh
+  - Install FlightpathTouhou Data.command
+  - Install FlightpathTouhou Data.bat
+  - install_data.sh
   - "*.zip"
   - "*.sha256"

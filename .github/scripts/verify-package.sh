@@ -1,12 +1,29 @@
 #!/usr/bin/env bash
-# Verify that a packaged FlightpathTouhou zip contains the addon files and no
-# dev/CI/private files. Usage: verify-package.sh <zip> [expected-version]
+# Verify a packaged FlightpathTouhou addon zip or launchers asset zip.
+#
+# Usage:
+#   verify-package.sh <zip> [expected-version]
+#       Addon zip: addon files + tools/extract_data.py + tools/install_data.py,
+#       and no dev/CI/private files or one-click launchers.
+#   verify-package.sh --launchers <zip> [expected-version]
+#       Launchers asset zip: exactly the three launchers, both tools and
+#       LAUNCHERS.txt under a single top-level FlightpathTouhou/ folder.
 set -euo pipefail
+
+mode="addon"
+if [[ "${1:-}" == "--launchers" ]]; then
+    mode="launchers"
+    shift
+fi
 
 zipfile="${1:-}"
 expected_version="${2:-}"
 if [[ -z "$zipfile" || ! -f "$zipfile" ]]; then
-    echo "Usage: $0 <zip> [expected-version]" >&2
+    if [[ "$mode" == "launchers" ]]; then
+        echo "Usage: $0 --launchers <zip> [expected-version]" >&2
+    else
+        echo "Usage: $0 <zip> [expected-version]" >&2
+    fi
     exit 1
 fi
 
@@ -28,6 +45,57 @@ if [[ "$top_levels" != "FlightpathTouhou" ]]; then
     exit 1
 fi
 
+if [[ "$mode" == "launchers" ]]; then
+    expected_files="$(
+        printf '%s\n' \
+            "FlightpathTouhou/Install FlightpathTouhou Data.command" \
+            "FlightpathTouhou/Install FlightpathTouhou Data.bat" \
+            "FlightpathTouhou/install_data.sh" \
+            "FlightpathTouhou/tools/install_data.py" \
+            "FlightpathTouhou/tools/extract_data.py" \
+            "FlightpathTouhou/LAUNCHERS.txt" | sort
+    )"
+    actual_files="$(grep -v '/$' <<< "$entries" | sort)"
+    if [[ "$actual_files" != "$expected_files" ]]; then
+        echo "Launchers package must contain exactly the expected launcher asset files" >&2
+        diff -u <(printf '%s\n' "$expected_files") <(printf '%s\n' "$actual_files") >&2 || true
+        exit 1
+    fi
+    while IFS= read -r entry; do
+        [[ -z "$entry" ]] && continue
+        if [[ "$entry" == */ ]]; then
+            case "$entry" in
+                FlightpathTouhou/|FlightpathTouhou/tools/) ;;
+                *)
+                    echo "Launchers package contains an unexpected directory entry: $entry" >&2
+                    exit 1
+                    ;;
+            esac
+        else
+            case "$entry" in
+                "FlightpathTouhou/Install FlightpathTouhou Data.command"|\
+                "FlightpathTouhou/Install FlightpathTouhou Data.bat"|\
+                "FlightpathTouhou/install_data.sh"|\
+                "FlightpathTouhou/tools/install_data.py"|\
+                "FlightpathTouhou/tools/extract_data.py"|\
+                "FlightpathTouhou/LAUNCHERS.txt") ;;
+                *)
+                    echo "Launchers package contains an unexpected file: $entry" >&2
+                    exit 1
+                    ;;
+            esac
+        fi
+    done <<< "$entries"
+    if [[ -n "$expected_version" ]]; then
+        if ! unzip -p "$zipfile" FlightpathTouhou/LAUNCHERS.txt | grep -Fq "FlightpathTouhou $expected_version "; then
+            echo "Launchers package LAUNCHERS.txt does not name expected version '$expected_version'" >&2
+            exit 1
+        fi
+    fi
+    echo "Verified launchers asset $zipfile: FlightpathTouhou ${expected_version:-version not checked}, 6 expected files"
+    exit 0
+fi
+
 for required in \
     FlightpathTouhou/FlightpathTouhou.toc \
     FlightpathTouhou/src/core.lua \
@@ -38,10 +106,7 @@ for required in \
     FlightpathTouhou/README.md \
     FlightpathTouhou/CHANGELOG.md \
     FlightpathTouhou/tools/extract_data.py \
-    FlightpathTouhou/tools/install_data.py \
-    FlightpathTouhou/Install\ FlightpathTouhou\ Data.command \
-    FlightpathTouhou/Install\ FlightpathTouhou\ Data.bat \
-    FlightpathTouhou/install_data.sh; do
+    FlightpathTouhou/tools/install_data.py; do
     if ! grep -Fxq "$required" <<< "$entries"; then
         echo "Package is missing required file: $required" >&2
         exit 1
@@ -60,18 +125,19 @@ while IFS= read -r entry; do
     esac
 done <<< "$entries"
 
-# Root launchers are shipped at the addon root only (never in tools/).
+# One-click launchers are shipped only in the separate launchers asset zip,
+# never in the addon zip (CurseForge rejects executable launchers).
 for launcher in \
     "FlightpathTouhou/Install FlightpathTouhou Data.command" \
     "FlightpathTouhou/Install FlightpathTouhou Data.bat" \
     "FlightpathTouhou/install_data.sh"; do
-    if ! grep -Fxq "$launcher" <<< "$entries"; then
-        echo "Package is missing easy-install launcher: $launcher" >&2
+    if grep -Fxq "$launcher" <<< "$entries"; then
+        echo "Package must not contain one-click launcher (separate GitHub asset): $launcher" >&2
         exit 1
     fi
 done
 
-forbidden='(^|/)\.git(/|$)|(^|/)\.github(/|$)|(^|/)\.pkgmeta$|(^|/)\.gitignore$|(^|/)\.release[^/]*(/|$)|(^|/)tests(/|$)|(^|/)local(/|$)|(^|/)AGENTS\.md$|(^|/)HANDOFF\.md$|(^|/)handoff\.sh$|(^|/)release\.sh$|(^|/)tools/[^/]+\.(sh|lua|pyc)$|(^|/)tools/(bump_version\.sh|lua_oracle_trace\.lua|make_bench_assets\.py|oracle[^/]*|render_bench\.lua|__pycache__)(/|$)|(^|/)tools/__pycache__/|\.(zip|sha256|ogg|dat|exe)$'
+forbidden='(^|/)\.git(/|$)|(^|/)\.github(/|$)|(^|/)\.pkgmeta$|(^|/)\.gitignore$|(^|/)\.release[^/]*(/|$)|(^|/)tests(/|$)|(^|/)local(/|$)|(^|/)AGENTS\.md$|(^|/)HANDOFF\.md$|(^|/)handoff\.sh$|(^|/)release\.sh$|(^|/)tools/[^/]+\.(sh|lua|pyc)$|(^|/)tools/(bump_version\.sh|lua_oracle_trace\.lua|make_bench_assets\.py|oracle[^/]*|render_bench\.lua|build_addon_zip\.sh|build_launchers_zip\.sh|__pycache__)(/|$)|(^|/)tools/__pycache__/|(^|/)Install FlightpathTouhou Data\.(bat|command)$|(^|/)install_data\.sh$|(^|/)LAUNCHERS\.txt$|\.(zip|sha256|ogg|dat|exe)$'
 if grep -Eiq "$forbidden" <<< "$entries"; then
     echo "Package contains files that must not ship:" >&2
     grep -Ei "$forbidden" <<< "$entries" >&2
