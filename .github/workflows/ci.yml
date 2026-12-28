@@ -47,6 +47,12 @@ jobs:
 
       - name: Build addon package (no upload)
         uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2.7.0
+        env:
+          # packager v2.7.0 has no option to bypass its "Found future tag"
+          # guard, which skips branch-push builds when HEAD is tagged (e.g. a
+          # push to main at the release commit). Present branch pushes as a
+          # manual dispatch; tag builds and all other events are unchanged.
+          GITHUB_EVENT_NAME: ${{ github.event_name == 'push' && github.ref_type != 'tag' && 'workflow_dispatch' || github.event_name }}
         with:
           args: -d -n "{package-name}-{project-version}:{project-version}"
 
