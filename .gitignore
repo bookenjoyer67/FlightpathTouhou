@@ -20,3 +20,4 @@ dist/
 # Private agent handoff notes (local only)
 HANDOFF.md
 handoff.sh
+AGENTS.md
