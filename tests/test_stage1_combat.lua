@@ -11,8 +11,8 @@ probe:close()
 
 dofile(H.ADDON_DIR .. "/src/core.lua")
 dofile(H.ADDON_DIR .. "/src/ecl.lua")
-dofile(H.ADDON_DIR .. "/src/stage1_sim.lua")
-dofile(H.ADDON_DIR .. "/src/stage1_combat.lua")
+dofile(H.ADDON_DIR .. "/src/stage_sim.lua")
+dofile(H.ADDON_DIR .. "/src/stage_combat.lua")
 dofile(H.DATA_DIR .. "/data.lua")
 local Sim = FlightpathTouhou.StageSim
 local Ecl = FlightpathTouhou.Ecl

@@ -3,7 +3,7 @@
 -- Decodes the pack's pre-parsed ANM scripts (sprites, frame-timed opcodes,
 -- rotation/scale/fade/position interpolation) and executes one script tick
 -- per 60 Hz frame. It never consumes gameplay RNG; SetRandomSprite uses a
--- private visual LCG. Rendering is done by stage1_play.lua from the VM state.
+-- private visual LCG. Rendering is done by stage_play.lua from the VM state.
 local T = FlightpathTouhou
 local Anm = {}
 T.Anm = Anm

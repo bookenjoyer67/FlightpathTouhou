@@ -1,4 +1,4 @@
-> **Current status: 0.98.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
+> **Current status: 0.99.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
 >
 > Play Stages 1–7 (and Extra) with all four shot types, Easy–Lunatic difficulties, practice mode, checkpoint saves, named save slots, deterministic replays, in-game Guild/Server leaderboards with replay-backed score verification, music room, endings, fullscreen mode, an optional FPS counter and auto-low graphics.
 >
@@ -51,7 +51,7 @@ The addon zip contains `tools/extract_data.py` and `tools/install_data.py` but n
 Or copy from source:
 
 - Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
-- Or unzip `dist/FlightpathTouhou-0.98.0.zip` there.
+- Or unzip `dist/FlightpathTouhou-0.99.0.zip` there.
 
 During development you can also skip the zip step entirely by copying/symlinking the repo folder itself into `AddOns/`.
 
@@ -209,7 +209,7 @@ The repository contains a mock WoW harness and offline test suite; run `./tests/
 
 Layout of the source:
 
-- `src/` — addon Lua 5.1 modules: `core.lua`, `main.lua`, `stage1.lua` (data loader/import check), `bench.lua`, `ecl.lua` (ECL VM), `stage1_sim.lua`, `stage1_combat.lua`, `stage1_bg.lua` (STD backgrounds), `stage1_play.lua` (play window), `anm.lua`, `settings.lua`, `save.lua`, `checkpoint.lua`, `scores.lua`, `replay.lua`, `leaderboard.lua`, `musicroom.lua`, `ending.lua`, `flight.lua`.
+- `src/` — addon Lua 5.1 modules: `core.lua`, `main.lua`, `stage.lua` (data loader/import check), `bench.lua`, `ecl.lua` (ECL VM), `stage_sim.lua`, `stage_combat.lua`, `stage_bg.lua` (STD backgrounds), `stage_play.lua` (play window), `anm.lua`, `settings.lua`, `save.lua`, `checkpoint.lua`, `scores.lua`, `replay.lua`, `leaderboard.lua`, `musicroom.lua`, `ending.lua`, `flight.lua`.
 - `tex/` — procedural benchmark textures (`tools/make_bench_assets.py` regenerates them byte-for-byte).
 - `tools/extract_data.py` — the standalone data-pack importer (ships inside release/CurseForge builds too).
 - `tools/` also holds development tools (oracle scripts, `render_bench.lua`, `bump_version.sh`); they are not shipped in the release zip.

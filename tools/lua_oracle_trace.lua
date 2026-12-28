@@ -49,8 +49,8 @@ assert(actionsPath and tracePath, "--actions and --trace are required")
 
 dofile(root .. "/src/core.lua")
 dofile(root .. "/src/ecl.lua")
-dofile(root .. "/src/stage1_sim.lua")
-dofile(root .. "/src/stage1_combat.lua")
+dofile(root .. "/src/stage_sim.lua")
+dofile(root .. "/src/stage_combat.lua")
 dofile(root .. "/local/generated/FlightpathTouhou_Data/data.lua")
 
 local T = FlightpathTouhou

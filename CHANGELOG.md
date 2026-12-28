@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.99.0 - 2026-12-28
+
+Renamed the shared multi-stage engine source files so their names reflect that they serve all stages (Stages 1–7 + Extra) rather than Stage 1 only: `src/stage1.lua` → `src/stage.lua`, `src/stage1_play.lua` → `src/stage_play.lua`, `src/stage1_sim.lua` → `src/stage_sim.lua`, `src/stage1_combat.lua` → `src/stage_combat.lua`, and `src/stage1_bg.lua` → `src/stage_bg.lua` (all moved with `git mv`). Updated every live reference: `FlightpathTouhou.toc` load order, test/tool `dofile` paths, the `src/anm.lua` comment, and documentation (`AGENTS.md`, `HANDOFF.md`, `README.md`, architecture maps). No behavior, simulation, oracle, test-file names, or data-pack changes (pack 0.8.4, schema 2); tests remain `tests/test_stage1_*.lua` (not renamed). Historical CHANGELOG entries below may reference the former `src/stage1_*.lua` filenames; they correspond to the renamed files above. All 91 Lua test files plus the Python easy-installer suite pass; version bumped via `tools/bump_version.sh 0.99.0`.
+
 ## 0.98.0 - 2026-12-28
 
 CurseForge rejected the 0.97.0 release because its code policy forbids executable/runnable files (`.exe`/`.sh`/`.bat`/`.command`) inside a mod zip. The addon zip is now free of the three one-click launchers, and the launchers ship as a separate GitHub-release asset `FlightpathTouhou-<version>-launchers.zip`. Python `.py` tools remain in the addon zip (allowed by CurseForge). No addon Lua runtime, simulation/oracle or data-pack content/schema/version (0.8.4) change.
