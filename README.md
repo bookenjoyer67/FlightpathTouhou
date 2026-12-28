@@ -42,7 +42,7 @@ You need:
 
 The extractor ships inside the addon at `Interface/AddOns/FlightpathTouhou/tools/extract_data.py` (also in the GitHub repo).
 
-Linux / macOS shell:
+Linux:
 
 ```sh
 python3 tools/extract_data.py \
@@ -55,6 +55,33 @@ python3 tools/extract_data.py \
 cp -a local/generated/FlightpathTouhou_Data \
   "/path/to/World of Warcraft/_forever_/Interface/AddOns/"
 ```
+
+macOS (Intel or Apple Silicon; the extractor is plain Python 3, cross-platform — only the tool installs and paths differ). One-time dependencies with [Homebrew](https://brew.sh):
+
+```sh
+brew install python ffmpeg git
+python3 -m pip install --user pillow        # numpy optional
+git clone https://github.com/thtk/thtk.git /tmp/thtk && make -C /tmp/thtk   # provides thanm/thdat/thmsg in /tmp/thtk
+# CJK font: either install one, e.g.
+brew install --cask font-noto-sans-cjk-jp
+# or use a system font such as "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"
+```
+
+Then run the extractor (default WoW install is `/Applications/World of Warcraft/_forever_`; if it lives elsewhere, e.g. under `~/Applications`, adjust the `cp` target):
+
+```sh
+python3 tools/extract_data.py \
+  --zip "$HOME/Downloads/Touhou 6 - The Embodiment of Scarlet Devil.zip" \
+  --out local/generated/FlightpathTouhou_Data \
+  --thtk /tmp/thtk \
+  --stages 1,2,3,4,5,6,7 \
+  --font "$HOME/Library/Fonts/NotoSansCJKjp-Regular.otf"
+
+cp -a local/generated/FlightpathTouhou_Data \
+  "/Applications/World of Warcraft/_forever_/Interface/AddOns/"
+```
+
+If the Noto CJK cask installed the font under `/Library/Fonts` instead of `~/Library/Fonts`, point `--font` there (or at the system Hiragino font). First run on macOS may prompt for folder access to `Downloads`/`Documents`; allow it.
 
 Windows PowerShell (game usually under `C:\Program Files (x86)\World of Warcraft\_forever_`; use `py -3` if `python3` is not on PATH, and `.exe` paths for thtk/ffmpeg):
 
