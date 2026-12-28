@@ -7142,9 +7142,12 @@ local function onGameOver()
 	local campaign = saveState.campaign == true
 	local continued = (tonumber(sim and sim.continues) or 0) > 0
 	saveState.continued = continued
-	-- Continue is allowed for Arcade and practice runs (including
-	-- campaign+practice); ranked Campaign game over is final.
-	local canContinue = (not campaign) or practice
+	-- Continue is only available on practice runs (including campaign+practice,
+	-- which stays practice/unranked) and never during replay playback; all
+	-- non-practice Arcade/Campaign game overs are final. The live practice
+	-- toggle, the run's practice flag and the sim practice state must all agree.
+	local canContinue = practice and SU.practiceSetting() == true
+		and sim and sim.practice == true and not SU.isReplayActive()
 	local db = rawget(_G, "FlightpathTouhouDB")
 	-- Snapshot the score/replay/leaderboard tables so choosing Continue can
 	-- roll back a provisional game-over finalize cleanly (no high score,
@@ -7195,12 +7198,21 @@ end
 -- records, clear the run save and mark the run continued/disqualified.
 function Play.Continue()
 	if phase ~= "gameover" or not sim or not combat or replayUI.mode == "play" then return false end
-	-- Continue is allowed for Arcade and for any practice run (including
-	-- campaign+practice, which stays practice/unranked); a ranked Campaign
-	-- run has no Continue and refusal leaves the finalized card untouched.
-	if saveState.campaign == true and saveState.practice ~= true then return false end
+	-- Continue is a practice-only feature: enforce the live run's practice
+	-- flag, the recorded run flag, the sim practice state, the current practice
+	-- toggle (in case it was turned off mid-gameover) and refuse replay
+	-- playback. Any refusal leaves the finalized card and all state untouched.
+	if saveState.replay == true or SU.isReplayActive() then return false end
+	if saveState.practice ~= true then return false end
+	if sim.practice ~= true then return false end
+	if SU.practiceSetting() ~= true then return false end
 	if not sim.player or not sim.player.gameOver then return false end
 	if not (combat.continueRun) then return false end
+	-- Re-check the practice toggle at the moment of revive before mutating
+	-- any rollback/save state.
+	if SU.practiceSetting() ~= true or sim.practice ~= true or saveState.practice ~= true then
+		return false
+	end
 	local db = rawget(_G, "FlightpathTouhouDB")
 	local rb = saveState.gameOverRollback
 	saveState.gameOverRollback = nil
@@ -7221,7 +7233,7 @@ function Play.Continue()
 		if rb.highScore ~= nil and sim then sim.highScore = rb.highScore end
 	end
 	if T.Save and saveState.practice ~= true then T.Save.Clear(db) end
-	if not combat:continueRun() then return false end
+	if not combat:continueRun({ practice = true }) then return false end
 	if replayUI.mode == "record" and replayUI.recorder then
 		replayUI.committed = false
 		replayUI.lastResult = nil
@@ -7492,6 +7504,7 @@ local function newSimulation(opts)
 		anmFiles = stageData.anmFiles,
 		playerPower = power,
 		character = activeCharacter, shotType = activeShotType,
+		practice = isPractice, replay = isReplay,
 	})
 	if T.Scores then
 		if isCampaign and not isPractice then
@@ -7540,6 +7553,9 @@ local function newSimulation(opts)
 		sim, combat = nil, nil
 		return false
 	end
+	-- Keep the live run's practice/replay flags authoritative after restore.
+	sim.practice = isPractice and true or false
+	sim.replayPlayback = isReplay and true or false
 	sim.input = {}
 	saveState.seed = seed
 	saveState.recorded = false
@@ -8660,7 +8676,7 @@ function Play.OnUpdate(elapsed)
 				local target = tonumber(replayUI.record and replayUI.record.continues) or 0
 				if (saveState.campaign ~= true or saveState.practice == true)
 					and (tonumber(sim.continues) or 0) < target and combat and combat.continueRun then
-					combat:continueRun()
+					combat:continueRun({ replay = true })
 					accumulator = 0
 					break
 				else
@@ -11822,6 +11838,11 @@ function Play.RefreshMenu()
 			menuDescription(sid, shortName),
 			SU.startLabel(sid), false, true, SU.currentSave() ~= nil)
 		SU.refreshFooterSafe()
+	elseif phase == "gameover" and SU.continueRunBtn then
+		local canContinue = saveState.practice == true and SU.practiceSetting() == true
+			and sim and sim.practice == true and not SU.isReplayActive()
+		SU.setMainCardState("continueRun", SU.continueRunBtn, canContinue)
+		refreshSetupChoice()
 	else
 		refreshSetupChoice()
 	end

@@ -16,7 +16,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm = T.Play, T.Anm
-H.eq(T.VERSION, "0.94.0", "addon version")
+H.eq(T.VERSION, "0.95.0", "addon version")
 
 if not hasPack then
 	H.finish("render_slice20")

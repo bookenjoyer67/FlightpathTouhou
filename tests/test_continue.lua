@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
 local Save, Replay, Checkpoint = T.Save, T.Replay, T.Checkpoint
-H.eq(T.VERSION, "0.94.0", "addon version")
+H.eq(T.VERSION, "0.95.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 local function readDb() return rawget(_G, "FlightpathTouhouDB") end
 local frame = Play._GetFrame()
@@ -56,21 +56,97 @@ do
 	H.contains(Replay.Describe(one), "(Continued)", "Describe marks one continue")
 end
 
--- ---------------------------------------------------------- Continue revives in place
-Settings.SetPractice(false)
+-- ---------------------------------------------------------- non-practice Arcade game over is final
+local sim, combat
+do
+	Settings.SetPractice(false)
+	Settings.SetExtraUnlocked(false)
+	Scores.Clear()
+	Scores.SetPlayerName("Tester")
+	M.playerName = "Tester"
+	M.realmName = "TestRealm"
+	Play.SetShotName("ReimuA")
+	Play.SetDifficulty("Normal")
+	H.check(Play.SetStage(1), "select Stage 1")
+	H.check(Play.Open(), "open menu")
+	Play._GetButtons().resume:Click()
+	H.eq(Play._GetPhase(), "playing", "non-practice arcade run started")
+	sim, combat = Play._GetSim(), Play._GetCombat()
+	H.eq(sim.practice, false, "sim practice false for non-practice run")
+	H.eq(sim.continues, 0, "fresh run continues 0")
+	for _ = 1, 10 do env.step(1 / 60) end
+	sim.score = 2500000
+	sim.guiScore = 2500000
+	sim.power = 77
+	sim.playerPower = 77
+	sim.player.x = 123.5
+	sim.player.y = 345.25
+	sim.player.lives = 1
+	local beforeTick = sim.tick
+	local beforeRng = sim.rngSeed
+	local beforeScore = sim.score
+	local beforePower = sim.power
+	local beforeX, beforeY = sim.player.x, sim.player.y
+	sim.player.gameOver = true
+	env.step(1 / 60)
+	H.eq(Play._GetPhase(), "gameover", "non-practice arcade game over card shown")
+	local buttons = Play._GetButtons()
+	H.check(buttons.continueRun ~= nil and not buttons.continueRun:IsShown(),
+		"non-practice arcade game over hides Continue button")
+	H.eq(Scores.GetHighScore("ReimuA", "Normal"), 2500000,
+		"non-practice arcade game over records high score normally")
+	H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), 2500000,
+		"non-practice arcade game over records stage best normally")
+	local overTick = sim.tick
+	local overRng = sim.rngSeed
+	H.eq(overTick, beforeTick + 1, "game over tick advanced")
+	-- Direct simulation/combat continue is refused without practice.
+	H.eq(combat:continueRun(), false, "Combat:continueRun refuses non-practice run")
+	H.eq(combat:continueRun({ practice = true }), false,
+		"Combat:continueRun refuses explicit practice flag on non-practice run")
+	H.eq(Play.Continue(), false, "Play.Continue refuses non-practice arcade run")
+	H.eq(Play._GetPhase(), "gameover", "non-practice phase stays gameover")
+	H.eq(sim.player.gameOver, true, "non-practice player stays game over")
+	H.eq(sim.continues, 0, "non-practice continues count stays 0")
+	H.eq(sim.tick, overTick, "non-practice refused continue keeps tick")
+	H.eq(sim.rngSeed, overRng, "non-practice refused continue keeps RNG")
+	H.eq(sim.score, beforeScore, "non-practice refused continue keeps score")
+	H.eq(sim.power, beforePower, "non-practice refused continue keeps power")
+	H.near(sim.player.x, beforeX, 1e-9, "non-practice refused continue keeps x")
+	H.near(sim.player.y, beforeY, 1e-9, "non-practice refused continue keeps y")
+	H.eq(Scores.GetHighScore("ReimuA", "Normal"), 2500000,
+		"refused continue keeps provisional high score")
+	local rec = Replay.GetLatest(readDb())
+	H.check(rec ~= nil and rec.reason == "gameover" and rec.continues == 0 and rec.practice == false,
+		"non-practice game over keeps committed ranked replay")
+	H.eq(db.play.save, nil, "non-practice game over clears run save")
+	-- Command path is refused too and leaves the card untouched.
+	env.command("/fpttouhou continue")
+	H.check(H.findMessage(env, "No practice game over to continue") ~= nil,
+		"command continue reports practice-only refusal")
+	H.eq(Play._GetPhase(), "gameover", "command continue keeps gameover phase")
+	H.eq(sim.player.gameOver, true, "command continue keeps player game over")
+	H.eq(sim.continues, 0, "command continue keeps continues 0")
+	Play.Close()
+end
+
+-- ---------------------------------------------------------- practice Arcade Continue revives in place
+Settings.SetPractice(true)
 Settings.SetExtraUnlocked(false)
 Scores.Clear()
+Replay.Clear(readDb())
 Scores.SetPlayerName("Tester")
 M.playerName = "Tester"
 M.realmName = "TestRealm"
 Play.SetShotName("ReimuA")
 Play.SetDifficulty("Normal")
-H.check(Play.SetStage(1), "select Stage 1")
-H.check(Play.Open(), "open menu")
+H.check(Play.SetStage(1), "select Stage 1 for practice continue")
+H.check(Play.Open(), "open menu for practice continue")
 Play._GetButtons().resume:Click()
-H.eq(Play._GetPhase(), "playing", "run started")
-H.eq(Play._GetSim().continues, 0, "fresh run continues 0")
-local sim, combat = Play._GetSim(), Play._GetCombat()
+H.eq(Play._GetPhase(), "playing", "practice run started")
+sim, combat = Play._GetSim(), Play._GetCombat()
+H.eq(sim.practice, true, "sim practice true for practice run")
+H.eq(sim.continues, 0, "fresh practice run continues 0")
 for _ = 1, 10 do env.step(1 / 60) end
 sim.score = 2500000
 sim.guiScore = 2500000
@@ -86,20 +162,41 @@ local beforePower = sim.power
 local beforeX, beforeY = sim.player.x, sim.player.y
 sim.player.gameOver = true
 env.step(1 / 60)
-H.eq(Play._GetPhase(), "gameover", "game over card shown")
+H.eq(Play._GetPhase(), "gameover", "practice game over card shown")
 local buttons = Play._GetButtons()
-H.check(buttons.continueRun ~= nil and buttons.continueRun:IsShown(), "Continue button visible on game over card")
+H.check(buttons.continueRun ~= nil and buttons.continueRun:IsShown(),
+	"practice Continue button visible on game over card")
 H.contains(buttons.continueRun.label:GetText(), "Continue", "Continue button label")
 H.contains(Play._GetOverlayDesc(), "Try again", "game over card offers retry/continue choice")
--- provisional game-over score exists before choosing Continue
-H.eq(Scores.GetHighScore("ReimuA", "Normal"), 2500000, "provisional gameover score recorded before continue")
+H.check(Play.IsPractice(), "practice game over stays practice")
+-- Provisional practice pscr exists before choosing Continue; Arcade high untouched.
+H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), 2500000,
+	"provisional practice gameover pscr recorded before continue")
+H.eq(Scores.GetHighScore("ReimuA", "Normal"), 1000000,
+	"practice game over never inserts Arcade high score")
 local overTick = sim.tick
 local overRng = sim.rngSeed
 H.eq(overTick, beforeTick + 1, "game over tick advanced")
+-- Toggling practice off mid-gameover refuses Continue and leaves all state untouched.
+Settings.SetPractice(false)
+H.eq(Play.Continue(), false, "Continue refused after practice toggled off mid-gameover")
+H.eq(combat:continueRun({ practice = true }), false,
+	"direct continue refused after practice toggled off mid-gameover")
+H.eq(Play._GetPhase(), "gameover", "toggled-off Continue keeps gameover phase")
+H.eq(sim.player.gameOver, true, "toggled-off Continue keeps player game over")
+H.eq(sim.continues, 0, "toggled-off Continue keeps continues 0")
+H.eq(sim.player.lives, 1, "toggled-off Continue keeps lives")
+H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), 2500000,
+	"toggled-off Continue leaves provisional pscr untouched")
+local recBeforeToggle = Replay.GetLatest(readDb())
+H.check(recBeforeToggle ~= nil and recBeforeToggle.reason == "gameover",
+	"toggled-off Continue leaves gameover replay untouched")
+-- Restore the toggle: Continue works again for the practice run.
+Settings.SetPractice(true)
 -- Continue: revive in place with 3 lives, roll back provisional scores/replay
 M.sentAddonMessages = {}
-H.check(Play.Continue(), "Play.Continue succeeds")
-H.eq(Play._GetPhase(), "playing", "continue resumes playing")
+H.check(Play.Continue(), "practice Play.Continue succeeds")
+H.eq(Play._GetPhase(), "playing", "practice continue resumes playing")
 sim, combat = Play._GetSim(), Play._GetCombat()
 H.eq(sim.tick, overTick, "continue does not reset tick")
 H.eq(sim.score, beforeScore, "continue does not reset score")
@@ -114,13 +211,14 @@ H.check(Play.IsContinued(), "Play.IsContinued true")
 H.eq(Play.GetContinueCount(), 1, "Play.GetContinueCount 1")
 H.eq(Play._GetCombat().startBombs, sim.player.bombs, "bombs refilled to run start bombs")
 H.eq(db.play.save, nil, "continued run has no pending run save")
-H.eq(Scores.GetHighScore("ReimuA", "Normal"), 1000000, "provisional high score rolled back on continue")
+H.eq(Scores.GetHighScore("ReimuA", "Normal"), 1000000, "practice continue never inserts high score")
 H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), 0, "provisional pscr rolled back on continue")
 H.eq(#Replay.List(readDb()), 0, "provisional gameover replay rolled back on continue")
 H.eq(LB.OwnBestForStageDiff(1, 1), 0, "continued run not an own leaderboard best")
 H.eq(LB.OnScoreRecorded(Play._GetLastScoreResult() or { continued = true, highEntry = { score = 1 } }), false,
 	"continued result cannot broadcast")
 H.contains(Play._GetHud().sub:GetText(), "Continued", "HUD marks continued run")
+H.contains(Play._GetHud().sub:GetText(), "Practice", "HUD marks practice run")
 H.check(not Play._GetOverlayBackdrop().parent:IsShown(), "card hidden after continue")
 -- Next tick revives through the normal spawn/invulnerable branch deterministically.
 env.step(1 / 60)
@@ -128,7 +226,7 @@ H.eq(Play._GetPhase(), "playing", "still playing after continue tick")
 H.eq(sim.player.gameOver, false, "alive after continue tick")
 H.check(sim.player.state == T.Combat.PLAYER_STATE_INVULNERABLE, "continue uses spawn/invulnerable revive state")
 H.check(sim.tick == overTick + 1, "tick continues after revive")
--- Continued runs never write a pending run save on pause/close/checkpoint.
+-- Continued practice runs never write a pending run save on pause/close/checkpoint.
 Play.Pause("paused")
 H.eq(db.play.save, nil, "continued run pause writes no save")
 H.contains(Play._GetOverlayDesc(), "Continued", "pause card marks continued")
@@ -137,25 +235,26 @@ Play._GetButtons().closeFooter:Click()
 H.eq(Play._GetPhase(), "hidden", "continued run closed")
 H.eq(db.play.save, nil, "continued run close writes no save")
 local contRec = Replay.GetLatest(readDb())
-H.check(contRec ~= nil, "continued run replay committed")
+H.check(contRec ~= nil, "continued practice run replay committed")
 H.eq(contRec.continues, 1, "replay metadata stores continues count")
+H.eq(contRec.practice, true, "continued practice replay keeps practice flag")
 H.contains(Replay.Describe(contRec), "(Continued)", "continued replay described")
-H.assertSerializable(readDb(), "DB plain after continued arcade run")
+H.assertSerializable(readDb(), "DB plain after continued practice arcade run")
 
--- ---------------------------------------------------------- continued run disqualification on clear
+-- ---------------------------------------------------------- continued practice run disqualification on clear
 Play.Open()
 Play._GetButtons().resume:Click()
 sim, combat = Play._GetSim(), Play._GetCombat()
 M.sentAddonMessages = {}
--- Trigger gameover+continue quickly on a fresh run with high score
+-- Trigger gameover+continue quickly on a fresh practice run with high score
 env.step(1 / 60)
 sim.score = 3333333
 sim.guiScore = 3333333
 sim.player.lives = 1
 sim.player.gameOver = true
 env.step(1 / 60)
-H.eq(Play._GetPhase(), "gameover", "second run game over")
-H.check(Play.Continue(), "second run continues")
+H.eq(Play._GetPhase(), "gameover", "second practice run game over")
+H.check(Play.Continue(), "second practice run continues")
 sim, combat = Play._GetSim(), Play._GetCombat()
 local savedPscr = Scores.GetPscr("ReimuA", 1, "Normal")
 local savedHigh = Scores.GetHighScore("ReimuA", "Normal")
@@ -167,10 +266,10 @@ sim.enemies = {}
 sim.bossPresent = false
 sim.bosses = {}
 env.runUntil(function() return Play._GetPhase() ~= "playing" end, 2)
-H.eq(Play._GetPhase(), "clear", "continued run clear")
+H.eq(Play._GetPhase(), "clear", "continued practice run clear")
 H.contains(Play._GetOverlayDesc(), "Continued - score does not count", "clear card marks continued disqualification")
-H.eq(Scores.GetHighScore("ReimuA", "Normal"), savedHigh, "continued clear adds no high score")
-H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), savedPscr, "continued clear does not update pscr")
+H.eq(Scores.GetHighScore("ReimuA", "Normal"), savedHigh, "continued practice clear adds no high score")
+H.eq(Scores.GetPscr("ReimuA", 1, "Normal"), savedPscr, "continued practice clear does not update pscr")
 H.eq(LB.OwnBestForStageDiff(1, 1), 0, "continued clear publishes no leaderboard best")
 H.eq(LB.OnScoreRecorded(Play._GetLastScoreResult()), false, "continued clear result not broadcast")
 H.eq(db.play.save, nil, "continued clear leaves no save")
@@ -181,13 +280,14 @@ for _, msg in ipairs(M.sentAddonMessages) do
 end
 H.check(not sawBroadcast, "no continued score broadcast sent")
 local clearRec = Replay.GetLatest(readDb())
-H.check(clearRec ~= nil and clearRec.reason == "clear", "continued clear replay committed")
+H.check(clearRec ~= nil and clearRec.reason == "clear" and clearRec.practice == true,
+	"continued clear practice replay committed")
 H.eq(clearRec.continues, 1, "continued clear replay stores continues")
 Play.Close()
 
--- ---------------------------------------------------------- stage 6 continued clear: no Extra/ending unlock
+-- ---------------------------------------------------------- stage 6 continued practice clear: no Extra/ending unlock
 Settings.SetExtraUnlocked(false)
-Settings.SetPractice(false)
+Settings.SetPractice(true)
 Settings.SetEndingUnlocked("stage6", false)
 Scores.Clear()
 H.check(Play.SetStage(6), "select Stage 6")
@@ -221,6 +321,7 @@ Play.Close()
 -- ---------------------------------------------------------- save metadata persists continues
 do
 	Settings.SetExtraUnlocked(false)
+	Settings.SetPractice(false)
 	Play.SetStage(2)
 	Play.Open()
 	Play._GetButtons().resume:Click()
@@ -470,10 +571,10 @@ do
 	Settings.SetPractice(false)
 end
 
--- ---------------------------------------------------------- replay a continued run identically
+-- ---------------------------------------------------------- replay a continued practice run identically
 do
 	Scores.Clear()
-	Settings.SetPractice(false)
+	Settings.SetPractice(true)
 	Settings.SetExtraUnlocked(true)
 	-- Use a deterministic natural death on Stage 7? No: Stage 1 no-input run
 	-- reaches a natural game over; record it, continue once, then replay.

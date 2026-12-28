@@ -14,7 +14,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Settings = T.Settings
-H.eq(T.VERSION, "0.94.0", "addon version")
+H.eq(T.VERSION, "0.95.0", "addon version")
 
 -- ------------------------------------------------------------ defaults
 H.eq(Settings.GetExtraUnlocked(), false, "Extra locked by default")
@@ -118,6 +118,8 @@ sim.player.gameOver = true
 env.step(1 / 60)
 H.eq(Play._GetPhase(), "gameover", "practice game over detected")
 H.contains(Play._GetOverlayDesc(), "(Practice)", "game over card marks practice")
+H.check(Play._GetButtons().continueRun:IsShown(), "practice game over shows Continue button")
+H.check(Play.IsPractice(), "practice game over is a practice run")
 H.eq(db.play.save, nil, "practice game over writes no save")
 Play.Close()
 

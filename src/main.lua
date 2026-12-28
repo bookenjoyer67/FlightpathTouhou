@@ -1204,7 +1204,7 @@ local function stage1Command(message)
 		if T.Play.Continue() then
 			T.Print("Continued with 3 lives. Continued - score does not count.")
 		else
-			T.Print("No game over to continue.")
+			T.Print("No practice game over to continue (Continue is only available on practice runs).")
 		end
 	elseif cmd == "debug" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
@@ -1293,7 +1293,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou perf [reset] - print or reset deterministic render performance counters")
 		T.Print("/fpttouhou mem - print retained memory/Lua KB/frame/region/pool counters (closed window also forces GC)")
 		T.Print("/fpttouhou gc [status|now|<seconds>] - closed-window release counters (release is immediate on close; <seconds> sets optional follow-up collect grace, default 0s)")
-		T.Print("/fpttouhou continue - continue from a Game Over card in place with 3 lives (continued runs are disqualified)")
+		T.Print("/fpttouhou continue - continue from a practice Game Over card in place with 3 lives (practice continued runs stay unranked)")
 		T.Print("/fpttouhou debug taxi on|off|auto - simulate a taxi flight for testing")
 		T.Print("/fpttouhou selftest - run real Stage 1 Sub0/Sub4 bytecode through the Lua ECL VM")
 		T.Print("/fpttouhou simtest - run the full Stage 1 timeline + enemy simulation headlessly (16000 ticks, Normal)")

@@ -183,6 +183,12 @@ function Sim.New(eclData, opts)
 	-- Continue count for this run (0 = never continued). Continued runs are
 	-- disqualified from scores/leaderboards/Extra and ending unlocks.
 	self.continues = 0
+	-- Practice run flag (Continue is only allowed on practice runs). Set by
+	-- Play.newSimulation from the live run's practice toggle state.
+	self.practice = opts.practice == true
+	-- True during replay playback; lets old saved continued replays auto-continue
+	-- internally without exposing Continue to non-practice live runs.
+	self.replayPlayback = opts.replay == true
 	-- EnemyManager::AddedCallback draws the initial random-item counters right
 	-- after GameManager resets generationCount at stage start (2 RNG calls).
 	self.randomItemSpawnIndex = 0

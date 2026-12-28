@@ -1303,9 +1303,25 @@ end
 -- normal respawn state machine so the next tick grants the source spawn
 -- invulnerability/bullet-grace branch deterministically. Increments the run's
 -- continue count (disqualifies the run from ranking).
-function Combat:continueRun()
+--
+-- Continue is a practice-only feature: a non-practice live run is refused
+-- (opts.practice is Play's explicit practice marker; opts.replay is the
+-- internal replay-playback auto-continue path for already-recorded continued
+-- replays).
+function Combat:continueRun(opts)
 	local sim, pl = self.sim, self.sim.player
 	if not pl or not pl.gameOver then return false end
+	local practice = sim.practice == true
+	if practice and T.Settings and T.Settings.GetPractice then
+		-- The live practice toggle must still be on at the moment of revive
+		-- (guards a practice run whose toggle was turned off mid-gameover).
+		if T.Settings.GetPractice() ~= true then practice = false end
+	end
+	if not practice then
+		local replayContinue = opts and opts.replay == true and sim.replayPlayback == true
+		if not replayContinue then return false end
+	end
+	if opts and opts.practice == true and not practice then return false end
 	pl.gameOver = false
 	pl.lives = 3
 	pl.bombs = self.startBombs

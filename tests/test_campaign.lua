@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Scores, LB, Settings, Replay, Save =
 	env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings, env.T.Replay, env.T.Save
-H.eq(T.VERSION, "0.94.0", "addon version")
+H.eq(T.VERSION, "0.95.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 local function readDb() return rawget(_G, "FlightpathTouhouDB") end
 local function advance(seconds, dt)
@@ -537,6 +537,9 @@ do
 	env.step(1 / 60)
 	H.eq(Play._GetPhase(), "gameover", "campaign game over")
 	H.check(not Play._GetButtons().continueRun:IsShown(), "campaign game over hides Continue button")
+	H.eq(combat:continueRun(), false, "Combat:continueRun refuses non-practice campaign run")
+	H.eq(combat:continueRun({ practice = true }), false,
+		"Combat:continueRun refuses explicit practice flag on non-practice campaign run")
 	H.eq(Play.Continue(), false, "Play.Continue refuses in campaign")
 	H.eq(Play._GetPhase(), "gameover", "campaign phase stays gameover after refused Continue")
 	H.eq(sim.player.gameOver, true, "player stays game over after refused Continue")

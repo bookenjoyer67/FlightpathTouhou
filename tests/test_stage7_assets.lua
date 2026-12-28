@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Anm, Sim, Ecl = T.Anm, T.StageSim, T.Ecl
-H.eq(T.VERSION, "0.94.0", "addon version")
+H.eq(T.VERSION, "0.95.0", "addon version")
 Play.SetExtraUnlocked(true)
 
 local pack = T.Stage1.LoadPack()
