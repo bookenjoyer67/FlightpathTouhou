@@ -43,13 +43,17 @@ old_version = m.group(1)
 esc_old = re.escape(old_version)
 esc_new = re.escape(new_version)
 
-# (file, pattern, replacement, required_count, label, optional)
-# optional=True means skip cleanly if the pattern is absent; otherwise a
-# missing pattern is a hard error. For files, None means "all tests/test_*.lua".
+# (file, pattern, replacement, required_count, label, flags)
+# Missing patterns are hard errors. AGENTS.md and HANDOFF.md are gitignored
+# local notes that may be absent in CI checkouts, so their files are optional.
 specs = []
+
+OPTIONAL_FILES = ("AGENTS.md", "HANDOFF.md")
 
 
 def add(path, pattern, repl, count, label, optional=False):
+    if path in OPTIONAL_FILES and not os.path.exists(path):
+        return
     specs.append((path, pattern, repl, count, label, optional))
 
 
@@ -151,6 +155,8 @@ def check_or_noop():
     errors = []
 
     def expect(path, pattern, label):
+        if path in OPTIONAL_FILES and not os.path.exists(path):
+            return
         src = open(path, encoding="utf-8").read()
         if not re.search(pattern, src):
             errors.append("%s: missing %s (%s)" % (path, label, pattern))
