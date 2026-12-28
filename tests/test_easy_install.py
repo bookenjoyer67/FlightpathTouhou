@@ -31,6 +31,8 @@ import install_data as I  # noqa: E402
 def load_extract_data():
     if "extract_data" in sys.modules:
         return sys.modules["extract_data"]
+    if importlib.util.find_spec("PIL") is None:
+        raise unittest.SkipTest("Pillow not installed")
     spec = importlib.util.spec_from_file_location("extract_data", TOOLS / "extract_data.py")
     mod = importlib.util.module_from_spec(spec)
     sys.modules["extract_data"] = mod
