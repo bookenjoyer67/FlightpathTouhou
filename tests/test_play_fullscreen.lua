@@ -25,7 +25,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "1.0.0", "addon version")
+H.eq(T.VERSION, "1.0.1", "addon version")
 local frame = Play._GetFrame()
 local win = Play._GetContentFrame()
 local backdrop = Play._GetLayoutBackdrop()
@@ -1212,6 +1212,21 @@ for i = 1, #narrowShapes do
 		label .. ": compact chrome clear of bottom player area")
 	assertNoOverlap(st.chrome, st.hud, EPS, label .. ": compact chrome clears HUD")
 	assertNoOverlap(st.chrome, st.char, EPS, label .. ": compact chrome clears char card")
+	-- Source dialogue box/text must be rebased out from under the compact
+	-- character card and stay inside the playfield at every narrow shape.
+	H.eq(st.dialogue.shifted, true, label .. ": compact dialogue rebased")
+	local dlgRect = viewRectToScreen(st.dialogue.logicalX, st.dialogue.logicalY,
+		st.dialogue.logicalW, st.dialogue.logicalH)
+	assertInside(dlgRect, st.playfield, EPS, label .. ": compact dialogue box inside playfield")
+	assertNoOverlap(dlgRect, st.char, EPS, label .. ": compact dialogue box clears char card")
+	H.check(dlgRect.left >= st.char.right - EPS, label .. ": compact dialogue box right of char card")
+	H.check(dlgRect.right <= st.playfield.right + EPS, label .. ": compact dialogue box right inside playfield")
+	H.check(st.dialogue.logicalX + 16 > (st.char.right - st.view.left) / st.view.scale + EPS,
+		label .. ": compact dialogue text origin clears char card")
+	local dlgBox = Play._GetTextBackdrops().dialogueBox
+	H.eq(dlgBox.points[1].x, st.dialogue.logicalX, label .. ": dialogue box anchor x follows layout")
+	H.eq(dlgBox.points[1].y, -st.dialogue.logicalY, label .. ": dialogue box anchor y follows layout")
+	H.eq(dlgBox.w, st.dialogue.logicalW, label .. ": dialogue box width follows layout")
 	assertAnchorGeometry(st, label)
 	assertHudLabelsInside(st, label, true)
 	assertChromeWidgetsInside(st, label, true)
@@ -1288,9 +1303,16 @@ local _, _, fpsInsideChrome = Play.ScreenToChrome(fpx, fpy)
 H.eq(fpsInsideChrome, true, "chrome point maps inside chrome area")
 local fpsMapped = chromeRectToScreen(cl.fps.x, cl.fps.y, cl.fps.w, cl.fps.h)
 assertRectNear(fpsRect, fpsMapped, 1e-3, "FPS label real rect matches chrome layout")
--- Dialogue box logical view rect stays inside the scaled playfield rect.
+-- Dialogue box logical view rect stays inside the scaled playfield rect and
+-- keeps the source coordinates in side-column fullscreen layout.
+H.eq(layoutFs.dialogue.shifted, false, "side-column dialogue keeps source coordinates")
+H.near(layoutFs.dialogue.logicalX, 80, 1e-9, "side-column dialogue x 80")
+H.near(layoutFs.dialogue.logicalY, 384, 1e-9, "side-column dialogue y 384")
+H.near(layoutFs.dialogue.logicalW, 288, 1e-9, "side-column dialogue w 288")
+H.near(layoutFs.dialogue.textX, 96, 1e-9, "side-column dialogue text x 96")
 local dialogueRect = viewRectToScreen(80, 384, 288, 48)
 assertInside(dialogueRect, layoutFs.playfield, 1e-6, "dialogue box inside fullscreen playfield")
+assertNoOverlap(dialogueRect, layoutFs.char, 1e-6, "dialogue box clears side character panel")
 -- HUD column widgets are visible while playing, mapped inside the HUD frame.
 local hud = Play._GetHud()
 H.check(hud.title:IsShown() and hud.score:IsShown() and hud.hint1:IsShown(),
@@ -1321,6 +1343,14 @@ H.check(layoutFs.playfield.left >= 0 and math.abs((layoutFs.playfield.left) - (l
 -- unchanged and the frame still renders with the same draw count.
 env.command("/fpttouhou fullscreen off")
 H.check(not Play.IsFullscreen(), "windowed while playing")
+local winDlg = Play._GetLayoutState().dialogue
+H.eq(winDlg.shifted, false, "windowed dialogue resets to source coordinates")
+H.near(winDlg.logicalX, 80, 1e-9, "windowed dialogue x reset 80")
+H.near(winDlg.logicalY, 384, 1e-9, "windowed dialogue y reset 384")
+H.near(winDlg.logicalW, 288, 1e-9, "windowed dialogue width reset 288")
+H.near(winDlg.textX, 96, 1e-9, "windowed dialogue text x reset 96")
+H.near(Play._GetTextBackdrops().dialogueBox.points[1].x, 80, 1e-9, "windowed dialogue box anchor reset")
+H.near(Play._GetTextBackdrops().dialogueBox.w, 288, 1e-9, "windowed dialogue box width reset")
 Play.Render()
 local winTextures = collectViewTextures()
 local same, diffKey = sameCounts(countVisibleTextures(fsTextures), countVisibleTextures(winTextures))

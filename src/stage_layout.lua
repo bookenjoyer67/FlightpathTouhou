@@ -62,6 +62,58 @@ local function computeLayoutScale()
 	return floor(s * 1000 + 0.5) / 1000
 end
 
+-- Dialogue box/text layout in the fixed 640x480 view. Windowed mode and wide
+-- fullscreen layouts with side columns keep the source coordinates exactly
+-- (box view 80..368 x 384..432, text origin x=96, rows y=388/412). In the
+-- compact fullscreen overlay layout the character card overlays the left part
+-- of the playfield, so the dialogue box and both text rows are rebased into
+-- the uncovered right strip of the playfield (clamped inside the playfield
+-- bounds) instead of disappearing under the card.
+local DIALOGUE_BASE_X, DIALOGUE_BASE_Y = 80, 384
+local DIALOGUE_BASE_W, DIALOGUE_BASE_H = 288, 48
+local DIALOGUE_TEXT_INSET = 16
+local function computeDialogueLayout(m)
+	local d = {
+		x = DIALOGUE_BASE_X, y = DIALOGUE_BASE_Y,
+		w = DIALOGUE_BASE_W, h = DIALOGUE_BASE_H,
+		textX = DIALOGUE_BASE_X + DIALOGUE_TEXT_INSET,
+		textY1 = 388, textY2 = 412,
+		maxTextW = DIALOGUE_BASE_W - DIALOGUE_TEXT_INSET * 2,
+		shifted = false,
+	}
+	if m.fullscreen and m.view and m.char then
+		local vs = m.view.scale > 0 and m.view.scale or 1
+		local charLeftView = (m.char.left - m.view.left) / vs
+		local charRightView = (m.char.right - m.view.left) / vs
+		local pfRight = PF_X + PF_W
+		if charRightView > d.x + 0.5 and charLeftView < pfRight then
+			local gap = 2
+			local newX = math.ceil(charRightView + gap)
+			local minWidth = 96
+			if pfRight - newX >= minWidth then
+				d.x = newX
+				d.w = pfRight - newX
+				d.shifted = true
+			else
+				-- Extremely narrow fallback: place the box below the compact
+				-- card rather than under it, still inside the playfield.
+				local charBottomView = (m.view.top - m.char.bottom) / vs
+				local newY = math.ceil(charBottomView + gap)
+				if newY > d.y and newY + d.h <= PF_Y + PF_H then
+					d.y = newY
+					d.shifted = true
+				end
+			end
+		end
+	end
+	d.textX = d.x + DIALOGUE_TEXT_INSET
+	d.textY1 = d.y + 4
+	d.textY2 = d.y + 28
+	d.maxTextW = d.w - DIALOGUE_TEXT_INSET * 2
+	if d.maxTextW < 16 then d.maxTextW = 16 end
+	return d
+end
+
 -- Compute the current frame/playfield/HUD/overlay/chrome rectangles in
 -- UIParent coordinates (origin bottom-left, y up). Windowed mode fits the
 -- 656x576 logical frame at 96% of UIParent unchanged. Fullscreen mode makes
@@ -114,7 +166,7 @@ function SU.layoutMetrics()
 			VIEW_W * winScale, VIEW_H * winScale, winScale, VIEW_W, VIEW_H)
 		local headerRect = makeRect(fl, ftop, FRAME_W * winScale, 34 * winScale, winScale, FRAME_W, 34)
 		local footerRect = makeRect(fl, ftop + 514 * winScale, FRAME_W * winScale, 62 * winScale, winScale, FRAME_W, 62)
-		return {
+		local result = {
 			fullscreen = false,
 			uiW = pw, uiH = ph,
 			windowScale = winScale,
@@ -133,6 +185,8 @@ function SU.layoutMetrics()
 			overlay = overlayRect, header = headerRect, footer = footerRect,
 			bars = { left = 0, right = 0, bottom = 0, top = 0 },
 		}
+		result.dialogue = computeDialogueLayout(result)
+		return result
 	end
 	-- Fullscreen: NO full-width header/footer bars. The 384x448 playfield
 	-- fills the full screen height (width-limited screens center it both
@@ -245,7 +299,7 @@ function SU.layoutMetrics()
 			hidden = true,
 		}
 	end
-	return {
+	local result = {
 		fullscreen = true,
 		uiW = pw, uiH = ph,
 		windowScale = winScale,
@@ -273,6 +327,8 @@ function SU.layoutMetrics()
 		footer = zeroRect(),
 		bars = { left = 0, right = 0, bottom = 0, top = 0 },
 	}
+	result.dialogue = computeDialogueLayout(result)
+	return result
 end
 
 -- HUD column label layout. Windowed positions are the original 0.22/0.70
@@ -680,6 +736,44 @@ SU.applyCharLayout = function(m)
 	}
 end
 
+-- Apply the computed dialogue box/text layout to the actual box texture and
+-- publish it for the dialogue renderer. Windowed/side layouts use the source
+-- coordinates; compact fullscreen overlays rebase the box right of the
+-- character card into the uncovered playfield strip.
+SU.applyDialogueLayout = function(m)
+	local d = (m and m.dialogue) or {
+		x = DIALOGUE_BASE_X, y = DIALOGUE_BASE_Y,
+		w = DIALOGUE_BASE_W, h = DIALOGUE_BASE_H,
+		textX = DIALOGUE_BASE_X + DIALOGUE_TEXT_INSET,
+		textY1 = 388, textY2 = 412,
+		maxTextW = DIALOGUE_BASE_W - DIALOGUE_TEXT_INSET * 2,
+		shifted = false,
+	}
+	SU.dialogueLayout = {
+		x = d.x, y = d.y, w = d.w, h = d.h,
+		textX = d.textX, textY1 = d.textY1, textY2 = d.textY2,
+		maxTextW = d.maxTextW, shifted = d.shifted == true,
+	}
+	local box = E.dialogueBox
+	if box then
+		local parent = E.dialogueLayer or E.uiLayer
+		local boxH = d.h
+		if SU.dialogueBoxShown and SU.dialogueBoxH then
+			boxH = SU.dialogueBoxH
+			if boxH > d.h then boxH = d.h end
+		end
+		box:ClearAllPoints()
+		box:SetPoint("TOPLEFT", parent, "TOPLEFT", d.x, -d.y)
+		box:SetSize(d.w, boxH)
+		SU.dialogueBoxW = d.w
+		if SU.dialogueBoxShown then SU.dialogueBoxH = boxH end
+	end
+	if E.dialogueText then
+		E.dialogueText:ClearAllPoints()
+		E.dialogueText:SetPoint("CENTER", box or E.uiLayer, "CENTER", 0, 0)
+	end
+end
+
 SU.syncHudDecor = function()
 	local fs = SU.layout.fullscreen == true
 	local side = fs and SU.layout.sideColumns == true
@@ -816,6 +910,7 @@ SU.applyLayout = function()
 		end
 		SU.applyHudLayout(m)
 		SU.applyCharLayout(m)
+		SU.applyDialogueLayout(m)
 		SU.applyChromeLayout(m)
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Show() end
@@ -889,6 +984,7 @@ SU.applyLayout = function()
 		end
 		SU.applyHudLayout(m)
 		SU.applyCharLayout(m)
+		SU.applyDialogueLayout(m)
 		SU.applyChromeLayout(m)
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Hide() end
@@ -1128,6 +1224,24 @@ end
 function Play._GetLayoutState()
 	local m = SU.layoutMetrics()
 	local f, c = m.frame, m.content
+	local dl = m.dialogue or {
+		x = 80, y = 384, w = 288, h = 48,
+		textX = 96, textY1 = 388, textY2 = 412,
+		maxTextW = 256, shifted = false,
+	}
+	local dv = m.view
+	local vs = dv.scale > 0 and dv.scale or 1
+	local dlLeft = dv.left + dl.x * vs
+	local dlTop = dv.top - dl.y * vs
+	local dlW, dlH = dl.w * vs, dl.h * vs
+	local dialogueState = {
+		left = dlLeft, bottom = dlTop - dlH, right = dlLeft + dlW, top = dlTop,
+		width = dlW, height = dlH, scale = vs,
+		x = dl.x, y = dl.y, w = dl.w, h = dl.h,
+		logicalX = dl.x, logicalY = dl.y, logicalW = dl.w, logicalH = dl.h,
+		textX = dl.textX, textY1 = dl.textY1, textY2 = dl.textY2,
+		maxTextW = dl.maxTextW, shifted = dl.shifted == true,
+	}
 	return {
 		fullscreen = m.fullscreen,
 		uiW = m.uiW, uiH = m.uiH,
@@ -1154,6 +1268,7 @@ function Play._GetLayoutState()
 		view = SU.copyLayoutRect(m.view),
 		hud = SU.copyLayoutRect(m.hud),
 		char = SU.copyLayoutRect(m.char),
+		dialogue = dialogueState,
 		chrome = m.chrome and SU.copyLayoutRect(m.chrome) or nil,
 		charPortrait = SU.layout.charPortrait and {
 			top = SU.layout.charPortrait.top,

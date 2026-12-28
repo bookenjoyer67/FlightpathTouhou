@@ -313,12 +313,15 @@ local function drawDialogueState(v)
 		return
 	end
 	-- Box height slides in over the first 60 ticks (source DrawDialogue).
+	local dl = SU.dialogueLayout
+	local boxW = (dl and dl.w) or 288
 	local h = 48
 	if d.instrs and d.timer < 60 then h = max(1, floor(d.timer * 48 / 60)) end
 	if E.dialogueBox then
-		if SU.dialogueBoxH ~= h then
+		if SU.dialogueBoxH ~= h or SU.dialogueBoxW ~= boxW then
 			SU.dialogueBoxH = h
-			E.dialogueBox:SetSize(288, h)
+			SU.dialogueBoxW = boxW
+			E.dialogueBox:SetSize(boxW, h)
 		end
 		if not SU.dialogueBoxShown then
 			SU.dialogueBoxShown = true
@@ -349,10 +352,17 @@ local function drawDialogueState(v)
 			drawVM("ui", vm, vm.posX - PF_X, vm.posY - PF_Y, nil)
 		end
 	end
-	-- Two dialogue lines at the text.anm script positions (view 96,388/412).
+	-- Two dialogue lines at the text.anm script positions (view 96,388/412),
+	-- rebased with the box in the compact fullscreen overlay layout. Drawn on
+	-- the dialogue layer above portraits so text is never hidden behind them.
 	local dlg = E.stageData and E.stageData.dialogue
 	local cells = dlg and dlg.textCells
 	local sheets = stageSheets()
+	local textX = (dl and dl.textX) or 96
+	local textY1 = (dl and dl.textY1) or 388
+	local textY2 = (dl and dl.textY2) or 412
+	local maxTextW = (dl and dl.maxTextW) or 256
+	local shifted = dl and dl.shifted == true
 	for i = 1, 2 do
 		local ln = d.lines[i]
 		local cell = ln and ln.cell and cells and cells[ln.cell]
@@ -362,9 +372,11 @@ local function drawDialogueState(v)
 				local textSheet, sheetKey = textSheetForCell(sheets, cell)
 				local texW = textSheet and textSheet.width or SPRITE_SHEET
 				local texH = textSheet and textSheet.height or SPRITE_SHEET
-				local x = 96 - PF_X
-				local y = (i == 1 and 388 or 412) - PF_Y
-				drawRect("ui", sheetKey, x, y, cell.w, cell.h,
+				local x = textX - PF_X
+				local y = (i == 1 and textY1 or textY2) - PF_Y
+				local drawW = cell.w
+				if shifted and drawW > maxTextW then drawW = maxTextW end
+				drawRect("dlg", sheetKey, x, y, drawW, cell.h,
 					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
 					1, 1, 1, a)
 			end
@@ -384,6 +396,7 @@ local function hideDialogue()
 		SU.dialogueUiShown = false
 	end
 	SU.dialogueBoxH = nil
+	SU.dialogueBoxW = nil
 end
 	return { startSpellcardVisuals = startSpellcardVisuals, startBombVisuals = startBombVisuals, syncDialogueState = syncDialogueState, stepDialogueState = stepDialogueState, drawDialogueState = drawDialogueState, hideDialogue = hideDialogue }
 end

@@ -1878,6 +1878,10 @@ local function buildUI()
 	E.bulletLayer = layer(4)
 	E.maskLayer = layer(5)
 	E.uiLayer = layer(6)
+	-- Dialogue layer above all playfield sprites/HUD-side cards: the dialogue
+	-- box and atlas text lines draw here so dialogue text stays readable over
+	-- the character/dialogue portrait VMs in uiLayer.
+	E.dialogueLayer = layer(8)
 	-- HUD/info column frame (separate from the playfield view so fullscreen
 	-- can place it beside or over the playfield at a responsive scale).
 	local hudCol = CreateFrame("Frame", nil, win)
@@ -1912,6 +1916,7 @@ local function buildUI()
 	E.overlay:EnableMouse(true)
 	layers.bg, layers.entity, layers.bullet = E.bgLayer, E.entityLayer, E.bulletLayer
 	layers.fx, layers.mask, layers.ui = E.fxLayer, E.maskLayer, E.uiLayer
+	layers.dlg = E.dialogueLayer
 	-- Playfield mouse surface: exactly the 384x448 playfield rect inside the
 	-- scaled view. Below HUD/char/overlay/chrome and submenu panels (which
 	-- swallow their own clicks) but above the playfield texture layers.
@@ -2030,14 +2035,15 @@ local function buildUI()
 
 	-- Dialogue box in the source 640x480 coordinates: x=80..368, y=384..432
 	-- (GuiImpl::DrawDialogue; the height animates in over the first 60 ticks).
-	-- Must stay on a lower sublevel than ARTWORK: pooled text/portraits are
-	-- ARTWORK textures, and an OVERLAY box would darken the text on top of it.
-	E.dialogueBox = E.uiLayer:CreateTexture(nil, "BACKGROUND")
+	-- Lives on the dedicated dialogue layer above uiLayer portraits so the box
+	-- and text lines stay above portrait VMs; layout refresh rebases it in the
+	-- compact fullscreen overlay layout.
+	E.dialogueBox = E.dialogueLayer:CreateTexture(nil, "BACKGROUND")
 	E.dialogueBox:SetColorTexture(0.02, 0.02, 0.04, 0.80)
-	E.dialogueBox:SetPoint("TOPLEFT", E.uiLayer, "TOPLEFT", 80, -384)
+	E.dialogueBox:SetPoint("TOPLEFT", E.dialogueLayer, "TOPLEFT", 80, -384)
 	E.dialogueBox:SetSize(288, 48)
 	E.dialogueBox:Hide()
-	E.dialogueText = E.uiLayer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	E.dialogueText = E.dialogueLayer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	E.dialogueText:SetPoint("CENTER", E.dialogueBox, "CENTER", 0, 0)
 	E.dialogueText:SetText("DIALOGUE  -  press Z or Enter to continue")
 	E.dialogueText:SetTextColor(1.0, 0.92, 0.70)
