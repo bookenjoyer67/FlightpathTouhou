@@ -52,5 +52,5 @@ These are public reverse-engineering resources. They are not shipped with this a
 
 - Local tools include Wine, Python 3 with Pillow/numpy, LuaJIT, `luac5.1`, ffmpeg and ImageMagick. Ghidra is not installed; a matching decompilation makes starting from raw disassembly unnecessary for most work.
 - The official matching-decomp projects can be used as readable ground truth. For a public release, use them as a specification and write independent Lua; this build is personal-only.
-- The active WoW Forever client runs under Proton at `/home/user/Games/battlenet/pfx/drive_c/Program Files (x86)/World of Warcraft/_forever_/`. The benchmark addon is installed into that client's `Interface/AddOns/FlightpathTouhou` and run by the user in-game; the report is sent back as chat export or SavedVariables.
+- The active WoW Forever client runs under Proton at `/home/user/Games/battlenet/pfx/drive_c/Program Files (x86)/World of Warcraft/_forever_/`. The benchmark addon is installed into that client's `Interface/AddOns/FlightpathTouhou` and run in-game; the report is sent back as chat export or SavedVariables.
 - WoW Forever's texture blend modes are `"ADD"`, `"BLEND"` and `"MOD"`; normal alpha is `"BLEND"`. `"ALPHA"` is rejected.

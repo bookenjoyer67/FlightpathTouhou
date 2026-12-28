@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Build the deterministic Stage 1 reference oracle and prepare a run directory
-# with the user's own Japanese 1.02h data. Nothing here is shipped or committed:
-# the oracle lives under /tmp/fptouhou and the data comes from the user's zip.
+# with your own Japanese 1.02h data. Nothing here is shipped or committed:
+# the oracle lives under /tmp/fptouhou and the data comes from your Touhou 6 zip.
 #
 #   tools/oracle_setup.sh
 #
 # Requirements: git, g++, make, cmake, curl/tar, sdl2 + SDL2_image development
-# files (SDL2_ttf is built locally if missing), python3, and the user's game zip.
+# files (SDL2_ttf is built locally if missing), python3, and your Touhou 6 game zip.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

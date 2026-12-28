@@ -1214,7 +1214,7 @@ def build_pack(args) -> Path:
                 "release": "Japanese 1.02h",
                 "exeSha256": exe_hash,
                 "private": True,
-                "note": "Locally generated from the user's own game copy. Do not redistribute.",
+                "note": "Locally generated from a player's own game copy. Do not redistribute.",
             },
             "textCells": text_cells,
             "font": font_path.name,

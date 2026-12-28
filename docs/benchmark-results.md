@@ -7,7 +7,7 @@ This file records two separate benchmark phases:
 
 ## Early synthetic benchmark (no game data)
 
-Client under test: WoW Forever 1.60 via Proton, UI scale 0.63, display 144 Hz, foreground FPS cap uncapped (`maxFPSForeground=0`), `vsync=0`. Source: chat screenshots of `/fptbench run` provided by the user. This was the 0.1.x synthetic benchmark before any game data pack or real stage content existed.
+Client under test: WoW Forever 1.60 via Proton, UI scale 0.63, display 144 Hz, foreground FPS cap uncapped (`maxFPSForeground=0`), `vsync=0`. Source: chat screenshots of `/fptbench run` provided by a player. This was the 0.1.x synthetic benchmark before any game data pack or real stage content existed.
 
 ### 0.1.1 — complete eight-scenario run (2026-12-26 15:14:00)
 
@@ -67,11 +67,11 @@ Five scenarios: `add-100` 47.2 fps, `add-250` 47.9, `add-400` 47.1, `add-640` 39
 - **Stage 1 ms/frame:** earliest recorded real-data baseline 0.45.0 before background culling: steady **6.148**, moving **6.455** ms/frame (60-frame run). Latest recorded 0.88.0 after slice 22: steady **0.033**, moving **0.197** ms/frame (2000-frame min-of-7 run). These are quoted raw recorded endpoints; the harness used different frame counts/round counts across the series, so no single paired run or derived overall percentage is claimed here.
 - **Stage 1 exact Lua instructions/frame:** earliest recorded exact count (0.60.0 baseline) steady **40,133**, moving **68,117**; latest recorded (0.88.0 after slice 22) steady **6,811.6**, moving **37,105.2**. (0.53.0 records a 400-frame debug-hook sample, not per-frame exact counts.)
 
-These are **offline Lua 5.1 mock dense-frame measurements**, not real-client FPS. Real-client FPS verification and `/fpttouhou perf` steady/moving averages for these slices remain deferred to the user; moving wall time in later slices is also noise-sensitive and partly dominated by the fixed mock `Region:SetPoint` cost, while exact Lua instruction counts are deterministic.
+These are **offline Lua 5.1 mock dense-frame measurements**, not real-client FPS. Real-client FPS verification and `/fpttouhou perf` steady/moving averages for these slices remain deferred to real-client testing; moving wall time in later slices is also noise-sensitive and partly dominated by the fixed mock `Region:SetPoint` cost, while exact Lua instruction counts are deterministic.
 
 ## Decision
 
 - The early 0.1.1 `/fptbench` synthetic test (no game data, procedural sprites only) found no addon-side rendering bottleneck at up to 640 sprites with additive or `BLEND` alpha on that host. That result applies only to that early synthetic no-data benchmark.
 - The later real-data dense-frame Lua 5.1 benchmark found substantial steady/moving render cost in the actual Stages 1–7 renderer, and render performance slices 1–22 (0.45.0–0.88.0) reduced it heavily (Stage 1 steady 6.148→0.033 ms/frame and exact steady instructions 40,133→6,811.6 across the recorded checkpoints; see the table for per-slice paired measurements). Offline dense-frame results are not real-client FPS.
-- The host client in the early synthetic setup ran around 43 fps; visible 60 fps cannot be validated without improving host framerate (lower graphics, quieter scene, fewer other addons). Real-client FPS verification of the optimized real-data renderer is deferred to the user.
+- The host client in the early synthetic setup ran around 43 fps; visible 60 fps cannot be validated without improving host framerate (lower graphics, quieter scene, fewer other addons). Real-client FPS verification of the optimized real-data renderer is deferred to real-client testing.
 - Stage 1 target: fixed 60 Hz simulation, host-paced rendering, pooled 640-sprite renderer with `ADD` and `BLEND`. No addon-side 30 fps mode is needed based on the synthetic host numbers; the dense real-data renderer has also been reduced offline by the slices above.

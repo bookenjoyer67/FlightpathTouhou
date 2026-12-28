@@ -1,5 +1,5 @@
 -- Flightpath Touhou: Stage 1 local data pack loader and import-check window.
--- The data pack is generated from the user's own Touhou 6 copy by
+-- The data pack is generated from your own Touhou 6 copy by
 -- tools/extract_data.py and installed as the load-on-demand addon
 -- FlightpathTouhou_Data. Nothing here contains or redistributes game data.
 local T = FlightpathTouhou
