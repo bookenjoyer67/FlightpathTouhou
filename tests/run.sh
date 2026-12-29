@@ -104,7 +104,7 @@ for entry in entries:
     rel = Path(entry.replace("\\", "/"))
     assert (root / rel).is_file(), f"TOC entry missing: {entry}"
     assert rel.suffix == ".lua", f"unexpected TOC entry: {entry}"
-for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 1.1.1"):
+for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 1.1.2"):
     assert any(l.startswith("## " + required) for l in lines), f"TOC missing {required}"
 
 # WoW TGA textures should be power-of-two. Check size, dimensions, uncompressed
@@ -213,6 +213,37 @@ if [ "$run_easy_install_test" -eq 1 ]; then
 	fi
 else
 	echo "  (easy installer tests skipped for filtered run)"
+fi
+
+# Standalone FPTR1 replay inspection tool tests (valid Lua-encoded fixtures,
+# checksum/timestamp/payload/oversize rejection, CLI + --json + stdin).
+run_inspect_replay_test=0
+if [ "${#filters[@]}" -eq 0 ]; then
+	run_inspect_replay_test=1
+else
+	for pat in "${filters[@]}"; do
+		tpat="${pat%.lua}"
+		tpat="${tpat#test_}"
+		if [[ "test_inspect_replay.py" == *"$tpat"* || "test_inspect_replay" == *"$tpat"* ]]; then
+			run_inspect_replay_test=1
+		fi
+	done
+fi
+if [ "$run_inspect_replay_test" -eq 1 ]; then
+	echo "== Replay inspection tool tests =="
+	inspect_out="$tmp/test_inspect_replay.out"
+	inspect_rc=0
+	python3 "$here/test_inspect_replay.py" > "$inspect_out" 2>&1 || inspect_rc=$?
+	if [ "$inspect_rc" -eq 0 ] && tail -n 1 "$inspect_out" | grep -q "^ALL OK: inspect_replay"; then
+		echo "  PASS test_inspect_replay ($(tail -n 1 "$inspect_out"))"
+	else
+		echo "  FAIL test_inspect_replay"
+		tail -n 40 "$inspect_out"
+		echo "Test suite FAILED" >&2
+		exit 1
+	fi
+else
+	echo "  (replay inspection tool tests skipped for filtered run)"
 fi
 
 if [ "${#filters[@]}" -eq 0 ]; then

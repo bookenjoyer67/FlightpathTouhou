@@ -112,9 +112,10 @@ awk -v add_notes="$add_notes" -v add_meta="$add_meta" '
 
 for required_easy in \
     "tools/extract_data.py" \
-    "tools/install_data.py"; do
+    "tools/install_data.py" \
+    "tools/inspect_replay.py"; do
     if grep -Fxq "  - $required_easy" .release-pkgmeta.yaml; then
-        echo ".release-pkgmeta.yaml must not ignore required easy-install file: $required_easy" >&2
+        echo ".release-pkgmeta.yaml must not ignore required shipped tool: $required_easy" >&2
         exit 1
     fi
 done

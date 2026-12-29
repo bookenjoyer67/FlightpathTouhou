@@ -1,4 +1,4 @@
-> **Current status: 1.1.1** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
+> **Current status: 1.1.2** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
 >
 > Play Stages 1–7 (and Extra) with all four shot types, Easy–Lunatic difficulties, practice mode, checkpoint saves, named save slots, deterministic replays, in-game Guild/Server leaderboards with replay-backed score verification, music room, endings, fullscreen mode, an optional FPS counter and auto-low graphics.
 >
@@ -46,12 +46,12 @@ When it finishes it prints the exact install path and `Start WoW and enable Flig
    so that the folder `Interface/AddOns/FlightpathTouhou/` contains `FlightpathTouhou.toc`.
 3. Start WoW, open the **AddOns** list on the character screen and enable **Flightpath Touhou**.
 
-The addon zip contains `tools/extract_data.py` and `tools/install_data.py` but no one-click launchers (`Install FlightpathTouhou Data.bat`, `Install FlightpathTouhou Data.command`, `install_data.sh`). If you want the wizard, also download `FlightpathTouhou-<version>-launchers.zip` from the GitHub release and extract it over `Interface/AddOns/FlightpathTouhou/` (see **Easy install** above). The manual steps below work with just the addon zip.
+The addon zip contains `tools/extract_data.py`, `tools/install_data.py` and `tools/inspect_replay.py` but no one-click launchers (`Install FlightpathTouhou Data.bat`, `Install FlightpathTouhou Data.command`, `install_data.sh`). If you want the wizard, also download `FlightpathTouhou-<version>-launchers.zip` from the GitHub release and extract it over `Interface/AddOns/FlightpathTouhou/` (see **Easy install** above). The manual steps below work with just the addon zip.
 
 Or copy from source:
 
 - Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
-- Or unzip `dist/FlightpathTouhou-1.1.1.zip` there.
+- Or unzip `dist/FlightpathTouhou-1.1.2.zip` there.
 
 During development you can also skip the zip step entirely by copying/symlinking the repo folder itself into `AddOns/`.
 
@@ -66,7 +66,7 @@ You need:
 - `ffmpeg` with the Ogg Vorbis encoder (for BGM and SFX conversion; errors clearly if missing).
 - A CJK font, e.g. `msgothic.ttc` (Windows: `C:\Windows\Fonts\msgothic.ttc`) or Noto Sans CJK.
 
-The extractor ships inside the addon at `Interface/AddOns/FlightpathTouhou/tools/extract_data.py` (also in the GitHub repo).
+The extractor ships inside the addon at `Interface/AddOns/FlightpathTouhou/tools/extract_data.py` (also in the GitHub repo). The standalone replay inspection tool ships beside it at `tools/inspect_replay.py` (see **Inspecting exported replays** below).
 
 Linux:
 
@@ -190,6 +190,18 @@ Pause opens **Resume / Restart Stage N / Close**. Losing all lives shows **Try A
 | `/fpttouhou selftest`, `/fpttouhou simtest`, `/fpttouhou combattest` | Run built-in offline sanity checks |
 | `/fptbench`, `/fptbench run`, `/fptbench quick` | Rendering benchmark window and suites (`/fptbench help` for more) |
 
+## Inspecting exported replays
+
+The Replays panel **Export** button and `/fpttouhou replay export [N]` produce one copy-pastable `FPTR1:` line. To inspect or verify it outside WoW, use the bundled standalone Python 3 tool (standard library only, no extra packages):
+
+```sh
+python3 tools/inspect_replay.py 'FPTR1:...'
+python3 tools/inspect_replay.py --json 'FPTR1:...'
+printf '%s\n' 'FPTR1:...' | python3 tools/inspect_replay.py -
+```
+
+It verifies the `FPTR1:` prefix, length limits, the 32-bit FNV-1a checksum over `savedAt:payload`, the timestamp and the compact replay payload, then prints a summary (stage/character/shot/difficulty, seed, tick count, input run summary, score/reason/flags, timestamp in raw and ISO form) or machine-readable JSON with `--json`. Exit status is `0` for a valid line and `1` for invalid usage or a malformed, tampered, truncated or oversized line. The tool is for viewing and verification only; importing a line into the addon's replay list still happens in game with `/fpttouhou replay import <FPTR1:line>`.
+
 ## Troubleshooting / FAQ
 
 - **The window opens but only the benchmark/import check works.** The data pack is missing or not loading. Check `/fpttouhou status`, confirm `Interface/AddOns/FlightpathTouhou_Data/` exists beside `FlightpathTouhou/`, and re-enable **Flightpath Touhou Stage Data (local)** in the AddOns list.
@@ -212,6 +224,7 @@ Layout of the source:
 - `src/` — addon Lua 5.1 modules: `core.lua`, `main.lua`, `stage.lua` (data loader/import check), `bench.lua`, `ecl.lua` (ECL VM), `stage_sim.lua`, `stage_combat.lua`, `stage_bg.lua` (STD backgrounds), `stage_play.lua` (play window), `anm.lua`, `settings.lua`, `save.lua`, `checkpoint.lua`, `scores.lua`, `replay.lua`, `leaderboard.lua`, `musicroom.lua`, `ending.lua`, `flight.lua`.
 - `tex/` — procedural benchmark textures (`tools/make_bench_assets.py` regenerates them byte-for-byte).
 - `tools/extract_data.py` — the standalone data-pack importer (ships inside release/CurseForge builds too).
+- `tools/inspect_replay.py` — the standalone FPTR1 exported-replay inspector/verifier (stdlib-only Python 3; ships inside release/CurseForge builds too).
 - `tools/` also holds development tools (oracle scripts, `render_bench.lua`, `bump_version.sh`); they are not shipped in the release zip.
 - `tests/` — offline mock-WoW test suite and fixtures.
 - `.github/workflows/` — CI (tests + package build on every push/PR) and Release (annotated semver tags publish to CurseForge project 1906649 and GitHub Releases; needs the `release` environment with `CF_API_TOKEN`).

@@ -703,8 +703,13 @@ class EasyInstallTests(unittest.TestCase):
         shipped_tools = [
             "tools/extract_data.py",
             "tools/install_data.py",
+            "tools/inspect_replay.py",
         ]
-        # .pkgmeta must exclude every launcher and still ship both .py tools.
+        launcher_tools = [
+            "tools/extract_data.py",
+            "tools/install_data.py",
+        ]
+        # .pkgmeta must exclude every launcher and still ship all .py tools.
         pkgmeta = (ROOT / ".pkgmeta").read_text(encoding="utf-8").splitlines()
         ignore = set()
         in_ignore = False
@@ -733,9 +738,10 @@ class EasyInstallTests(unittest.TestCase):
                                      "addon zip must not contain launcher " + launcher)
                 self.assertIn("FlightpathTouhou/tools/extract_data.py", names)
                 self.assertIn("FlightpathTouhou/tools/install_data.py", names)
+                self.assertIn("FlightpathTouhou/tools/inspect_replay.py", names)
                 tool_files = sorted(n for n in names
                                     if n.startswith("FlightpathTouhou/tools/") and not n.endswith("/"))
-                self.assertEqual(tool_files, ["FlightpathTouhou/" + t for t in shipped_tools])
+                self.assertEqual(tool_files, sorted("FlightpathTouhou/" + t for t in shipped_tools))
                 # No .bat/.command/.sh/executable launchers anywhere in the addon zip.
                 for name in names:
                     if name.endswith("/"):
@@ -777,7 +783,7 @@ class EasyInstallTests(unittest.TestCase):
                 names = zf.namelist()
                 self.assertEqual(set(names), expected)
                 self.assertEqual(len(names), len(expected), "no extra or duplicate entries")
-                for rel in launchers + shipped_tools:
+                for rel in launchers + launcher_tools:
                     self.assertEqual(zf.read("FlightpathTouhou/" + rel),
                                      (ROOT / rel).read_bytes(), "asset copy differs: " + rel)
                 text = zf.read("FlightpathTouhou/LAUNCHERS.txt").decode("utf-8")

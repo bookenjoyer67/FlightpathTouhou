@@ -32,7 +32,8 @@ for item in "$name.toc" LICENSE.txt NOTICE.md README.md CHANGELOG.md src tex doc
 done
 cp "$root/tools/extract_data.py" "$stage/$name/tools/extract_data.py"
 cp "$root/tools/install_data.py" "$stage/$name/tools/install_data.py"
-chmod +x "$stage/$name/tools/extract_data.py" "$stage/$name/tools/install_data.py"
+cp "$root/tools/inspect_replay.py" "$stage/$name/tools/inspect_replay.py"
+chmod +x "$stage/$name/tools/extract_data.py" "$stage/$name/tools/install_data.py" "$stage/$name/tools/inspect_replay.py"
 
 # Never ship editor or OS junk.
 find "$stage" \( -name '.DS_Store' -o -name '*~' -o -name '*.swp' -o -name '__pycache__' -o -name '*.pyc' \) -prune -exec rm -rf {} +

@@ -3,8 +3,9 @@
 #
 # Usage:
 #   verify-package.sh <zip> [expected-version]
-#       Addon zip: addon files + tools/extract_data.py + tools/install_data.py,
-#       and no dev/CI/private files or one-click launchers.
+#       Addon zip: addon files + tools/extract_data.py + tools/install_data.py
+#       + tools/inspect_replay.py, and no dev/CI/private files or one-click
+#       launchers.
 #   verify-package.sh --launchers <zip> [expected-version]
 #       Launchers asset zip: exactly the three launchers, both tools and
 #       LAUNCHERS.txt under a single top-level FlightpathTouhou/ folder.
@@ -106,18 +107,20 @@ for required in \
     FlightpathTouhou/README.md \
     FlightpathTouhou/CHANGELOG.md \
     FlightpathTouhou/tools/extract_data.py \
-    FlightpathTouhou/tools/install_data.py; do
+    FlightpathTouhou/tools/install_data.py \
+    FlightpathTouhou/tools/inspect_replay.py; do
     if ! grep -Fxq "$required" <<< "$entries"; then
         echo "Package is missing required file: $required" >&2
         exit 1
     fi
 done
 
-# tools/ ships only the standalone data-pack extractor and the easy installer.
+# tools/ ships only the standalone data-pack extractor, easy installer and
+# replay inspection tool.
 while IFS= read -r entry; do
     [[ -z "$entry" ]] && continue
     case "$entry" in
-        FlightpathTouhou/tools|FlightpathTouhou/tools/|FlightpathTouhou/tools/extract_data.py|FlightpathTouhou/tools/install_data.py) ;;
+        FlightpathTouhou/tools|FlightpathTouhou/tools/|FlightpathTouhou/tools/extract_data.py|FlightpathTouhou/tools/install_data.py|FlightpathTouhou/tools/inspect_replay.py) ;;
         FlightpathTouhou/tools/*)
             echo "Package contains a tools file that must not ship: $entry" >&2
             exit 1

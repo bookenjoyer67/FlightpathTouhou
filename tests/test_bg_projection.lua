@@ -11,7 +11,7 @@ if probe then probe:close() end
 local env = H.boot({ dataPack = hasPack, apiCostMs = 0.00005 })
 local T = env.T
 local Play, Anm, Bg = T.Play, T.Anm, T.StageBg
-H.eq(T.VERSION, "1.1.1", "addon version")
+H.eq(T.VERSION, "1.1.2", "addon version")
 
 -- ------------------------------------------------------------ real pack mock render
 if hasPack then

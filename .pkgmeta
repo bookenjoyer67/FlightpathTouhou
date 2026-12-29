@@ -2,8 +2,9 @@
 # Everything not listed here ships inside FlightpathTouhou-<version>.zip,
 # which contains a single top-level FlightpathTouhou/ folder. The private
 # local/ data pack, tests, dev/CI files, and every tools/ file except the
-# standalone data-pack extractor tools/extract_data.py and the easy installer
-# tools/install_data.py never ship. The one-click launchers at the addon root
+# standalone data-pack extractor tools/extract_data.py, the easy installer
+# tools/install_data.py, and the standalone replay inspection tool
+# tools/inspect_replay.py never ship. The one-click launchers at the addon root
 # (Install FlightpathTouhou Data.command, Install FlightpathTouhou Data.bat,
 # install_data.sh) are NOT shipped in the addon zip (CurseForge rejects
 # executable launcher files in mod packages); they ship separately as the
