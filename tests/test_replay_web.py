@@ -61,6 +61,19 @@ def test_static_files():
         check(needle in player, "player.js missing URL/copy-link helper " + needle)
     readme = (TOOL / "README.md").read_text(encoding="utf-8")
     check("autoplay=1" in readme and "Copy link" in readme, "README.md missing URL/Copy link docs")
+    check("compact v3" in readme and "compact v2" in readme, "README.md missing v3/v2 decoder docs")
+    bridge = (TOOL / "web_bridge.lua").read_text(encoding="utf-8")
+    check("Replay.DecodeExport" in bridge and "Replay.EncodeExport" not in bridge,
+          "web_bridge must decode via addon Replay.DecodeExport (v1/v2/v3)")
+    for fname in ("player.js", "index.html", "style.css", "web_bridge.lua"):
+        check("16384" not in (TOOL / fname).read_text(encoding="utf-8"),
+              fname + " still references old 16384 export cap")
+    player_text = (TOOL / "player.js").read_text(encoding="utf-8")
+    bridge_text = (TOOL / "web_bridge.lua").read_text(encoding="utf-8")
+    for needle in ("65535", "49152"):
+        check(needle in player_text, "player.js missing raised export cap " + needle)
+    check("MAX_EXPORT_LENGTH" in bridge_text and "export data too long" in bridge_text,
+          "web_bridge.lua missing raised line cap guard")
 
 
 def test_tga_png_roundtrip():

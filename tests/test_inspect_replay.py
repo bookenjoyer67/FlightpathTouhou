@@ -30,6 +30,15 @@ FIXTURE_1 = "FPTR1:f7a493b9:1790000000:AtEQEjQgusQHC0V4cG9ydCBTbG90AwBAJUERArUm"
 FIXTURE_2 = "FPTR1:5a168c5e:1790000123:AphQAG8yv4Q9A2_eAc0CDENhbXBhaWduIFJ1bgJAAG4AAA"
 FIXTURE_3 = "FPTR1:61c578d5:1790000456:AkopAE0P9AMCARAAARU"
 
+# Same three records exported as compact v3 by the current Lua encoder:
+#   1) plain Stage 2 Hard MarisaB; 2) Campaign Stage 1 Lunatic ReimuB;
+#   3) Practice continued Stage 3 Normal MarisaA; plus 4) a real 1-tick
+#   Stage 1 checkpoint restore-snapshot export (compact v3 restore state).
+V3_FIXTURE_1 = "FPTR1:e8f9b544:1790000000:A9EQEjQgusQHC0V4cG9ydCBTbG90A3QAGhddArUm"
+V3_FIXTURE_2 = "FPTR1:a1cf744e:1790000123:A5hQAG8yv4Q9AwDeAU0MQ2FtcGFpZ24gUnVuAo3NAAA"
+V3_FIXTURE_3 = "FPTR1:8f19dc2f:1790000456:A0opAE0P9AMCAQkBFQ"
+V3_FIXTURE_RESTORE = "FPTR1:eccdb256:1790000000:AwiSEjQBAAxSZXN0b3JlIFRlc3QAMgDMFQYOAgAIYm9zc1JlZnMFAAIABmNvbWJhdAYiAgASYWN0aXZlRW5lbXlCdWxsZXRzBwIABGJvbWIGCgIABmFjdGl2ZQACAA1iYXNlUG9zaXRpb25zBQACAAVjb3VudAcCAAhkdXJhdGlvbgPODwIAD21vdmluZ1Bvc2l0aW9ucwUAAgAJcG9zaXRpb25zBQACAAtwcm9qZWN0aWxlcwYIBwYGAgAGY3VzdG9tBwIABXN0YXRlBwIAAnZ4BwIAAnZ5BwIAAXgHAgABeQcJBgYCDAcCDQcCDgcCDwcCEAcCEQcLBgYCDAcCDQcCDgcCDwcCEAcCEQcNBgYCDAcCDQcCDgcCDwcCEAcCEQcPBgYCDAcCDQcCDgcCDwcCEAcCEQcRBgYCDAcCDQcCDgcCDwcCEAcCEQcTBgYCDAcCDQcCDgcCDwcCEAcCEQcVBgYCDAcCDQcCDgcCDwcCEAcCEQcCAAdzdGFydGVkAAIABXRpbWVyBwIACnZlbG9jaXRpZXMFAAIAD2JvbWJEYW1hZ2VEZWFsdAUAAgALYm9tYlJlZ2lvbnMFAAIACWJvbWJzVXNlZAcCAA1jYW5jZWxSZWdpb25zBQACAAljaGFyYWN0ZXIHAgAGZGVhdGhzBwIADWVuZW1pZXNLaWxsZWQHAgAHZ29kTW9kZQACAAZncmF6ZXMHAgAJaGl0c1Rha2VuBwIADWluZmluaXRlTGl2ZXMAAgAOaXRlbXNDb2xsZWN0ZWQHAgAMaXRlbXNEcm9wcGVkBwIAD2xhc2VySGl0Q291bnRlcgcCAAtsYXNlclRpbWVycwYCBwcJBwIAD25leHRCdWxsZXRJbmRleAcCAA1uZXh0SXRlbUluZGV4BwIAEG9wdGlvblNob3RzRmlyZWQHAgANcGFydGljbGVUaW1lcgcCAA5wZW5kaW5nRWZmZWN0cwUAAgANcGxheWVyQnVsbGV0cwUAAgAOcG93ZXJJdGVtQ291bnQHAgAPcmFuZG9tRHJvcEluZGV4BwIAFHJhbmRvbUl0ZW1TcGF3bkluZGV4BwIAFHJhbmRvbUl0ZW1UYWJsZUluZGV4CQIAB3Nob3RLZXkHAgAIc2hvdFR5cGUHAgAKc2hvdHNGaXJlZAcCABBzcGVlZE11bHRpcGxpZXJYCQIAEHNwZWVkTXVsdGlwbGllclkJAgAKc3RhcnRCb21icw0CAAdzdWJSYW5rBwIAEGNvbWJhdExhc2VyU2xvdHMFAAIAB2VuZW1pZXMFAAIADGVuZW15QnVsbGV0cwUAAgAOZW5lbXlMYXNlclJlZnMFAAIACmVuZW15T3JkZXIFAAIACWl0ZW1TbG90cwUAAgAGbGFzZXJzBQACAANzaW0GTAIAEl9nbVVwZGF0ZWRUaGlzVGljawACAAtfc3RlcFNlcmlhbAkCABNhdXRvQWR2YW5jZURpYWxvZ3VlAAIADmJvc3NMaWZlQ291bnRzBQACAAtib3NzUHJlc2VudAACABFidWxsZXRDYW5jZWxDb3VudAcCABJidWxsZXRQYXR0ZXJuQ291bnQHAhkHAgAJY29udGludWVzBwIAFGNvdW50ZWRUaW1lbGluZUluZGV4BwIADGRlc3Bhd25Db3VudAcCAA1kaWFsb2d1ZVJlYWRzBQACAApkaWZmaWN1bHR5CQIABmVycm9ycwUAAgAPZXhJbnNTdGFyQW5nbGVzBgYHBwkHCwcNBw8HEQcCABFleEluc1N0YXJFbmVteVBvcwYDAhAHAhEHAgABegcCABJleEluc1N0YXJQbGF5ZXJQb3MGAwIQBwIRBwJMBwIACmdhbWVGcmFtZXMJAgANZ2FtZXBsYXlUaWNrcwkCAAVncmF6ZQcCAAhndWlTY29yZQcCAAloaWdoU2NvcmUDgIl6AgAFaW5wdXQGBwIEAAIABGRvd24AAgAFZm9jdXMAAgAEbGVmdAACAAVyaWdodAACAAVzaG9vdAACAAJ1cAACAA1pc1RpbWVTdG9wcGVkAAIgBwIADGtpbGxBbGxDYWxscwcCAApsYXNlckNvdW50BwIAEWxpZmVDYWxsYmFja0NvdW50BwIAC2xpdmVzRWFybmVkBwIACW1zZ0FjdGl2ZQACAAttc2dBZHZhbmNlcwcCABBtc2dGcmFtZXNFbGFwc2VkBwIADW1zZ0lnbm9yZVdhaXQHAgANbXNnSW5zdHJJbmRleAkCAAhtc2dUaW1lcgcCABJuZXh0U2NvcmVJbmNyZW1lbnQHAgAVcGVuZGluZ0Jvc3NJbnRlcnJ1cHRzBQACAAZwbGF5ZXIGFwIABWJvbWJzDQIAEWJ1bGxldEdyYWNlUGVyaW9kuQJVAAIACmZvY3VzVGltZXIHAgAIZ2FtZU92ZXIAAh0HAgAGaGl0Ym94BAAAAAAAAPQ_AgAOaG9taW5nUG9zaXRpb24GAwIQA80PAhEDzQ8CTAcCAAxpbnZ1bG5lcmFibGUD3gMCAAlpc0ZvY3VzZWQAAgAFbGl2ZXMNAgAOb3B0aW9uUG9zaXRpb24FAgYDAhADgAMCEQOABgJMBFyPwvUoXN8_BgMCEAOAAwIRA4AGAkwEXI_C9Shc3z8CAAtvcHRpb25TdGF0ZQcCAAhwcmV2Qm9tYgACAAxyZXNwYXduVGltZXITAgAJc2hvdFRpbWVyCAIADXNob3RUaW1lclByZXYDzQ8CMAcCDQ0CAApzdGF0ZVRpbWVyA94DAhADgAMCEQOABgJMBFyPwvUoXN8_AgALcGxheWVyTGl2ZXMLAgALcGxheWVyUG93ZXIHAgAKcGxheWVyU2hvdAcCAAVwb3dlcgcCAAxwb3dlckNoYW5nZXMHAgAIcHJhY3RpY2UAAiwHAi0JAgAEcmFuaycCAA5yZXBsYXlQbGF5YmFjawACAA1ybmdHZW5lcmF0aW9uCwIAB3JuZ1NlZWQDkp8CAgAFc2NvcmUHAi8HAgAIc2xvdFVzZWQFAAIACnNwYXduQ291bnQHAgALc3Bhd25zQnlTdWIFAAIAEnNwYXduc0J5VGltZWxpbmVPcAUAAgAKc3BlZWRTY2FsZQkCAA9zcGVsbGNhcmRBY3RpdmUAAgAOc3BlbGxjYXJkQ291bnQHAgARc3BlbGxjYXJkRW5kQ291bnQHAgANc3BlbGxjYXJkSW5mbwYFAgAMY2FwdHVyZVNjb3JlBwIAA2lkeAcCAAhpc0FjdGl2ZQcCAAtpc0NhcHR1cmluZwACAAh1c2VkQm9tYgACABlzcGVsbGNhcmRTZWNvbmRzUmVtYWluaW5nBwIACnNwZWxsY2FyZHMFAAIAEnNwZWxsY2FyZHNDYXB0dXJlZAcCAAdzdGFnZUlkCQIAFHN0YWdlUmVzdWx0c0ZpbmlzaGVkBwIAD3N0YWdlU2NvcmVCb251cwcCAAR0aWNrCQIAGnRpY2tzU2luY2VTcGVsbGNhcmRTdGFydGVkBwIADXRpbWVkRGlhbG9ndWUAAgAYdGltZWxpbmVFbnRyaWVzUHJvY2Vzc2VkBwIADXRpbWVsaW5lSW5kZXgJAgALdGltZWxpbmVPcHMFAAIADHRpbWVsaW5lVGltZQkCABJ0aW1lckNhbGxiYWNrQ291bnQHAgAId2FybmluZ3MFAAIADXNpbUxhc2VyT3JkZXIFAAKXAQkCnQEJAgAHdmVyc2lvbgkBDwAA"
+
 
 def load_tool():
     spec = importlib.util.spec_from_file_location("inspect_replay", SCRIPT)
@@ -165,6 +174,70 @@ class InspectReplayTests(unittest.TestCase):
         self.assertEqual(info["name"], "V1 Saved")
         self.assertEqual(info["ticks"], 100)
 
+    def test_compact_v3_fixtures_and_old_v2_compatibility(self):
+        self.assertEqual(I.COMPACT_VERSION, 3)
+        self.assertEqual(I.MAX_EXPORT_LENGTH, 65535)
+        self.assertEqual(I.MAX_EXPORT_PAYLOAD, 49152)
+        # Old v2 FPTR1 lines remain accepted.
+        old = I.inspect_export(FIXTURE_1)
+        self.assertEqual(old["compact_version"], 2)
+        self.assertEqual(old["name"], "Export Slot")
+        # Current v3 fixtures decode to the same records.
+        info = I.inspect_export(V3_FIXTURE_1)
+        self.assertEqual(info["compact_version"], 3)
+        self.assertEqual(info["stage"], 2)
+        self.assertEqual(info["difficulty_name"], "Hard")
+        self.assertEqual(info["shot_name"], "MarisaB")
+        self.assertEqual(info["name"], "Export Slot")
+        self.assertEqual(info["ticks"], 32)
+        self.assertEqual(info["score"], 123450)
+        self.assertEqual(info["input_runs"], old["input_runs"])
+        self.assertEqual(info["dialogue_advances"], [7, 24])
+        self.assertFalse(info["restore"])
+        self.assertLess(len(V3_FIXTURE_2), len(FIXTURE_2))
+        info2 = I.inspect_export(V3_FIXTURE_2)
+        self.assertEqual(info2["compact_version"], 3)
+        self.assertTrue(info2["campaign"])
+        self.assertEqual(info2["campaign_seeds"], [111, 222, 333])
+        self.assertEqual(info2["shot_name"], "ReimuB")
+        self.assertEqual(info2["name"], "Campaign Run")
+        info3 = I.inspect_export(V3_FIXTURE_3)
+        self.assertEqual(info3["compact_version"], 3)
+        self.assertTrue(info3["practice"])
+        self.assertEqual(info3["continues"], 2)
+        self.assertEqual(info3["dialogue_advances"], [3])
+        rec = I.decode_export(V3_FIXTURE_2)
+        self.assertEqual(rec["seeds"], [111, 222, 333])
+        self.assertEqual(rec["runs"], [{"t": 0, "m": 64}, {"t": 30, "m": 0}])
+
+    def test_compact_v3_restore_snapshot_fixture(self):
+        info = I.inspect_export(V3_FIXTURE_RESTORE)
+        self.assertEqual(info["compact_version"], 3)
+        self.assertEqual(info["stage"], 1)
+        self.assertEqual(info["name"], "Restore Test")
+        self.assertEqual(info["ticks"], 1)
+        self.assertTrue(info["restore"])
+        restore = info["restore"]
+        self.assertEqual(restore["score"], 0)
+        self.assertEqual(restore["lives"], 3)
+        self.assertEqual(restore["bombs"], 3)
+        self.assertEqual(restore["power"], 0)
+        state = restore["state"]
+        self.assertIsInstance(state, dict)
+        self.assertEqual(state["version"], 1)
+        self.assertEqual(state["tick"], 1)
+        self.assertEqual(state["sim"]["stageId"], 1)
+        self.assertEqual(state["sim"]["difficulty"], 1)
+        self.assertEqual(state["sim"]["character"], 0)
+        self.assertEqual(state["sim"]["shotType"], 0)
+        rec = I.decode_export(V3_FIXTURE_RESTORE)
+        self.assertIn("restore", rec)
+        self.assertEqual(rec["restore"]["state"]["tick"], 1)
+        self.assertIn("player", rec["restore"]["state"]["sim"])
+        summary = I.format_summary(info)
+        self.assertIn("restore=yes", summary)
+        self.assertIn("Restore snapshot:", summary)
+
     def test_checksum_helpers_and_whitespace_trim(self):
         self.assertEqual(I.export_checksum("a"), "e40c292c")
         self.assertEqual(I.export_checksum("foobar"), "bf9cf968")
@@ -240,6 +313,25 @@ class InspectReplayTests(unittest.TestCase):
         with self.assertRaises(I.ReplayError) as cm:
             I.inspect_export(crafted3)
         self.assertIn("base64", str(cm.exception))
+
+    def test_rejects_corrupted_v3_and_restore_payload(self):
+        checksum, saved, payload = split_export(V3_FIXTURE_1)
+        flipped = "A" if payload[-1] != "A" else "B"
+        with self.assertRaises(I.ReplayError) as cm:
+            I.inspect_export("FPTR1:%s:%s:%s" % (checksum, saved, payload[:-1] + flipped))
+        self.assertIn("checksum", str(cm.exception))
+        # A truncated v3 payload with a fresh checksum is rejected cleanly.
+        with self.assertRaises(I.ReplayError):
+            I.inspect_export(with_checksum(saved, payload[:-8]))
+        # Restore payload tampering is caught by the checksum; truncation with
+        # a fresh checksum is rejected by the state/run decoder.
+        rchecksum, rsaved, rpayload = split_export(V3_FIXTURE_RESTORE)
+        mutated = rpayload[:len(rpayload) // 2] + ("A" if rpayload[len(rpayload) // 2] != "A" else "B") + rpayload[len(rpayload) // 2 + 1:]
+        with self.assertRaises(I.ReplayError) as cm:
+            I.inspect_export("FPTR1:%s:%s:%s" % (rchecksum, rsaved, mutated))
+        self.assertIn("checksum", str(cm.exception))
+        with self.assertRaises(I.ReplayError):
+            I.inspect_export(with_checksum(rsaved, rpayload[:-20]))
 
     def test_rejects_oversized_and_malformed_lines(self):
         huge = "FPTR1:" + "A" * (I.MAX_EXPORT_LENGTH + 10)

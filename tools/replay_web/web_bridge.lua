@@ -180,6 +180,9 @@ function B.loadReplay(line)
 	line = tostring(line or "")
 	line = line:gsub("^%s+", ""):gsub("%s+$", "")
 	if line == "" then return jsonEncode({ ok = false, error = "empty replay line" }) end
+	if Replay.MAX_EXPORT_LENGTH and #line > Replay.MAX_EXPORT_LENGTH then
+		return jsonEncode({ ok = false, error = "export data too long" })
+	end
 	local rec, err = Replay.DecodeExport(line, function(id) return Play.HasStage(id) end)
 	if not rec then return jsonEncode({ ok = false, error = tostring(err or "invalid replay") }) end
 	if rec.stage >= 7 or (rec.campaign and rec.seeds and #rec.seeds > 1) then

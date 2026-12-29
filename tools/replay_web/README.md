@@ -76,13 +76,17 @@ next to `.../Interface/AddOns/FlightpathTouhou_Data/`.
   Normal fixture), **Open file...** (extracts the first `FPTR1:` token from a
   text file) or **Clear**
 
-All FPTR1 compact-v2 exports are supported (any stage 1-7, any difficulty, all
-four shot types ReimuA/ReimuB/MarisaA/MarisaB, arcade or campaign replays with
-their recorded campaign seeds; Stage 7/Extra is unlocked automatically for
-playback). Exported lines with `restore` checkpoints are rejected by the
-addon's own `Replay.EncodeExport` and are therefore not part of FPTR1 export
-lines. Campaign replays with multiple stage seeds play through the addon's
-real campaign stage transitions.
+FPTR1 exports in current compact v3 and legacy compact v2 form are supported
+(v1 stored payloads inside an FPTR1 line also decode) for any stage 1-7, any
+difficulty and all four shot types ReimuA/ReimuB/MarisaA/MarisaB, including
+arcade or campaign replays with their recorded campaign seeds; Stage 7/Extra
+is unlocked automatically for playback. New exports are compact v3 (smaller
+run/state encoding). Restore-snapshot exports are also supported when the
+embedded checkpoint fits the FPTR1 caps (65,535-char line / 49,152-char
+payload); oversized snapshots are rejected cleanly by the addon. Campaign
+replays with multiple stage seeds play through the addon's real campaign stage
+transitions. The built-in Stage 1 example is a legacy compact v2 line and
+continues to load as a backward-compatibility fixture.
 
 ## How it works
 

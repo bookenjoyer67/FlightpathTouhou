@@ -1607,7 +1607,7 @@ function SU.buildReplayExportWidgets(parent)
 	input:SetPoint("TOPLEFT", sf, "TOPLEFT", 0, 0)
 	if input.SetMultiLine then input:SetMultiLine(true) end
 	if input.SetAutoFocus then input:SetAutoFocus(false) end
-	if input.SetMaxLetters and T.Replay then input:SetMaxLetters(T.Replay.MAX_EXPORT_LENGTH or 16384) end
+	if input.SetMaxLetters and T.Replay then input:SetMaxLetters(T.Replay.MAX_EXPORT_LENGTH or 65535) end
 	if input.SetFont then pcall(input.SetFont, input, "GameFontNormal") end
 	if input.SetTextInsets then pcall(input.SetTextInsets, input, 8, 8, 8, 8) end
 	if input.EnableMouse then input:EnableMouse(true) end

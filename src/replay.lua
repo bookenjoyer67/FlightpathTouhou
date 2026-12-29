@@ -18,7 +18,7 @@ T.Replay = Replay
 local floor = math.floor
 
 Replay.VERSION = 1
-Replay.COMPACT_VERSION = 2
+Replay.COMPACT_VERSION = 3
 Replay.MAX_RECORDS = 5
 Replay.MAX_TICKS = 2000000
 Replay.MAX_RUNS = 250000
@@ -31,8 +31,8 @@ Replay.MAX_COMPACT_NAME = 64
 -- existing compact replay payload with a 32-bit FNV-1a checksum and the
 -- local savedAt timestamp. Rejects oversized text before decoding.
 Replay.EXPORT_PREFIX = "FPTR1:"
-Replay.MAX_EXPORT_LENGTH = 16384
-Replay.MAX_EXPORT_PAYLOAD = 12288
+Replay.MAX_EXPORT_LENGTH = 65535
+Replay.MAX_EXPORT_PAYLOAD = 49152
 
 local INPUT_ORDER = { "left", "right", "up", "down", "focus", "shoot", "bomb" }
 local INPUT_BITS = { left = 1, right = 2, up = 4, down = 8, focus = 16, shoot = 32, bomb = 64 }
@@ -386,16 +386,21 @@ function Replay.Finish(rec, ticks, meta)
 end
 
 ------------------------------------------------------------------------ compact wire encoding
--- Compact ASCII transport form for leaderboard replay verification.
--- v2 (current, emitted only): a byte header with bit-packed metadata
--- (stage/difficulty/character/shot in one byte, reason/practice/name flag in
--- one byte, 16-bit seed), LEB128 ticks/score/counts, then a bitstream with
--- 7-bit input masks and second-order zigzag delta tick codes for input runs
--- and dialogue advances, wrapped in a URL-safe base64 alphabet. savedAt is
--- local-only metadata and is not carried (decodes as 0). Restore snapshots
--- embed a full checkpoint table and are not encodable; callers mark those
--- replays unavailable. DecodeCompact still accepts stored v1 payloads
--- (LEB128 delta*128+mask runs) for migration/display; new sends stay v2.
+-- Compact ASCII transport form for replay export/import and leaderboard
+-- replay verification.
+-- v3 (current, emitted only): same 2-byte metadata header (stage/difficulty/
+-- character/shot + reason/practice/name/continues/campaign/restore flags),
+-- 16-bit seed, varint ticks/score/continues, compact campaign seed tail
+-- (first seed already in the header), optional name, optional restore
+-- snapshot (score/health bytes + a compact interned binary encoding of the
+-- checkpoint state), then an adaptive bitstream for input runs: 3-bit
+-- single-button XOR mask tokens (escape for multi-button/zero changes) and
+-- either variable-parameter Rice delta ticks or second-order zigzag deltas
+-- (whichever is smaller for the record). Dialogue advances keep the v2
+-- second-order zigzag bitstream. Wrapped in a URL-safe base64 alphabet;
+-- savedAt is local-only metadata and decodes as 0 in compact form.
+-- DecodeCompact still accepts stored v1 payloads (LEB128 delta*128+mask
+-- runs) and v2 payloads (7-bit masks + adaptive tags with no restore state).
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 local B64VAL = {}
 for i = 1, #B64 do B64VAL[B64:sub(i, i)] = i - 1 end
@@ -581,15 +586,300 @@ local function zigzagDecodeSigned(z)
 	return -(z + 1) / 2
 end
 
--- Encode a validated replay record into compact ASCII (v2 only; no
--- chunking/checksum; the leaderboard transport adds those). Returns text or
--- nil, err.
+-- ------------------------------------------------------------ v3 state encoding
+-- Generic compact binary encoding for plain-data checkpoint state (numbers,
+-- booleans, strings with dynamic interning, arrays and maps). Floats use
+-- IEEE-754 double little-endian bytes via pure Lua arithmetic so values
+-- round-trip exactly without string.pack.
+local SMALL_INT_BASE = 7
+local SMALL_INT_MAX_Z = 248
+
+local function xor7(a, b)
+	local r, bit = 0, 1
+	for _ = 1, 7 do
+		local aa, bb = a % 2, b % 2
+		if aa ~= bb then r = r + bit end
+		a = (a - aa) / 2
+		b = (b - bb) / 2
+		bit = bit * 2
+	end
+	return r
+end
+local SINGLE_BIT_INDEX = { [1] = 0, [2] = 1, [4] = 2, [8] = 3, [16] = 4, [32] = 5, [64] = 6 }
+
+local function doubleToBytes(n)
+	if n == 0 then return "\0\0\0\0\0\0\0\0" end
+	local neg = n < 0
+	local a = neg and -n or n
+	local m, e = math.frexp(a)
+	local exp = e - 1 + 1023
+	local frac
+	if exp <= 0 then
+		exp = 0
+		frac = floor(a * (2 ^ 1022) * 4503599627370496)
+	else
+		frac = floor((m * 2 - 1) * 4503599627370496)
+	end
+	local low = frac % 4294967296
+	local high = floor(frac / 4294967296) + exp * 1048576 + (neg and 2147483648 or 0)
+	local bytes = {}
+	for i = 1, 4 do
+		bytes[i] = string.char(low % 256)
+		low = floor(low / 256)
+	end
+	for i = 5, 8 do
+		bytes[i] = string.char(high % 256)
+		high = floor(high / 256)
+	end
+	return table.concat(bytes)
+end
+
+local function bytesToDouble(bytes, pos)
+	if pos + 7 > #bytes then return nil end
+	local b1, b2, b3, b4, b5, b6, b7, b8 = string.byte(bytes, pos, pos + 7)
+	local low = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+	local high = b5 + b6 * 256 + b7 * 65536 + b8 * 16777216
+	local neg = high >= 2147483648
+	if neg then high = high - 2147483648 end
+	local exp = floor(high / 1048576)
+	local fracHigh = high % 1048576
+	local frac = fracHigh * 4294967296 + low
+	local v
+	if exp == 0 then
+		if frac == 0 then v = 0
+		else v = frac * 4.9406564584124654e-324 end
+	else
+		if math.ldexp then
+			v = math.ldexp(1 + frac / 4503599627370496, exp - 1023)
+		else
+			v = (1 + frac / 4503599627370496) * (2 ^ (exp - 1023))
+		end
+	end
+	if neg then v = -v end
+	return v, pos + 8
+end
+
+local function writeStateString(buf, strings, strMap, s)
+	local idx = strMap[s]
+	if idx then
+		writeVarint(buf, idx)
+	else
+		idx = #strings + 1
+		strings[idx] = s
+		strMap[s] = idx
+		writeVarint(buf, 0)
+		writeVarint(buf, #s)
+		buf[#buf + 1] = s
+	end
+end
+
+local function encodeStateValue(buf, v, strings, strMap)
+	local t = type(v)
+	if t == "boolean" then
+		buf[#buf + 1] = v and "\1" or "\0"
+	elseif t == "string" then
+		buf[#buf + 1] = "\2"
+		writeStateString(buf, strings, strMap, v)
+	elseif t == "number" then
+		if v == floor(v) and v == v and v ~= math.huge and v ~= -math.huge
+			and math.abs(v) <= 2251799813685248 then
+			local z = zigzagEncodeSigned(v)
+			if z <= SMALL_INT_MAX_Z then
+				buf[#buf + 1] = string.char(SMALL_INT_BASE + z)
+			else
+				buf[#buf + 1] = "\3"
+				writeVarint(buf, z)
+			end
+		else
+			buf[#buf + 1] = "\4"
+			buf[#buf + 1] = doubleToBytes(v)
+		end
+	elseif t == "table" then
+		local count, maxKey, isArray = 0, 0, true
+		for k in pairs(v) do
+			count = count + 1
+			if isArray then
+				if type(k) == "number" and k == floor(k) and k >= 1 then
+					if k > maxKey then maxKey = k end
+				else
+					isArray = false
+				end
+			end
+		end
+		if isArray and maxKey == count then
+			buf[#buf + 1] = "\5"
+			writeVarint(buf, count)
+			for i = 1, count do
+				encodeStateValue(buf, v[i], strings, strMap)
+			end
+		else
+			local keys = {}
+			for k in pairs(v) do keys[#keys + 1] = k end
+			table.sort(keys, function(a, b)
+				local ta, tb = type(a), type(b)
+				if ta ~= tb then return ta == "number" end
+				return a < b
+			end)
+			buf[#buf + 1] = "\6"
+			writeVarint(buf, count)
+			for i = 1, #keys do
+				local k = keys[i]
+				encodeStateValue(buf, k, strings, strMap)
+				encodeStateValue(buf, v[k], strings, strMap)
+			end
+		end
+	else
+		error("compact replay: unsupported state value " .. t)
+	end
+end
+
+local function readStateString(r)
+	local tok, pos = readVarint(r.bytes, r.pos)
+	if not tok then return nil end
+	r.pos = pos
+	if tok == 0 then
+		local len
+		len, pos = readVarint(r.bytes, r.pos)
+		if not len or r.pos + len - 1 > #r.bytes then return nil end
+		r.pos = pos
+		local s = r.bytes:sub(r.pos, r.pos + len - 1)
+		r.pos = r.pos + len
+		r.strings[#r.strings + 1] = s
+		return s
+	end
+	return r.strings[tok]
+end
+
+local function readStateValue(r, depth)
+	if depth > 32 then return nil end
+	if r.pos > #r.bytes then return nil end
+	local code = string.byte(r.bytes, r.pos)
+	r.pos = r.pos + 1
+	if code == 0 then return false end
+	if code == 1 then return true end
+	if code == 2 then return readStateString(r) end
+	if code == 3 then
+		local z, pos = readVarint(r.bytes, r.pos)
+		if not z then return nil end
+		r.pos = pos
+		return zigzagDecodeSigned(z)
+	end
+	if code == 4 then
+		local v, pos = bytesToDouble(r.bytes, r.pos)
+		if v == nil then return nil end
+		r.pos = pos
+		return v
+	end
+	if code == 5 then
+		local count, pos = readVarint(r.bytes, r.pos)
+		if not count or count > #r.bytes - r.pos + 1 then return nil end
+		r.pos = pos
+		local out = {}
+		for i = 1, count do
+			local v = readStateValue(r, depth + 1)
+			if v == nil then return nil end
+			out[i] = v
+		end
+		return out
+	end
+	if code == 6 then
+		local count, pos = readVarint(r.bytes, r.pos)
+		if not count or count > floor((#r.bytes - r.pos + 1) / 2) then return nil end
+		r.pos = pos
+		local out = {}
+		for _ = 1, count do
+			local k = readStateValue(r, depth + 1)
+			if type(k) ~= "string" and type(k) ~= "number" then return nil end
+			local v = readStateValue(r, depth + 1)
+			if v == nil then return nil end
+			out[k] = v
+		end
+		return out
+	end
+	return zigzagDecodeSigned(code - SMALL_INT_BASE)
+end
+
+local function zigzagBitCost(d2)
+	local z = zigzagEncodeSigned(d2)
+	if z == 0 then return 2 end
+	if z <= 32 then return 7 end
+	if z <= 544 then return 11 end
+	return 24
+end
+
+local function riceBits(delta, k)
+	local v = delta - 1
+	local q = floor(v / POW2[k])
+	if q < 31 then return q + 1 + k end
+	return 32 + 21
+end
+
+local function writeRice(w, delta, k)
+	local v = delta - 1
+	local q = floor(v / POW2[k])
+	if q < 31 then
+		for _ = 1, q do bwWrite(w, 1, 1) end
+		bwWrite(w, 0, 1)
+		if k > 0 then bwWrite(w, v - q * POW2[k], k) end
+	else
+		for _ = 1, 31 do bwWrite(w, 1, 1) end
+		bwWrite(w, 1, 1)
+		bwWrite(w, v, 21)
+	end
+end
+
+local function readRice(r, k)
+	local q = 0
+	while q < 31 do
+		local bit = brRead(r, 1)
+		if bit == nil then return nil end
+		if bit == 0 then break end
+		q = q + 1
+	end
+	if q == 31 then
+		local marker = brRead(r, 1)
+		if marker ~= 1 then return nil end
+		local v = brRead(r, 21)
+		if v == nil then return nil end
+		return v + 1
+	end
+	local rem = 0
+	if k > 0 then
+		rem = brRead(r, k)
+		if rem == nil then return nil end
+	end
+	return q * POW2[k] + rem + 1
+end
+
+local function writeMaskToken(w, prevMask, mask)
+	local xo = xor7(prevMask, mask)
+	local idx = SINGLE_BIT_INDEX[xo]
+	if idx then
+		bwWrite(w, idx, 3)
+	else
+		bwWrite(w, 7, 3)
+		bwWrite(w, xo, 7)
+	end
+end
+
+local function readMaskToken(r, prevMask)
+	local sym = brRead(r, 3)
+	if sym == nil then return nil end
+	local xo
+	if sym < 7 then
+		xo = POW2[sym]
+	else
+		xo = brRead(r, 7)
+		if xo == nil then return nil end
+	end
+	return xor7(prevMask, xo)
+end
+
+-- Encode a validated replay record into compact ASCII (v3; no chunking/
+-- checksum; the leaderboard transport adds those). Returns text or nil, err.
 function Replay.EncodeCompact(record, stageExists)
 	local rec = Replay.Validate(record, stageExists)
 	if not rec then return nil, "invalid replay" end
-	if rec.restore ~= nil then
-		return nil, "restore snapshot not supported in compact replay"
-	end
 	local buf = {}
 	buf[#buf + 1] = string.char(Replay.COMPACT_VERSION)
 	local meta1 = (rec.stage - 1) + rec.difficulty * 8 + rec.character * 64 + rec.shot * 128
@@ -601,8 +891,10 @@ function Replay.EncodeCompact(record, stageExists)
 	local continues = floor(tonumber(rec.continues) or 0)
 	local hasContinues = continues > 0
 	local campaign = rec.campaign == true
+	local restore = rec.restore
+	local hasRestore = restore ~= nil
 	local meta2 = reasonCode + (rec.practice and 8 or 0) + (hasName and 16 or 0)
-		+ (hasContinues and 32 or 0) + (campaign and 64 or 0)
+		+ (hasContinues and 32 or 0) + (campaign and 64 or 0) + (hasRestore and 128 or 0)
 	buf[#buf + 1] = string.char(meta2)
 	buf[#buf + 1] = string.char(floor(rec.seed / 256) % 256, rec.seed % 256)
 	writeVarint(buf, rec.ticks)
@@ -611,23 +903,78 @@ function Replay.EncodeCompact(record, stageExists)
 	if campaign then
 		local seeds = rec.seeds or {}
 		writeVarint(buf, #seeds)
-		for i = 1, #seeds do writeVarint(buf, seeds[i]) end
+		for i = 2, #seeds do
+			buf[#buf + 1] = string.char(floor(seeds[i] / 256) % 256, seeds[i] % 256)
+		end
 	end
 	if hasName then
 		writeVarint(buf, #name)
 		buf[#buf + 1] = name
 	end
+	if hasRestore then
+		writeVarint(buf, floor(tonumber(restore.score) or 0))
+		local b1 = (restore.lives - 1) + restore.bombs * 16
+		buf[#buf + 1] = string.char(b1, restore.power)
+		local sbuf = {}
+		encodeStateValue(sbuf, restore.state, {}, {})
+		local sbytes = table.concat(sbuf)
+		writeVarint(buf, #sbytes)
+		buf[#buf + 1] = sbytes
+	end
 	local runs = rec.runs or {}
 	writeVarint(buf, #runs)
-	local bw = newBitWriter()
-	local prevT, prevDelta = 0, 0
+	-- Pick the smaller of direct adaptive Rice deltas or second-order
+	-- zigzag deltas for the whole run list. Ties prefer Rice.
+	local maskCost = 0
+	local prevMask = 0
 	for i = 1, #runs do
 		local r = runs[i]
-		bwWrite(bw, r.m, 7)
-		local delta = r.t - prevT
+		local xo = xor7(prevMask, r.m)
+		maskCost = maskCost + (SINGLE_BIT_INDEX[xo] and 3 or 10)
+		prevMask = r.m
+	end
+	local bestK, bestRice = 0, nil
+	for k = 0, 7 do
+		local cost = 3
+		local prevT = -1
+		for i = 1, #runs do
+			local delta = runs[i].t - prevT
+			cost = cost + riceBits(delta, k)
+			prevT = runs[i].t
+		end
+		if bestRice == nil or cost < bestRice then bestRice = cost; bestK = k end
+	end
+	local zigCost = 0
+	local prevT, prevDelta = -1, 1
+	for i = 1, #runs do
+		local delta = runs[i].t - prevT
 		local d2 = delta - prevDelta
-		writeZigzag(bw, zigzagEncodeSigned(d2))
-		prevT, prevDelta = r.t, delta
+		zigCost = zigCost + zigzagBitCost(d2)
+		prevT, prevDelta = runs[i].t, delta
+	end
+	local direct = bestRice <= zigCost
+	local bw = newBitWriter()
+	if direct then
+		bwWrite(bw, 0, 1)
+		bwWrite(bw, bestK, 3)
+	else
+		bwWrite(bw, 1, 1)
+	end
+	prevMask = 0
+	prevT, prevDelta = -1, 1
+	for i = 1, #runs do
+		local r = runs[i]
+		writeMaskToken(bw, prevMask, r.m)
+		local delta = r.t - prevT
+		if direct then
+			writeRice(bw, delta, bestK)
+		else
+			local d2 = delta - prevDelta
+			writeZigzag(bw, zigzagEncodeSigned(d2))
+			prevDelta = delta
+		end
+		prevMask = r.m
+		prevT = r.t
 	end
 	buf[#buf + 1] = bwFinish(bw)
 	local advances = rec.advances or {}
@@ -837,8 +1184,169 @@ local function decodeV2Bytes(bytes, stageExists)
 	return rec
 end
 
+local function decodeV3Bytes(bytes, stageExists)
+	if #bytes < 5 then return nil, "truncated replay header" end
+	local meta1 = string.byte(bytes, 2)
+	local meta2 = string.byte(bytes, 3)
+	local stage = (meta1 % 8) + 1
+	local difficulty = floor(meta1 / 8) % 8
+	local character = floor(meta1 / 64) % 2
+	local shot = floor(meta1 / 128)
+	if difficulty > 4 then return nil, "invalid replay difficulty" end
+	local reasonCode = meta2 % 8
+	if reasonCode >= #REASON_ORDER then return nil, "invalid replay reason" end
+	local practice = floor(meta2 / 8) % 2 == 1
+	local hasName = floor(meta2 / 16) % 2 == 1
+	local hasContinues = floor(meta2 / 32) % 2 == 1
+	local campaign = floor(meta2 / 64) % 2 == 1
+	local hasRestore = floor(meta2 / 128) % 2 == 1
+	local seed = string.byte(bytes, 4) * 256 + string.byte(bytes, 5)
+	local pos = 6
+	local ticks
+	ticks, pos = readVarint(bytes, pos)
+	if not ticks or ticks < 1 or ticks > Replay.MAX_TICKS then return nil, "invalid replay ticks" end
+	local score
+	score, pos = readVarint(bytes, pos)
+	if not score then return nil, "truncated replay score" end
+	local continues = 0
+	if hasContinues then
+		continues, pos = readVarint(bytes, pos)
+		if not continues or continues < 1 or continues > 99 then return nil, "invalid replay continues" end
+	end
+	local seeds = nil
+	if campaign then
+		local count
+		count, pos = readVarint(bytes, pos)
+		if not count or count < 1 or count > 6 then return nil, "invalid campaign seed count" end
+		seeds = { seed }
+		for i = 2, count do
+			if pos + 1 > #bytes then return nil, "truncated campaign seeds" end
+			seeds[i] = string.byte(bytes, pos) * 256 + string.byte(bytes, pos + 1)
+			pos = pos + 2
+		end
+	end
+	local name = ""
+	if hasName then
+		local nameLen
+		nameLen, pos = readVarint(bytes, pos)
+		if not nameLen or nameLen < 1 or nameLen > Replay.MAX_COMPACT_NAME
+			or pos + nameLen - 1 > #bytes then
+			return nil, "invalid replay name"
+		end
+		name = bytes:sub(pos, pos + nameLen - 1)
+		pos = pos + nameLen
+	end
+	local restore = nil
+	if hasRestore then
+		local rscore
+		rscore, pos = readVarint(bytes, pos)
+		if not rscore or pos + 1 > #bytes then return nil, "truncated restore snapshot" end
+		local b1 = string.byte(bytes, pos)
+		local b2 = string.byte(bytes, pos + 1)
+		pos = pos + 2
+		local lives = (b1 % 16) + 1
+		local bombs = floor(b1 / 16)
+		local power = b2
+		if b1 > 136 or lives < 1 or lives > 9 or bombs < 0 or bombs > 8 or power > 128 then
+			return nil, "invalid restore snapshot"
+		end
+		local stateLen
+		stateLen, pos = readVarint(bytes, pos)
+		if not stateLen or stateLen < 1 or pos + stateLen - 1 > #bytes then
+			return nil, "truncated restore state"
+		end
+		local subbytes = bytes:sub(pos, pos + stateLen - 1)
+		pos = pos + stateLen
+		local sr = { bytes = subbytes, pos = 1, strings = {} }
+		local state = readStateValue(sr, 0)
+		if type(state) ~= "table" or sr.pos ~= stateLen + 1 then
+			return nil, "invalid restore state"
+		end
+		restore = { score = rscore, lives = lives, bombs = bombs, power = power, state = state }
+	end
+	local runCount
+	runCount, pos = readVarint(bytes, pos)
+	if not runCount or runCount < 1 or runCount > Replay.MAX_RUNS then
+		return nil, "invalid replay run count"
+	end
+	local br = { bytes = bytes, pos = pos, acc = 0, nbits = 0 }
+	local mode = brRead(br, 1)
+	if mode == nil then return nil, "truncated replay runs" end
+	local runs = {}
+	local prevMask = 0
+	local prevT, prevDelta = -1, 1
+	if mode == 0 then
+		local k = brRead(br, 3)
+		if k == nil or k > 7 then return nil, "invalid replay rice parameter" end
+		for i = 1, runCount do
+			local mask = readMaskToken(br, prevMask)
+			if mask == nil then return nil, "truncated replay runs" end
+			local delta = readRice(br, k)
+			if delta == nil then return nil, "truncated replay runs" end
+			local t = prevT + delta
+			if t < 0 or t >= ticks then return nil, "invalid replay run tick" end
+			if i > 1 and t <= prevT then return nil, "replay runs not increasing" end
+			runs[i] = { t = t, m = mask }
+			prevT = t
+			prevMask = mask
+		end
+	else
+		for i = 1, runCount do
+			local mask = readMaskToken(br, prevMask)
+			if mask == nil then return nil, "truncated replay runs" end
+			local z = readZigzag(br)
+			if z == nil then return nil, "truncated replay runs" end
+			local d2 = zigzagDecodeSigned(z)
+			local delta = prevDelta + d2
+			if delta < 1 then return nil, "invalid replay run delta" end
+			local t = prevT + delta
+			if t < 0 or t >= ticks then return nil, "invalid replay run tick" end
+			if i > 1 and t <= prevT then return nil, "replay runs not increasing" end
+			runs[i] = { t = t, m = mask }
+			prevT, prevDelta = t, delta
+			prevMask = mask
+		end
+	end
+	if not brAlign(br) then return nil, "invalid replay padding" end
+	pos = br.pos
+	local advCount
+	advCount, pos = readVarint(bytes, pos)
+	if not advCount or advCount < 0 or advCount > Replay.MAX_ADVANCES then
+		return nil, "invalid replay advance count"
+	end
+	local br2 = { bytes = bytes, pos = pos, acc = 0, nbits = 0 }
+	local advances = {}
+	prevT, prevDelta = 0, 0
+	for i = 1, advCount do
+		local z = readZigzag(br2)
+		if z == nil then return nil, "truncated replay advances" end
+		local d2 = zigzagDecodeSigned(z)
+		local delta = prevDelta + d2
+		if delta < 0 then return nil, "invalid replay advance delta" end
+		local t = prevT + delta
+		if t < 0 or t > ticks then return nil, "invalid replay advance tick" end
+		if i > 1 and t <= prevT then return nil, "replay advances not increasing" end
+		advances[i] = t
+		prevT, prevDelta = t, delta
+	end
+	if not brAlign(br2) then return nil, "invalid replay padding" end
+	if br2.pos - 1 ~= #bytes then return nil, "trailing replay bytes" end
+	local raw = {
+		version = Replay.VERSION,
+		stage = stage, difficulty = difficulty, character = character, shot = shot,
+		seed = seed, practice = practice, continues = continues,
+		campaign = campaign, seeds = seeds, name = name, ticks = ticks,
+		runs = runs, advances = advances, score = score,
+		reason = REASON_ORDER[reasonCode + 1], savedAt = 0,
+	}
+	if restore then raw.restore = restore end
+	local rec, err = Replay.Validate(raw, stageExists)
+	if not rec then return nil, err or "invalid replay" end
+	return rec
+end
+
 -- Strictly decode compact ASCII back into a validated plain replay record.
--- Accepts stored v1 payloads (for migration/display) and current v2.
+-- Accepts stored v1 payloads (for migration/display) and v2/v3 payloads.
 function Replay.DecodeCompact(text, stageExists)
 	if type(text) ~= "string" or #text == 0 or #text > 65536 then
 		return nil, "invalid compact replay"
@@ -850,6 +1358,8 @@ function Replay.DecodeCompact(text, stageExists)
 		return decodeV1Bytes(bytes)
 	elseif version == 2 then
 		return decodeV2Bytes(bytes, stageExists)
+	elseif version == 3 then
+		return decodeV3Bytes(bytes, stageExists)
 	end
 	return nil, "unsupported compact version"
 end
@@ -890,9 +1400,9 @@ local function trimSpace(s)
 end
 
 -- Encode a validated replay into one portable text line:
--- FPTR1:<8-hex-fnv1a>:<savedAt>:<compact-v2-base64url>
--- Uses the existing compact encoder; restore-snapshot replays are rejected
--- (the compact format cannot carry checkpoints). Returns line or nil, err.
+-- FPTR1:<8-hex-fnv1a>:<savedAt>:<compact-v3-base64url>
+-- Uses the compact v3 encoder (smaller input encoding and optional restore
+-- checkpoint state; oversized lines fail cleanly). Returns line or nil, err.
 function Replay.EncodeExport(record, stageExists)
 	if type(record) ~= "table" then return nil, "invalid replay" end
 	local rec, err = Replay.Validate(record, stageExists)

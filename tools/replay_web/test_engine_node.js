@@ -20,6 +20,8 @@ async function main() {
   const wasmoon = require(path.join(HERE, 'vendor/wasmoon.js'));
   const ReplayEngine = require(path.join(HERE, 'engine.js'));
   const fixture = read(path.join(HERE, 'fixture.txt')).trim();
+  // Real addon-encoded compact v3 fixture (Stage 1 ReimuA Normal, 600 ticks).
+  const v3Fixture = 'FPTR1:f5521fd9:1790000010:AwgCO4DYBIhADA_goeIHtvig-gEf8AEf8AEf8AEfAAA';
 
   const sources = {
     'wow_mock.lua': read(path.join(HERE, 'wow_mock.lua')),
@@ -52,6 +54,18 @@ async function main() {
   if (rng1242 && (rng1242[0] !== 47335 || rng1242[1] !== 1508)) throw new Error('RNG state diverged at tick 1242: ' + rng1242);
   if (st.finalScore !== 2109340) throw new Error('final score mismatch: ' + st.finalScore);
   if (steps < 8059) throw new Error('replay ended early at ' + steps);
+
+  // 1b. Legacy v2 fixture still loads and compact v3 FPTR1 lines decode too.
+  meta = engine.loadReplay(v3Fixture);
+  if (!meta.ok || meta.stage !== 1 || meta.difficulty !== 1 || meta.shot !== 0 ||
+      meta.ticks !== 600 || meta.score !== 8200) {
+    throw new Error('v3 fixture meta mismatch: ' + JSON.stringify(meta));
+  }
+  engine.setSkipRender(true);
+  st = engine.getState();
+  for (let i = 0; i < 20 && st.playing; i++) st = engine.step();
+  if (st.runTick !== 20) throw new Error('v3 fixture did not advance to tick 20: ' + st.runTick);
+  console.log('v3 fixture loaded', meta.ticks, 'ticks, advanced to', st.runTick);
 
   // 2. Rendered frame at tick 1500 + harvest checks.
   meta = engine.loadReplay(fixture);

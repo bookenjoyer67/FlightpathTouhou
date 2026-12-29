@@ -8,6 +8,9 @@
 (function () {
   'use strict';
 
+  // Keep in sync with Replay.MAX_EXPORT_LENGTH / MAX_EXPORT_PAYLOAD in src/replay.lua.
+  var MAX_REPLAY_LINE = 65535;
+  var MAX_REPLAY_PAYLOAD = 49152;
   var FIXTURE_STAGE1 = 'FPTR1:7b12869e:1798518866:AghCN8r7PpzfgAEBym_NBABA9iD1aYqoCSCWzFkh1oCpQVayQYvE7AATgywD68eis4AsI2oJOoqYoC_KgwqkSKiZ8kAoBFKBqKaqsMKgRqgwaorSpiopVyIUGFlAJAFVQ2QHEyQ9lAgZYiQBUTzUKvlApAJVAlVQdUQVlQlQgkhFQk1QRpQaNUPRkglCbgDpA9VRNUQdUDWkAlBN1DPFSBlQSRQFNVEBUCPUAwVJwVI9lE7ZAJUApUUNkBNCcgAhSqj6qBQoHaqAGqIaKBMKkXwQCqYIhUAJUlJUAhVFUZArQsoAtUVZEKEmKCFKmlxAkkCoScqaqqIoqBEKpJqrkiovaoDaogYoTAJUQRVCFZAfRGoAOUCkA1CfJINQGZQhRUwBUQjUCGVStZAtSrIgpUxOEAlBVUaFQcYIKQPUJOVMTVtMloK1cWldV5bV2QMnjVw9JgBYk5YjBUANUqfUC0VAAVQUVCS1QDlSBZRB9UABUqAUCgGKoUqgPikJipAcUJJBKADKiBqgnigAaqCaqTAqAKqRGqAgqQPKkHqgGiqtaomCoIioCoqhKqCiqAISAKkL6oZUAAqEGqCeqAQSAKoC6pHaIAmQEiBQLRCkBCgSyoAqoQooEjIAKI1yREoRoSSoKaqCwqHWKCKKqmqoRopQBtQUxVVVVBLUDIVAkAKmgigFqpEioG4oCUqgGqBKKARCVDK1RAFQhhQAJUQWAJVC-VQJVQEJINQChUQNkwNISgD1UKVUMlQDJUiUUiEXgESAaopCoJIoYwqJ2qBmSAupbqiU6oVCIAGQaqIIyQwgGYjSoArJHiaBiPogQqScgVIHKEmqm5Ki2MgtIbmMbLDSgCohMoApRsqBaqFkygmh9kgDIgmYXCDKqdqpREgHJRecPCJSjsoBKA2kAiFARVEOVCJlQrVRQpRSdVCVVCMUAWVIDROijKoJ8glJLaVyKAsqiDohUp2QGUpKIMVNDVEC1AqFSg1SytQRlVQJkR9MsZIaQnVQUhQDNUMxgA8CkZAMSh1SwtQgJUBVVARUI8VK7ZAIUh1ULNUNZUHdUJWUNxVJUVBK5AWTEkgFEKKOKSVqqlIoQD1UC1QTKQFUCfmgJARSGRRElVQFUVZVEDVJgAh1QDlSEZREVVKNUA-UEsVADVEAlCE1QB2SB0D5UAOUFPVACVECVCIlSvWQFFJNUEUUATVQHVCGZAGQDlAFkBNIAgAlRQUQqDooHcqBWqIGKCTqgAKhFigX6oBSIv-AFCRyCkgqIpuAREIyA6iH0gPIFyEpgOIkA5oUR8qA4qgmqBNKgRKoDigRsgNID6QEqC2SgKqMKqXSqJIqJqqYeqSsqUvKgRIkJ4CEEDIOShYgLYgSoFSoCkqS7FCqhFSB6oNSIZukVILKqTqiUqgIioZKoCCpYqqK8iAHkFQA6qEaoHJIAqBCyDkg7ZBcAYqKRKDKoDwAyof8AAF3nAA';
 
   // Data-pack source files (must match FlightpathTouhou.toc order).
@@ -376,6 +379,10 @@
     line = String(line || '').trim();
     if (!state.ready) { setStatus('Engine is still loading...', true); return false; }
     if (!line) { setStatus('Paste an FPTR1 replay line first.', true); return false; }
+    if (line.length > MAX_REPLAY_LINE) {
+      setStatus('Replay rejected: export data too long (max ' + MAX_REPLAY_LINE + ' chars).', true);
+      return false;
+    }
     var seq = ++state.seekSeq;
     state.busy = true;
     state.playing = false;

@@ -180,6 +180,7 @@ Pause opens **Resume / Restart Stage N / Close**. Losing all lives shows **Try A
 | `/fpttouhou slots [list\|new [name]\|select N\|rename N [name]\|delete N\|clear]` | Named save slots |
 | `/fpttouhou save [clear\|discard]`, `/fpttouhou resume` | Show/clear/resume the mid-stage checkpoint |
 | `/fpttouhou scores [shot] [difficulty\|clear]` | Show or clear top-10 score records |
+| `/fpttouhou replay [list\|play [N]\|info [N]\|export [N]\|import <FPTR1:...>\|rename N [name]\|delete N\|stop\|clear]` | Manage, play, export or import deterministic replays (also `/fpttouhou replays` for the panel) |
 | `/fpttouhou name [name]` | Show/set the scoreboard player name |
 | `/fpttouhou key [action] [key]` | Show or change key bindings |
 | `/fpttouhou music on\|off\|status`, `/fpttouhou sfx on\|off\|status` | Toggle BGM / sound effects |
@@ -190,9 +191,18 @@ Pause opens **Resume / Restart Stage N / Close**. Losing all lives shows **Try A
 | `/fpttouhou selftest`, `/fpttouhou simtest`, `/fpttouhou combattest` | Run built-in offline sanity checks |
 | `/fptbench`, `/fptbench run`, `/fptbench quick` | Rendering benchmark window and suites (`/fptbench help` for more) |
 
-## Inspecting exported replays
+## Exporting and importing replays
 
-The Replays panel **Export** button and `/fpttouhou replay export [N]` produce one copy-pastable `FPTR1:` line. To inspect or verify it outside WoW, use the bundled standalone Python 3 tool (standard library only, no extra packages):
+The Replays panel **Export** button and `/fpttouhou replay export [N]` open a dedicated copy dialog (and print the line to chat as a fallback) with one copy-pastable `FPTR1:` line; `/fpttouhou replay import <FPTR1:...>` adds a valid line to the Replays list. The format is `FPTR1:<8-hex FNV-1a checksum>:<savedAt>:<compact payload>`, with the checksum covering `savedAt:payload`.
+
+- New exports use **compact v3**: delta/Rice-coded input runs, single-button mask tokens, compact campaign seeds and an optional compact checkpoint for restore-snapshot replays. Legacy lines containing compact **v2** payloads (and stored v1 payloads) still decode and import.
+- The line cap is **65,535 characters** and the compact payload cap is **49,152 characters**. A full multi-stage campaign fits comfortably; a replay whose encoded payload would exceed the caps (for example a very large embedded restore checkpoint) is rejected cleanly with `export data too long`.
+- Restore-snapshot replays (runs resumed from a mid-stage save) are exported and imported too when their embedded checkpoint fits within the payload/line caps; if it does not fit, `/fpttouhou replay export` reports the clean `export data too long` error and the stored replay remains untouched.
+- Malformed, truncated, tampered, wrong-checksum or oversized lines are rejected without mutating the stored replay list.
+
+### Inspecting exported replays
+
+To inspect or verify an `FPTR1:` line outside WoW, use the bundled standalone Python 3 tool (standard library only, no extra packages):
 
 ```sh
 python3 tools/inspect_replay.py 'FPTR1:...'
@@ -200,7 +210,11 @@ python3 tools/inspect_replay.py --json 'FPTR1:...'
 printf '%s\n' 'FPTR1:...' | python3 tools/inspect_replay.py -
 ```
 
-It verifies the `FPTR1:` prefix, length limits, the 32-bit FNV-1a checksum over `savedAt:payload`, the timestamp and the compact replay payload, then prints a summary (stage/character/shot/difficulty, seed, tick count, input run summary, score/reason/flags, timestamp in raw and ISO form) or machine-readable JSON with `--json`. Exit status is `0` for a valid line and `1` for invalid usage or a malformed, tampered, truncated or oversized line. The tool is for viewing and verification only; importing a line into the addon's replay list still happens in game with `/fpttouhou replay import <FPTR1:line>`.
+It verifies the `FPTR1:` prefix, the 65,535-character line and 49,152-character payload limits, the 32-bit FNV-1a checksum over `savedAt:payload`, the timestamp and the compact payload (accepting compact v3, legacy compact v2 and stored v1 payloads), then prints a summary (stage/character/shot/difficulty, seed, tick count, input run summary, score/reason/flags, restore summary when present, timestamp in raw and ISO form) or machine-readable JSON with `--json` (including the decoded restore snapshot when present). Exit status is `0` for a valid line and `1` for invalid usage or a malformed, tampered, truncated or oversized line. The tool is for viewing and verification only; importing a line into the addon's replay list still happens in game with `/fpttouhou replay import <FPTR1:line>`.
+
+### Browser replay player
+
+The add-on package also includes an offline browser player at `tools/replay_web/` (double-click `index.html` after generating the local `webdata.js` bundle, or use `serve.py`). It runs the real add-on Lua modules in WebAssembly to play exported `FPTR1:` lines with stage backgrounds, enemies, player, bullets, lasers, items, effects, HUD and declarations. It accepts current compact v3 exports and legacy compact v2 lines (including restore-snapshot exports that fit the caps), and supports shareable `?replay=<base64url>` URL links plus the **Copy link** button. See `tools/replay_web/README.md` for setup, controls and limitations; no Touhou game data or assets are shipped with it.
 
 ## Troubleshooting / FAQ
 
@@ -235,7 +249,7 @@ Layout of the source:
 - Backgrounds: WoW textures are affine 2D quads, so STD 3D/perspective background quads are approximated with adaptive screen strips/cells (the camera facing/pitch/fog math follows the original); font text is rasterised to an atlas with the chosen CJK font rather than matching the original bitmap font pixel-for-pixel.
 - Music stops on pause and restarts on resume (`PlayMusic` limitation); WoW has no per-sound volume, so SFX gains are baked into the OGGs.
 - Taxi detection polls `UnitOnTaxi` every 0.2 s with a two-sample debounce.
-- The leaderboard has no server backend (see above); entries are client-reported and only visible to addon users in the same guild/custom channel or cached locally. Replay transport uses WoW addon-message rate limits and a 12 KB encoded replay cap; oversized replays are shown as unavailable instead of blocking.
+- The leaderboard has no server backend (see above); entries are client-reported and only visible to addon users in the same guild/custom channel or cached locally. Replay transport uses WoW addon-message rate limits and a 12 KB encoded replay cap; oversized replays are shown as unavailable instead of blocking. FPTR1 text exports use a 65,535-character line / 49,152-character payload cap; restore-snapshot exports whose embedded checkpoint exceeds that payload cap fail with `export data too long`.
 - No original Touhou executable, data, art, music or converted assets are in the repository or release zip; the private `FlightpathTouhou_Data` comes only from your own copy.
 
 ## Licence and credits

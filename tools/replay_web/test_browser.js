@@ -28,6 +28,7 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
     else if (process.env.FPT_VERBOSE) console.log('[console]', msg.type(), msg.text());
   });
   const url = 'file://' + path.join(HERE, 'index.html');
+  const V3_FIXTURE = 'FPTR1:f5521fd9:1790000010:AwgCO4DYBIhADA_goeIHtvig-gEf8AEf8AEf8AEfAAA';
   const t0 = Date.now();
   await page.goto(url);
   await page.waitForFunction(() => window.FPTPlayer && window.FPTPlayer.state.ready, null, { timeout: 60000 });
@@ -162,6 +163,26 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
   console.log('4x playback after 1s:', fast);
   if (fast.tick - 100 < 150) throw new Error('4x speed not advancing fast enough: ' + JSON.stringify(fast));
   await page.evaluate(() => window.FPTPlayer.togglePlay());
+
+  // Compact v3 FPTR1 line (real addon encoder) loads/plays alongside the
+  // legacy compact v2 built-in fixture.
+  const v3Loaded = await page.evaluate(async (line) => {
+    const ok = await window.FPTPlayer.startReplay(line);
+    const m = window.FPTPlayer.state.meta;
+    return { ok, meta: m, maxTick: window.FPTPlayer.state.maxTick };
+  }, V3_FIXTURE);
+  console.log('v3 fixture:', JSON.stringify({
+    ok: v3Loaded.ok, stage: v3Loaded.meta && v3Loaded.meta.stage,
+    ticks: v3Loaded.meta && v3Loaded.meta.ticks, score: v3Loaded.meta && v3Loaded.meta.score,
+    maxTick: v3Loaded.maxTick,
+  }));
+  if (!v3Loaded.ok || !v3Loaded.meta || !v3Loaded.meta.ok) throw new Error('v3 fixture did not load');
+  if (v3Loaded.meta.stage !== 1 || v3Loaded.meta.ticks !== 600 || v3Loaded.meta.score !== 8200) {
+    throw new Error('v3 fixture metadata mismatch: ' + JSON.stringify(v3Loaded.meta));
+  }
+  await page.evaluate(() => window.FPTPlayer.stepFrames(1));
+  const v3Tick = await page.evaluate(() => window.FPTPlayer.state.runTick);
+  if (v3Tick !== 1) throw new Error('v3 fixture frame step failed: ' + v3Tick);
 
   // URL query parameters (?replay=<base64url|raw>&autoplay=1) + Copy link checks.
   const fixtureLine = await page.evaluate(() => window.FPTPlayer.fixture());

@@ -1,5 +1,5 @@
 -- Leaderboard replay transport optimization (0.80.0): compact v2 replay
--- encoding (bit-packed runs/advances, second-order zigzag deltas) with v1
+-- encoding (upgraded to compact v3 in 1.2.1) (bit-packed runs/advances, second-order zigzag deltas) with v1
 -- decode + cache migration, 255-byte RPL messages with computed headers,
 -- adaptive send pacing/backoff/jitter, RPL priority queue, login best
 -- broadcast jitter + improvement-only dedupe, one-at-a-time viewer fetch
@@ -64,9 +64,9 @@ local function makeAdvances(count, spacing)
 	return out
 end
 
--- ---------------------------------------------------------- compact v2 codec
+-- ---------------------------------------------------------- compact v3 codec
 do
-	H.eq(Replay.COMPACT_VERSION, 2, "compact version is 2")
+	H.eq(Replay.COMPACT_VERSION, 3, "compact version is 3 (v3 encoder, v1/v2 decode)")
 	local longRec = makeReplay({
 		stage = 7, difficulty = 4, character = 1, shot = 1, seed = 31337,
 		practice = false, name = "Extra Long", ticks = 62000,
@@ -75,7 +75,7 @@ do
 	})
 	local enc, err = Replay.EncodeCompact(longRec, stageExists)
 	H.check(enc ~= nil, "v2 long replay encodes: " .. tostring(err))
-	H.eq(Replay.CompactVersion(enc), 2, "v2 payload version")
+	H.eq(Replay.CompactVersion(enc), 3, "v3 payload version")
 	H.check(enc:match("^[A-Za-z0-9_-]+$") ~= nil, "v2 payload base64url")
 	H.check(not enc:find("|", 1, true) and not enc:find(",", 1, true) and not enc:find(";", 1, true),
 		"v2 alphabet safe for protocol")
@@ -120,7 +120,7 @@ do
 			})
 			local e = Replay.EncodeCompact(r, stageExists)
 			local d = Replay.DecodeCompact(e, stageExists)
-			H.eq(Replay.CompactVersion(e), 2, "v2 version " .. reason)
+			H.eq(Replay.CompactVersion(e), 3, "v3 version " .. reason)
 			H.eq(d.reason, reason, "v2 reason " .. reason)
 			H.eq(d.name, nm, "v2 name '" .. nm .. "'")
 			H.eq(d.seed, 0, "v2 zero seed")
@@ -151,7 +151,7 @@ do
 	H.eq(v1SavedRec.practice, true, "v1 practice")
 	H.eq(#v1SavedRec.runs, 3, "v1 runs")
 	local v2Saved = Replay.EncodeCompact(v1SavedRec, stageExists)
-	H.eq(Replay.CompactVersion(v2Saved), 2, "re-encoded v1 payload is v2")
+	H.eq(Replay.CompactVersion(v2Saved), 3, "re-encoded v1 payload is v3")
 	H.check(#v2Saved < #v1Saved, "v2 re-encode smaller than v1 sample")
 	local v2SavedRec = Replay.DecodeCompact(v2Saved, stageExists)
 	H.eq(v2SavedRec.name, "V1 Saved", "v2 re-encode keeps name")
@@ -173,7 +173,7 @@ do
 		"tampered payload cannot silently equal original")
 	H.check(Replay.DecodeCompact("B" .. enc:sub(2), stageExists) == nil, "flipped version rejected")
 	-- Unsupported version byte (byte 3) rejected cleanly.
-	H.eq(Replay.DecodeCompact("AwAAAAAAAAAAAAAAAAA", stageExists), nil, "unsupported compact version")
+	H.eq(Replay.DecodeCompact("BAAAAAAAAAAAAAAAAA", stageExists), nil, "unsupported compact version")
 end
 
 -- ---------------------------------------------------------- cache migration v1 -> v2
@@ -203,19 +203,44 @@ do
 	local st = LB.Ensure(scratch)
 	local peerEnv = st.entries["oldpeer|realm"].guild["1:1"].replay
 	H.check(peerEnv ~= nil, "v1 peer cache migrated")
-	H.eq(Replay.CompactVersion(peerEnv.enc), 2, "peer cache re-encoded to v2")
-	H.eq(peerEnv.checksum, LB.ChecksumHex(peerEnv.enc), "peer cache checksum matches v2 payload")
+	H.eq(Replay.CompactVersion(peerEnv.enc), 3, "peer cache re-encoded to v3")
+	H.eq(peerEnv.checksum, LB.ChecksumHex(peerEnv.enc), "peer cache checksum matches v3 payload")
 	H.eq(peerEnv.sourceChecksum, v1Sum, "peer cache preserves original advertised checksum")
 	H.eq(peerEnv.at, now, "peer cache keeps timestamp")
 	H.eq(st.entries["oldpeer|realm"].guild["1:1"].replayChecksum, v1Sum, "record keeps advertised checksum")
 	local ownEnv = st.ownReplays["1:1"]
 	H.check(ownEnv ~= nil and ownEnv.enc ~= nil, "v1 own replay migrated")
-	H.eq(Replay.CompactVersion(ownEnv.enc), 2, "own replay re-encoded to v2")
-	H.eq(ownEnv.checksum, LB.ChecksumHex(ownEnv.enc), "own replay checksum matches v2 payload")
+	H.eq(Replay.CompactVersion(ownEnv.enc), 3, "own replay re-encoded to v3")
+	H.eq(ownEnv.checksum, LB.ChecksumHex(ownEnv.enc), "own replay checksum matches v3 payload")
 	local ownRec = Replay.DecodeCompact(ownEnv.enc, stageExists)
 	H.eq(ownRec.score, 5000, "own migrated replay score")
 	H.eq(ownRec.name, "V1 Saved", "own migrated replay name")
 	H.assertSerializable(scratch, "migrated leaderboard plain data")
+
+	-- Stored legacy v2 payload is also migrated to current v3.
+	local v2Legacy = "AtEQEjQgusQHC0V4cG9ydCBTbG90AwBAJUERArUm"
+	H.eq(Replay.CompactVersion(v2Legacy), 2, "legacy v2 payload detected")
+	local v2LegacySum = LB.ChecksumHex(v2Legacy)
+	local now2 = M.fixedTime
+	local scratch2 = { play = { leaderboard = {
+		version = 1, lastSync = { guild = now2, server = 0 },
+		entries = {},
+		ownReplays = {
+			["2:2"] = {
+				score = 123450, shot = 3, updated = now2,
+				checksum = v2LegacySum, enc = v2Legacy,
+			},
+		},
+	} } }
+	local st2 = LB.Ensure(scratch2)
+	local ownEnv2 = st2.ownReplays["2:2"]
+	H.check(ownEnv2 ~= nil and ownEnv2.enc ~= nil, "legacy v2 own replay migrated")
+	H.eq(Replay.CompactVersion(ownEnv2.enc), 3, "legacy v2 own replay re-encoded to v3")
+	H.eq(ownEnv2.checksum, LB.ChecksumHex(ownEnv2.enc), "v2 migrated replay checksum matches v3 payload")
+	local ownRec2 = Replay.DecodeCompact(ownEnv2.enc, stageExists)
+	H.eq(ownRec2.name, "Export Slot", "v2 migrated replay keeps name")
+	H.eq(ownRec2.ticks, 32, "v2 migrated replay keeps ticks")
+	H.assertSerializable(scratch2, "v2 migrated leaderboard plain data")
 
 	-- Old peer DATA with the original v1 checksum does not clear the migrated cache.
 	LB.MergeRecords(st, "OldPeer", "Realm", "Mage", "guild",
@@ -282,7 +307,7 @@ do
 	local own = LB.GetOwnReplayFor(1, 1)
 	H.check(own ~= nil and own.score == 250000, "owner best replay attached")
 	local ex = LB.GetState().ownReplays["1:1"]
-	H.check(ex and Replay.CompactVersion(ex.enc) == 2, "ownReplays stores v2 payload")
+	H.check(ex and Replay.CompactVersion(ex.enc) == 3, "ownReplays stores v3 payload")
 end
 
 -- ---------------------------------------------------------- pacing: jitter/backoff
@@ -402,7 +427,7 @@ do
 	end
 	local enc = table.concat(parts)
 	H.eq(LB.ChecksumHex(enc), ownerChecksum, "reconstructed owner payload checksum")
-	H.eq(Replay.CompactVersion(enc), 2, "new sends emit compact v2 only")
+	H.eq(Replay.CompactVersion(enc), 3, "new sends emit compact v3 only")
 	local rec = Replay.DecodeCompact(enc, stageExists)
 	H.check(rec and rec.score == 250000, "reconstructed payload decodes")
 	H.eq(count, expectedChunks, "chunk count header matches payload")
@@ -671,7 +696,7 @@ do
 	H.eq(st.fetchActive, false, "completed fetch cleared")
 	H.check(st.retryEnabled == false, "retry disabled after success")
 	local stored = stateEntries()["peera|realm"].guild["1:1"].replay
-	H.check(stored ~= nil and Replay.CompactVersion(stored.enc) == 2, "fetched replay cached as v2")
+	H.check(stored ~= nil and Replay.CompactVersion(stored.enc) == 3, "fetched replay cached as v3")
 	Play.RefreshLeaderboard()
 	ai = rowIndex("PeerA")
 	H.eq(Play._GetLeaderboardState().rows[ai].replayState, "available", "row available after fetch")
@@ -695,7 +720,7 @@ do
 	H.check(recV1 ~= nil and stV1 == "available", "v1 peer replay decodes")
 	H.eq(recV1.score, 5000, "v1 peer replay score")
 	local envV1 = stateEntries()["oldv1|realm"].guild["1:1"].replay
-	H.eq(Replay.CompactVersion(envV1.enc), 2, "incoming v1 payload stored as v2")
+	H.eq(Replay.CompactVersion(envV1.enc), 3, "incoming v1 payload stored as v3")
 	H.eq(envV1.sourceChecksum, v1Sum, "incoming v1 keeps source checksum")
 	H.eq(stateEntries()["oldv1|realm"].guild["1:1"].replayChecksum, v1Sum, "advertised checksum preserved")
 	H.assertSerializable(readDb(), "DB plain after v1 peer migration")

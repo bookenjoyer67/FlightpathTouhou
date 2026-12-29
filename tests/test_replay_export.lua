@@ -19,7 +19,9 @@ H.eq(T.VERSION, "1.2.1", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.eq(Replay.EXPORT_PREFIX, "FPTR1:", "export prefix")
-H.check(Replay.MAX_EXPORT_LENGTH > 1000, "export length cap defined")
+H.eq(Replay.MAX_EXPORT_LENGTH, 65535, "export line cap raised to 65535")
+H.eq(Replay.MAX_EXPORT_PAYLOAD, 49152, "export payload cap raised to 49152")
+H.eq(Replay.COMPACT_VERSION, 3, "new exports use compact v3")
 H.check(type(Replay.EncodeExport) == "function", "EncodeExport exists")
 H.check(type(Replay.DecodeExport) == "function", "DecodeExport exists")
 H.check(type(Replay.ExportChecksum) == "function", "ExportChecksum exists")
@@ -77,8 +79,27 @@ H.check(checksum ~= nil and savedText ~= nil and enc ~= nil, "export format pars
 H.eq(checksum, Replay.ExportChecksum(savedText .. ":" .. enc), "checksum covers timestamp + payload")
 H.eq(Replay.ExportChecksum(enc), T.Leaderboard.ChecksumHex(enc), "export checksum matches leaderboard FNV helper")
 H.check(T.Leaderboard.ChecksumHex(enc) == T.Leaderboard.ChecksumHex(enc), "checksum deterministic")
+H.eq(Replay.CompactVersion(enc), 3, "new export payload is compact v3")
 
--- Campaign, continues and practice metadata round-trip through compact v2.
+-- Legacy FPTR1 lines carrying compact v2 payloads still decode and re-export
+-- as smaller v3 lines.
+local legacyV2Line = "FPTR1:f7a493b9:1790000000:AtEQEjQgusQHC0V4cG9ydCBTbG90AwBAJUERArUm"
+local legacyV2 = Replay.DecodeExport(legacyV2Line, stageExists)
+H.check(legacyV2 ~= nil, "legacy compact v2 export line decodes")
+H.eq(legacyV2.stage, 2, "legacy v2 stage")
+H.eq(legacyV2.name, "Export Slot", "legacy v2 name")
+H.eq(legacyV2.ticks, 32, "legacy v2 ticks")
+H.eq(legacyV2.score, 123450, "legacy v2 score")
+H.check(same(legacyV2, rec), "legacy v2 record matches equivalent v3 record")
+local legacyV2Payload = legacyV2Line:match("^FPTR1:[^:]+:[^:]+:(.+)$")
+H.eq(Replay.CompactVersion(legacyV2Payload), 2, "legacy v2 payload version detected")
+local reexportLine = Replay.EncodeExport(legacyV2, stageExists)
+H.check(reexportLine ~= nil, "legacy v2 record re-exports")
+local reexportPayload = reexportLine:match("^FPTR1:[^:]+:[^:]+:(.+)$")
+H.eq(Replay.CompactVersion(reexportPayload), 3, "re-export upgrades to compact v3")
+H.check(#reexportLine <= #legacyV2Line, "v3 export is no larger than legacy v2 line")
+
+-- Campaign, continues and practice metadata round-trip through compact v3.
 local camp = Replay.Validate({
 	version = 1, stage = 1, difficulty = 3, character = 0, shot = 1,
 	seed = 111, practice = false, campaign = true, seeds = { 111, 222, 333 },
@@ -134,6 +155,32 @@ local huge = "FPTR1:" .. string.rep("A", Replay.MAX_EXPORT_LENGTH + 10)
 local hugeRec, hugeErr = Replay.DecodeExport(huge, stageExists)
 H.eq(hugeRec, nil, "oversized export rejected")
 H.contains(tostring(hugeErr), "too long", "oversized export reports length cap")
+local hugePayload = "FPTR1:00000000:0:" .. string.rep("A", Replay.MAX_EXPORT_PAYLOAD + 1)
+local hugePayloadRec, hugePayloadErr = Replay.DecodeExport(hugePayload, stageExists)
+H.eq(hugePayloadRec, nil, "oversized payload rejected")
+H.contains(tostring(hugePayloadErr), "too long", "oversized payload reports payload cap")
+-- Encoding an oversized record fails cleanly instead of producing a long line.
+do
+	local bigRuns, t, m, x = {}, 0, 0, 12345
+	for i = 1, 30000 do
+		x = (x * 1103515245 + 12345) % 2147483648
+		t = t + 1 + (x % 17)
+		x = (x * 1103515245 + 12345) % 2147483648
+		local bit = x % 7
+		local bitv = 2 ^ bit
+		if (m % (bitv * 2)) >= bitv then m = m - bitv elseif (x % 3) == 0 then m = m + bitv end
+		bigRuns[i] = { t = t, m = m }
+	end
+	local bigRec = Replay.Validate({
+		version = 1, stage = 1, difficulty = 1, character = 0, shot = 0,
+		seed = 1, practice = false, name = "Big", ticks = t + 10,
+		runs = bigRuns, advances = {}, score = 1, reason = "clear", savedAt = 1,
+	}, stageExists)
+	H.check(bigRec ~= nil, "large fixture validates")
+	local bigLine, bigErr = Replay.EncodeExport(bigRec, stageExists)
+	H.eq(bigLine, nil, "oversized record export rejected")
+	H.contains(tostring(bigErr), "too long", "oversized record reports too long")
+end
 
 -- Restore snapshots cannot be represented in the compact payload; export
 -- fails cleanly instead of crashing.
@@ -405,6 +452,45 @@ env.command("/fpttouhou replay export 1")
 H.check(Play.IsShown() and Play.IsReplayExportOpen(), "CLI export opens play window + dialog")
 H.eq(dlgInput.focused, true, "closed-window CLI export dialog focused")
 Play.Close()
+
+-- Valid restore-snapshot replays export/import through compact v3 when the
+-- embedded checkpoint fits the new caps.
+do
+	H.check(Play.Open(), "open play window for restore export")
+	Play.SetStage(1)
+	Play.SetDifficulty(1)
+	Play.SetShotName("ReimuA")
+	Play.Restart()
+	env.step(1 / 60)
+	env.step(1 / 60)
+	local sim = Play._GetSim()
+	local checkpoint = T.Checkpoint.Capture(sim)
+	local restoreRec = Replay.Validate({
+		version = 1, stage = 1, difficulty = 1, character = 0, shot = 0,
+		seed = 4660, practice = false, name = "Restore Export",
+		ticks = 2, runs = { { t = 0, m = 0 } }, advances = {},
+		score = sim.score, reason = "closed", savedAt = 1790000777,
+		restore = { score = sim.score, lives = sim.player.lives,
+			bombs = sim.player.bombs, power = sim.power, state = checkpoint },
+	}, stageExists)
+	H.check(restoreRec ~= nil, "restore replay validates")
+	local restoreLine, restoreErr = Replay.EncodeExport(restoreRec, stageExists)
+	H.check(restoreLine ~= nil, "restore replay exports: " .. tostring(restoreErr))
+	H.check(#restoreLine <= Replay.MAX_EXPORT_LENGTH, "restore export within line cap")
+	local restorePayload = restoreLine:match("^FPTR1:[^:]+:[^:]+:(.+)$")
+	H.eq(Replay.CompactVersion(restorePayload), 3, "restore export is compact v3")
+	local restoreDecoded, restoreDecodeErr = Replay.DecodeExport(restoreLine, stageExists)
+	H.check(restoreDecoded ~= nil, "restore export decodes: " .. tostring(restoreDecodeErr))
+	H.check(same(restoreDecoded, restoreRec), "restore export round-trip equality")
+	H.assertSerializable(restoreDecoded, "decoded restore replay plain")
+	env.command("/fpttouhou replay import " .. restoreLine)
+	H.check(H.findMessage(env, "Replay imported:") ~= nil, "CLI imports restore export")
+	local imported = Replay.Get(db, 1)
+	H.check(imported ~= nil and imported.restore ~= nil and same(imported, restoreRec),
+		"CLI stores restore replay identically")
+	Play.Close()
+	Replay.Clear(db)
+end
 
 H.assertSerializable(db, "final DB plain")
 H.finish("replay_export")

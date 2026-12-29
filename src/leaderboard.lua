@@ -38,7 +38,7 @@ LB.MAX_DIFF = 4
 LB.BOARDS = { "guild", "server" }
 LB.SHOT_NAMES = { "ReimuA", "ReimuB", "MarisaA", "MarisaB" }
 -- Replay verification transport/storage caps: compact base64url replay
--- payloads <= 12 KB encoded; RPL chunks use the full WoW 255-byte addon
+-- payloads <= 12 KB encoded (compact v3 shrinks replays); RPL chunks use the full WoW 255-byte addon
 -- message allowance with the header width computed per message; one active
 -- viewer fetch; per-sender RREQ cooldown, bounded active outbound transfers,
 -- bounded reassembly and a capped peer replay cache (pruned with records).
@@ -275,7 +275,7 @@ local function migrateCompactToV2(enc, checksum)
 	end
 	local ver = T.Replay.CompactVersion and T.Replay.CompactVersion(enc) or nil
 	if ver == T.Replay.COMPACT_VERSION then return enc, checksum, false end
-	if ver ~= 1 then return nil, "replay invalid" end
+	if ver ~= 1 and ver ~= 2 then return nil, "replay invalid" end
 	local rec = T.Replay.DecodeCompact(enc, remoteStageExists)
 	if not rec then return nil, "replay invalid" end
 	local newEnc = T.Replay.EncodeCompact(rec, remoteStageExists)
@@ -321,7 +321,7 @@ end
 -- Validate a cached peer/own replay envelope { checksum, enc, at }. Encoded
 -- text must match its checksum, decode strictly, and describe the same
 -- stage/diff as the record (score may differ: that is shown as a mismatch).
--- Stored v1 payloads are re-encoded to current compact v2 when possible;
+-- Stored v1/v2 payloads are re-encoded to current compact v3 when possible;
 -- an oversize re-encode is marked unavailable cleanly.
 local function sanitizeReplayEnvelope(raw, stage, diff, opts)
 	if type(raw) ~= "table" then return nil, "replay invalid" end
@@ -1922,8 +1922,8 @@ local function finishReplayPending(key, now)
 		dropReplayPending(key, "invalid")
 		return false
 	end
-	-- Stored payloads are always current compact v2; a v1 payload from an
-	-- older peer is re-encoded on store and keeps its original advertised
+	-- Stored payloads are always current compact v3; an older v1/v2 payload
+	-- from a peer is re-encoded on store and keeps its original advertised
 	-- checksum as sourceChecksum for merge matching.
 	local storedEnc, storedChecksum, storedSource = enc, pg.checksum, nil
 	local ver = T.Replay.CompactVersion and T.Replay.CompactVersion(enc) or nil

@@ -2,8 +2,8 @@
 """Inspect and verify Flightpath Touhou FPTR1 replay export lines.
 
 This is a standalone, dependency-free Python 3 tool.  It ports the exact
-Replay.EncodeExport/DecodeExport and compact-v2 decoder/validation logic from
-src/replay.lua so exported replay lines can be checked outside World of
+Replay.EncodeExport/DecodeExport and compact v1/v2/v3 decoder/validation logic
+from src/replay.lua so exported replay lines can be checked outside World of
 Warcraft.  It only decodes/exports info for viewing; importing an export into
 the addon still happens in game with `/fpttouhou replay import <line>`.
 
@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import re
+import struct
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = 1
-COMPACT_VERSION = 2
+COMPACT_VERSION = 3
 MAX_TICKS = 2000000
 MAX_RUNS = 250000
 MAX_ADVANCES = 20000
@@ -31,8 +33,8 @@ MAX_NAME = 24
 MAX_COMPACT_NAME = 64
 
 EXPORT_PREFIX = "FPTR1:"
-MAX_EXPORT_LENGTH = 16384
-MAX_EXPORT_PAYLOAD = 12288
+MAX_EXPORT_LENGTH = 65535
+MAX_EXPORT_PAYLOAD = 49152
 
 INPUT_ORDER = ["left", "right", "up", "down", "focus", "shoot", "bomb"]
 INPUT_BITS = {
@@ -232,6 +234,84 @@ def _normalize_name(raw: bytes) -> str:
     return normalize_name_bytes(raw).decode("utf-8", "replace")
 
 
+def _is_finite_number(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _check_plain_finite(value: Any, depth: int = 0) -> None:
+    if depth > 32:
+        _fail("checkpoint is not plain data")
+    if value is None or isinstance(value, (bool, str, int)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            _fail("checkpoint is not plain data")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _check_plain_finite(item, depth + 1)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, (str, int, float)) or isinstance(key, bool):
+                _fail("checkpoint is not plain data")
+            if isinstance(key, float) and not math.isfinite(key):
+                _fail("checkpoint is not plain data")
+            _check_plain_finite(item, depth + 1)
+        return
+    _fail("checkpoint is not plain data")
+
+
+def _validate_restore(raw_restore: Any, meta: Dict[str, int]) -> Dict[str, Any]:
+    if not isinstance(raw_restore, dict):
+        _fail("invalid restore snapshot")
+    score = raw_restore.get("score")
+    if not _is_finite_number(score) or score < 0 or score > MAX_SCORE:
+        _fail("invalid restore snapshot")
+    lives = raw_restore.get("lives")
+    if not _is_int(lives) or lives < 1 or lives > 9:
+        _fail("invalid restore snapshot")
+    bombs = raw_restore.get("bombs")
+    if not _is_int(bombs) or bombs < 0 or bombs > 8:
+        _fail("invalid restore snapshot")
+    power = raw_restore.get("power")
+    if not _is_int(power) or power < 0 or power > 128:
+        _fail("invalid restore snapshot")
+    state = raw_restore.get("state")
+    if not isinstance(state, dict):
+        _fail("invalid restore snapshot")
+    _check_plain_finite(state)
+    if state.get("version") != 1:
+        _fail("invalid restore snapshot")
+    tick = state.get("tick")
+    timeline = state.get("timelineTime")
+    if not _is_int(tick) or tick < 0 or tick > 100000000:
+        _fail("invalid restore snapshot")
+    if not _is_int(timeline) or timeline < 0 or timeline > 100000000:
+        _fail("invalid restore snapshot")
+    sim = state.get("sim")
+    combat = state.get("combat")
+    if not isinstance(sim, dict) or not isinstance(combat, dict):
+        _fail("invalid restore snapshot")
+    stage = meta["stage"]
+    difficulty = meta["difficulty"]
+    want_diff = 4 if stage >= 7 else difficulty
+    if sim.get("stageId") != stage or sim.get("difficulty") != want_diff:
+        _fail("invalid restore snapshot")
+    if sim.get("character") != meta["character"] or sim.get("shotType") != meta["shot"]:
+        _fail("invalid restore snapshot")
+    if sim.get("tick") != tick:
+        _fail("invalid restore snapshot")
+    return {
+        "score": int(score),
+        "lives": lives,
+        "bombs": bombs,
+        "power": power,
+        "state": state,
+    }
+
+
 def validate(raw: Dict[str, Any], stage_exists=None) -> Dict[str, Any]:
     """Port of Replay.Validate for decoded compact payload records."""
     if not isinstance(raw, dict):
@@ -336,8 +416,12 @@ def validate(raw: Dict[str, Any], stage_exists=None) -> Dict[str, Any]:
             prev_a = t
             advances.append(t)
 
+    restore = None
     if raw.get("restore") is not None:
-        _fail("invalid restore snapshot")
+        restore = _validate_restore(raw.get("restore"), {
+            "stage": stage, "difficulty": difficulty,
+            "character": character, "shot": shot,
+        })
 
     score = raw.get("score")
     if score is None:
@@ -388,7 +472,86 @@ def validate(raw: Dict[str, Any], stage_exists=None) -> Dict[str, Any]:
     if campaign:
         out["campaign"] = True
         out["seeds"] = seeds
+    if restore is not None:
+        out["restore"] = restore
     return out
+
+
+# --------------------------------------------------------------------------- compact v3 state decoding
+def _decode_state_bytes(data: bytes) -> Any:
+    """Decode the v3 generic plain-data checkpoint state encoding."""
+    pos = 0
+    strings: List[str] = []
+
+    def fail() -> None:
+        _fail("invalid restore state")
+
+    def read_var() -> int:
+        nonlocal pos
+        v, pos2 = _read_varint(data, pos)
+        if v is None:
+            fail()
+        pos = pos2
+        return v
+
+    def read_value(depth: int) -> Any:
+        nonlocal pos
+        if depth > 32 or pos >= len(data):
+            fail()
+        code = data[pos]
+        pos += 1
+        if code == 0:
+            return False
+        if code == 1:
+            return True
+        if code == 2:
+            tok = read_var()
+            if tok == 0:
+                ln = read_var()
+                if ln > len(data) - pos:
+                    fail()
+                raw = data[pos:pos + ln]
+                pos += ln
+                text = raw.decode("utf-8", "replace")
+                strings.append(text)
+                return text
+            if tok < 1 or tok > len(strings):
+                fail()
+            return strings[tok - 1]
+        if code == 3:
+            z = read_var()
+            return _zigzag_decode_signed(z)
+        if code == 4:
+            if pos + 8 > len(data):
+                fail()
+            value = struct.unpack_from("<d", data, pos)[0]
+            pos += 8
+            return value
+        if code == 5:
+            count = read_var()
+            if count > len(data) - pos:
+                fail()
+            out = []
+            for _ in range(count):
+                out.append(read_value(depth + 1))
+            return out
+        if code == 6:
+            count = read_var()
+            if count * 2 > len(data) - pos:
+                fail()
+            out_map: Dict[Any, Any] = {}
+            for _ in range(count):
+                key = read_value(depth + 1)
+                if not isinstance(key, (str, int, float)) or isinstance(key, bool):
+                    fail()
+                out_map[key] = read_value(depth + 1)
+            return out_map
+        return _zigzag_decode_signed(code - 7)
+
+    value = read_value(0)
+    if pos != len(data):
+        fail()
+    return value
 
 
 # --------------------------------------------------------------------------- compact decoders
@@ -616,8 +779,231 @@ def _decode_v2_bytes(data: bytes, stage_exists=None) -> Dict[str, Any]:
     }, stage_exists)
 
 
+def _read_rice(reader: _BitReader, k: int) -> Optional[int]:
+    q = 0
+    while q < 31:
+        bit = reader.read(1)
+        if bit is None:
+            return None
+        if bit == 0:
+            break
+        q += 1
+    if q == 31:
+        marker = reader.read(1)
+        if marker != 1:
+            return None
+        value = reader.read(21)
+        if value is None:
+            return None
+        return value + 1
+    rem = 0
+    if k > 0:
+        rem = reader.read(k)
+        if rem is None:
+            return None
+    return q * POW2[k] + rem + 1
+
+
+def _read_mask_token(reader: _BitReader, prev_mask: int) -> Optional[int]:
+    sym = reader.read(3)
+    if sym is None:
+        return None
+    if sym < 7:
+        xor = 1 << sym
+    else:
+        xor = reader.read(7)
+        if xor is None:
+            return None
+    return prev_mask ^ xor
+
+
+def _decode_v3_bytes(data: bytes, stage_exists=None) -> Dict[str, Any]:
+    if len(data) < 5:
+        _fail("truncated replay header")
+    meta1 = data[1]
+    meta2 = data[2]
+    stage = (meta1 % 8) + 1
+    difficulty = (meta1 // 8) % 8
+    character = (meta1 // 64) % 2
+    shot = meta1 // 128
+    if difficulty > 4:
+        _fail("invalid replay difficulty")
+    reason_code = meta2 % 8
+    if reason_code >= len(REASON_ORDER):
+        _fail("invalid replay reason")
+    practice = ((meta2 // 8) % 2) == 1
+    has_name = ((meta2 // 16) % 2) == 1
+    has_continues = ((meta2 // 32) % 2) == 1
+    campaign = ((meta2 // 64) % 2) == 1
+    has_restore = ((meta2 // 128) % 2) == 1
+    seed = data[3] * 256 + data[4]
+    pos = 5
+
+    ticks, pos = _read_varint(data, pos)
+    if ticks is None or ticks < 1 or ticks > MAX_TICKS:
+        _fail("invalid replay ticks")
+    score, pos = _read_varint(data, pos)
+    if score is None:
+        _fail("truncated replay score")
+    continues = 0
+    if has_continues:
+        continues, pos = _read_varint(data, pos)
+        if continues is None or continues < 1 or continues > 99:
+            _fail("invalid replay continues")
+    seeds = None
+    if campaign:
+        count, pos = _read_varint(data, pos)
+        if count is None or count < 1 or count > 6:
+            _fail("invalid campaign seed count")
+        seeds = [seed]
+        for _ in range(1, count):
+            if pos + 2 > len(data):
+                _fail("truncated campaign seeds")
+            seeds.append(data[pos] * 256 + data[pos + 1])
+            pos += 2
+    name = b""
+    if has_name:
+        name_len, pos = _read_varint(data, pos)
+        if (name_len is None or name_len < 1 or name_len > MAX_COMPACT_NAME
+                or pos + name_len > len(data)):
+            _fail("invalid replay name")
+        name = data[pos:pos + name_len]
+        pos += name_len
+    restore = None
+    if has_restore:
+        rscore, pos = _read_varint(data, pos)
+        if rscore is None or pos + 2 > len(data):
+            _fail("truncated restore snapshot")
+        b1 = data[pos]
+        b2 = data[pos + 1]
+        pos += 2
+        lives = (b1 % 16) + 1
+        bombs = b1 // 16
+        power = b2
+        if b1 > 136 or lives < 1 or lives > 9 or bombs < 0 or bombs > 8 or power > 128:
+            _fail("invalid restore snapshot")
+        state_len, pos = _read_varint(data, pos)
+        if state_len is None or state_len < 1 or pos + state_len > len(data):
+            _fail("truncated restore state")
+        state = _decode_state_bytes(data[pos:pos + state_len])
+        pos += state_len
+        if not isinstance(state, dict):
+            _fail("invalid restore state")
+        restore = {
+            "score": rscore,
+            "lives": lives,
+            "bombs": bombs,
+            "power": power,
+            "state": state,
+        }
+
+    run_count, pos = _read_varint(data, pos)
+    if run_count is None or run_count < 1 or run_count > MAX_RUNS:
+        _fail("invalid replay run count")
+    br = _BitReader(data, pos)
+    mode = br.read(1)
+    if mode is None:
+        _fail("truncated replay runs")
+    runs = []
+    prev_mask = 0
+    prev_t = -1
+    prev_delta = 1
+    if mode == 0:
+        k = br.read(3)
+        if k is None or k > 7:
+            _fail("invalid replay rice parameter")
+        for i in range(1, run_count + 1):
+            mask = _read_mask_token(br, prev_mask)
+            if mask is None:
+                _fail("truncated replay runs")
+            delta = _read_rice(br, k)
+            if delta is None:
+                _fail("truncated replay runs")
+            t = prev_t + delta
+            if t < 0 or t >= ticks:
+                _fail("invalid replay run tick")
+            if i > 1 and t <= prev_t:
+                _fail("replay runs not increasing")
+            runs.append({"t": t, "m": mask})
+            prev_t = t
+            prev_mask = mask
+    else:
+        for i in range(1, run_count + 1):
+            mask = _read_mask_token(br, prev_mask)
+            if mask is None:
+                _fail("truncated replay runs")
+            z = _read_zigzag(br)
+            if z is None:
+                _fail("truncated replay runs")
+            d2 = _zigzag_decode_signed(z)
+            delta = prev_delta + d2
+            if delta < 1:
+                _fail("invalid replay run delta")
+            t = prev_t + delta
+            if t < 0 or t >= ticks:
+                _fail("invalid replay run tick")
+            if i > 1 and t <= prev_t:
+                _fail("replay runs not increasing")
+            runs.append({"t": t, "m": mask})
+            prev_t, prev_delta = t, delta
+            prev_mask = mask
+    if not br.align():
+        _fail("invalid replay padding")
+    pos = br.pos
+
+    adv_count, pos = _read_varint(data, pos)
+    if adv_count is None or adv_count < 0 or adv_count > MAX_ADVANCES:
+        _fail("invalid replay advance count")
+    br2 = _BitReader(data, pos)
+    advances = []
+    prev_t = 0
+    prev_delta = 0
+    for i in range(1, adv_count + 1):
+        z = _read_zigzag(br2)
+        if z is None:
+            _fail("truncated replay advances")
+        d2 = _zigzag_decode_signed(z)
+        delta = prev_delta + d2
+        if delta < 0:
+            _fail("invalid replay advance delta")
+        t = prev_t + delta
+        if t < 0 or t > ticks:
+            _fail("invalid replay advance tick")
+        if i > 1 and t <= prev_t:
+            _fail("replay advances not increasing")
+        advances.append(t)
+        prev_t, prev_delta = t, delta
+    if not br2.align():
+        _fail("invalid replay padding")
+    if br2.pos != len(data):
+        _fail("trailing replay bytes")
+
+    raw = {
+        "version": VERSION,
+        "stage": stage,
+        "difficulty": difficulty,
+        "character": character,
+        "shot": shot,
+        "seed": seed,
+        "practice": practice,
+        "continues": continues,
+        "campaign": campaign,
+        "seeds": seeds,
+        "name": name,
+        "ticks": ticks,
+        "runs": runs,
+        "advances": advances,
+        "score": score,
+        "reason": REASON_ORDER[reason_code],
+        "savedAt": 0,
+    }
+    if restore is not None:
+        raw["restore"] = restore
+    return validate(raw, stage_exists)
+
+
 def decode_compact(text: str, stage_exists=None) -> Dict[str, Any]:
-    """Port of Replay.DecodeCompact (accepts compact v1 and current v2)."""
+    """Port of Replay.DecodeCompact (accepts compact v1, v2 and v3)."""
     if not isinstance(text, str) or len(text) == 0 or len(text) > 65536:
         _fail("invalid compact replay")
     data = b64decode(text)
@@ -628,6 +1014,8 @@ def decode_compact(text: str, stage_exists=None) -> Dict[str, Any]:
         return _decode_v1_bytes(data, stage_exists)
     if version == 2:
         return _decode_v2_bytes(data, stage_exists)
+    if version == 3:
+        return _decode_v3_bytes(data, stage_exists)
     _fail("unsupported compact version")
 
 
@@ -687,6 +1075,8 @@ def _decode_export_raw(text: str, stage_exists=None) -> Tuple[Dict[str, Any], Di
         rec = _decode_v1_bytes(data, stage_exists)
     elif compact_version == 2:
         rec = _decode_v2_bytes(data, stage_exists)
+    elif compact_version == 3:
+        rec = _decode_v3_bytes(data, stage_exists)
     else:
         _fail("unsupported compact version")
     rec["savedAt"] = saved_at
@@ -732,6 +1122,7 @@ def inspect_export(text: str, stage_exists=None) -> Dict[str, Any]:
             "buttons": buttons,
         })
     campaign = rec.get("campaign") is True
+    restore = rec.get("restore")
     return {
         "valid": True,
         "format": "FPTR1",
@@ -760,7 +1151,7 @@ def inspect_export(text: str, stage_exists=None) -> Dict[str, Any]:
         "continues": rec["continues"],
         "campaign": campaign,
         "campaign_seeds": rec.get("seeds") if campaign else None,
-        "restore": False,
+        "restore": restore if restore is not None else False,
         "input_run_count": len(runs),
         "input_runs": detailed_runs,
         "input_button_run_counts": button_run_counts,
@@ -796,13 +1187,21 @@ def format_summary(info: Dict[str, Any]) -> str:
         "  Name: %s" % name,
         "  Score: %s" % format(info["score"], ","),
         "  Reason: %s (%s)" % (info["reason"], info["reason_label"]),
-        "  Flags: practice=%s continues=%d campaign=%s restore=no" % (
+        "  Flags: practice=%s continues=%d campaign=%s restore=%s" % (
             "yes" if info["practice"] else "no",
             info["continues"],
             "yes" if info["campaign"] else "no",
+            "yes" if info["restore"] else "no",
         ),
-        "  Inputs: %d run(s)" % info["input_run_count"],
     ]
+    if info["restore"]:
+        restore = info["restore"]
+        state = restore["state"]
+        state_shape = "table(%d)" % len(state) if isinstance(state, dict) else type(state).__name__
+        lines.append("  Restore snapshot: score=%s lives=%d bombs=%d power=%d state=%s" % (
+            format(restore["score"], ","), restore["lives"], restore["bombs"],
+            restore["power"], state_shape))
+    lines.append("  Inputs: %d run(s)" % info["input_run_count"])
     counts = info["input_button_run_counts"]
     used = ", ".join("%s=%d" % (name, counts[name]) for name in INPUT_ORDER if counts[name])
     lines.append("    Button run changes: %s" % (used or "(none)"))
