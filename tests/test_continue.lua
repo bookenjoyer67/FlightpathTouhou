@@ -16,7 +16,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Scores, LB, Settings = env.M, env.T, env.T.Play, env.T.Scores, env.T.Leaderboard, env.T.Settings
 local Save, Replay, Checkpoint = T.Save, T.Replay, T.Checkpoint
-H.eq(T.VERSION, "1.2.0", "addon version")
+H.eq(T.VERSION, "1.2.1", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 local function readDb() return rawget(_G, "FlightpathTouhouDB") end
 local frame = Play._GetFrame()

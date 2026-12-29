@@ -53,6 +53,14 @@ def test_static_files():
     for js in ("player.js", "renderer.js", "engine.js"):
         text = (TOOL / js).read_text(encoding="utf-8")
         check("http://" not in text and "https://" not in text, js + " must not reference network URLs")
+    # Shareable URL replay param + Copy link button.
+    check('id="copyLinkBtn"' in html and "Copy link" in html, "index.html missing Copy link button")
+    player = (TOOL / "player.js").read_text(encoding="utf-8")
+    for needle in ("decodeReplayParam", "buildReplayLink", "copyReplayLink", "autoplay",
+                   "URLSearchParams(location.search)", "navigator.clipboard"):
+        check(needle in player, "player.js missing URL/copy-link helper " + needle)
+    readme = (TOOL / "README.md").read_text(encoding="utf-8")
+    check("autoplay=1" in readme and "Copy link" in readme, "README.md missing URL/Copy link docs")
 
 
 def test_tga_png_roundtrip():

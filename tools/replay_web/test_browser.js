@@ -163,6 +163,105 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
   if (fast.tick - 100 < 150) throw new Error('4x speed not advancing fast enough: ' + JSON.stringify(fast));
   await page.evaluate(() => window.FPTPlayer.togglePlay());
 
+  // URL query parameters (?replay=<base64url|raw>&autoplay=1) + Copy link checks.
+  const fixtureLine = await page.evaluate(() => window.FPTPlayer.fixture());
+  const toBase64Url = s => Buffer.from(s, 'utf8').toString('base64')
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const encoded = toBase64Url(fixtureLine);
+  const qErrors = [];
+  function attachErr(p) {
+    p.on('pageerror', e => qErrors.push('pageerror: ' + e.message));
+    p.on('console', msg => { if (msg.type() === 'error') qErrors.push('console.error: ' + msg.text()); });
+  }
+
+  const urlPage = await browser.newPage({ viewport: { width: 1500, height: 1100 } });
+  attachErr(urlPage);
+  await urlPage.goto(url + '?replay=' + encoded + '&autoplay=1');
+  await urlPage.waitForFunction(() => window.FPTPlayer && window.FPTPlayer.state.ready, null, { timeout: 60000 });
+  await urlPage.waitForFunction(() => window.FPTPlayer.state.meta && !window.FPTPlayer.state.busy, null, { timeout: 60000 });
+  await sleep(500);
+  const qInfo = await urlPage.evaluate(() => ({
+    meta: window.FPTPlayer.state.meta,
+    playing: window.FPTPlayer.state.playing,
+    tick: window.FPTPlayer.state.runTick,
+    box: document.getElementById('replayLine').value,
+    status: document.getElementById('status').textContent,
+  }));
+  console.log('?replay=<base64url>&autoplay=1:', JSON.stringify({
+    ok: qInfo.meta && qInfo.meta.ok, stage: qInfo.meta && qInfo.meta.stage,
+    playing: qInfo.playing, tick: qInfo.tick, boxLen: qInfo.box.length, status: qInfo.status,
+  }));
+  if (!qInfo.meta || !qInfo.meta.ok) throw new Error('?replay= base64url did not load');
+  if (qInfo.box !== fixtureLine) throw new Error('?replay= did not prefill the Replay box');
+  if (!qInfo.playing || qInfo.tick <= 0) throw new Error('autoplay=1 did not start playback');
+  await urlPage.evaluate(() => window.FPTPlayer.togglePlay());
+
+  const linkInfo = await urlPage.evaluate((fixture) => {
+    const P = window.FPTPlayer;
+    const link = P.buildReplayLink(fixture);
+    // Force the clipboard-unavailable fallback deterministically.
+    try {
+      Object.defineProperty(navigator, 'clipboard', { get: () => undefined, configurable: true });
+    } catch (e) {}
+    const returned = P.copyReplayLink();
+    return {
+      link, returned,
+      box: document.getElementById('replayLine').value,
+      status: document.getElementById('status').textContent,
+    };
+  }, fixtureLine);
+  console.log('copy link fallback:', JSON.stringify({
+    linkLen: linkInfo.link.length, matches: linkInfo.returned === linkInfo.link,
+    boxIsLink: linkInfo.box === linkInfo.link, status: linkInfo.status,
+  }));
+  if (!/^file:\/\/.*\/index\.html\?replay=[A-Za-z0-9_-]+$/.test(linkInfo.link)) {
+    throw new Error('Copy link URL not built from file:// page path without query: ' + linkInfo.link.slice(0, 120));
+  }
+  if (linkInfo.returned !== linkInfo.link) throw new Error('copyReplayLink returned wrong URL');
+  if (linkInfo.box !== linkInfo.link) throw new Error('clipboard fallback did not show link in Replay box');
+  if (!/clipboard/i.test(linkInfo.status)) throw new Error('clipboard fallback status missing: ' + linkInfo.status);
+  await urlPage.close();
+
+  const rawPage = await browser.newPage({ viewport: { width: 1500, height: 1100 } });
+  attachErr(rawPage);
+  await rawPage.goto(url + '?replay=' + encodeURIComponent(fixtureLine));
+  await rawPage.waitForFunction(() => window.FPTPlayer && window.FPTPlayer.state.ready, null, { timeout: 60000 });
+  await rawPage.waitForFunction(() => window.FPTPlayer.state.meta && !window.FPTPlayer.state.busy, null, { timeout: 60000 });
+  const rawQ = await rawPage.evaluate(() => ({
+    meta: window.FPTPlayer.state.meta, playing: window.FPTPlayer.state.playing,
+    box: document.getElementById('replayLine').value,
+  }));
+  console.log('?replay=<raw URL-encoded>:', JSON.stringify({
+    ok: rawQ.meta && rawQ.meta.ok, stage: rawQ.meta && rawQ.meta.stage,
+    playing: rawQ.playing, boxMatches: rawQ.box === fixtureLine,
+  }));
+  if (!rawQ.meta || !rawQ.meta.ok || rawQ.playing) throw new Error('raw URL-encoded ?replay= load/autoplay-off failed');
+  if (rawQ.box !== fixtureLine) throw new Error('raw ?replay= did not prefill the Replay box');
+  await rawPage.close();
+
+  const badPage = await browser.newPage({ viewport: { width: 1500, height: 1100 } });
+  attachErr(badPage);
+  await badPage.goto(url + '?replay=not-a-valid-replay');
+  await badPage.waitForFunction(() => window.FPTPlayer && window.FPTPlayer.state.ready, null, { timeout: 60000 });
+  await badPage.waitForFunction(() => window.FPTPlayer.state.meta && !window.FPTPlayer.state.busy, null, { timeout: 60000 });
+  const badQ = await badPage.evaluate(() => ({
+    meta: window.FPTPlayer.state.meta,
+    status: document.getElementById('status').textContent,
+    statusClass: document.getElementById('status').className,
+    box: document.getElementById('replayLine').value,
+  }));
+  console.log('invalid ?replay= fallback:', JSON.stringify({
+    ok: badQ.meta && badQ.meta.ok, stage: badQ.meta && badQ.meta.stage,
+    statusClass: badQ.statusClass, status: badQ.status, boxMatches: badQ.box === fixtureLine,
+  }));
+  if (!badQ.meta || !badQ.meta.ok || badQ.meta.stage !== 1) throw new Error('invalid ?replay= did not fall back to Stage 1 fixture');
+  if (!/\berror\b/.test(badQ.statusClass) || !/invalid/i.test(badQ.status)) {
+    throw new Error('invalid ?replay= fallback missing error status: ' + badQ.status);
+  }
+  if (badQ.box !== fixtureLine) throw new Error('invalid ?replay= fallback did not restore fixture in Replay box');
+  await badPage.close();
+  if (qErrors.length) errors.push(...qErrors);
+
   // Final error check on page/console + status
   const finalStatus = await page.evaluate(() => document.getElementById('status').textContent);
   console.log('final status:', finalStatus);

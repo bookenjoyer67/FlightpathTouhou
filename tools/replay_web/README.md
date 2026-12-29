@@ -32,6 +32,17 @@ Edge). The built-in Stage 1 ReimuA Normal example loads automatically; paste
 any `FPTR1:...` line into the Replay box (or use **Open file...**) and press
 **Load Replay**. No network access or web server is needed.
 
+You can also open a replay directly with page URL query parameters (in both
+`file://` bundle mode and HTTP mode): `?replay=<value>` accepts either a raw
+(optionally URL-encoded) `FPTR1:...` line or the unpadded base64url UTF-8
+encoding of the whole line, and adding `&autoplay=1` starts playback immediately.
+If `replay` is missing or invalid, the built-in Stage 1 example loads instead
+and the status bar shows an error. **Copy link** next to **Load Replay** builds
+such a `file://` page URL (from the current page path, without any existing
+query string) for the loaded replay; it copies the link to the clipboard, or
+shows the URL in the Replay box when the clipboard API is unavailable (as can
+happen on `file://`).
+
 `webdata.js` is derived from your own Touhou 6 copy / installed addon, so it is
 gitignored and excluded from the addon zip by the packaging scripts.
 
@@ -60,7 +71,8 @@ next to `.../Interface/AddOns/FlightpathTouhou_Data/`.
 - Readouts: tick / total ticks, elapsed / total time, stage / difficulty /
   shot / campaign / practice / replay name, recorded score / seed / reason /
   timestamp, live score / lives / bombs / power / stage / spell card / dialogue
-- Replay input: paste an `FPTR1:...` line, **Load Example** (Stage 1 ReimuA
+- Replay input: paste an `FPTR1:...` line, **Load Replay**, **Copy link**
+  (shareable `?replay=<base64url>` page URL), **Load Example** (Stage 1 ReimuA
   Normal fixture), **Open file...** (extracts the first `FPTR1:` token from a
   text file) or **Clear**
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 - 2026-12-29
+
+Browser replay player URL links: `tools/replay_web/index.html` / `player.js` now accept `?replay=<raw URL-encoded FPTR1:... line | unpadded base64url UTF-8 of the line>` and optional `&autoplay=1` in the page URL (works in both `file://` bundle and HTTP modes). When present, the Replay box is prefilled and the URL replay loads/starts instead of the built-in Stage 1 fixture; missing/invalid values fall back to the fixture with an error status. Added a **Copy link** button next to **Load Replay** that builds a `file://` page URL from `location.href` without the existing query string (`?replay=<base64url line>`) and copies it via `navigator.clipboard`, falling back to showing the URL in the Replay box (with status) when the clipboard API is unavailable on `file://`. Updated `tools/replay_web/README.md`, static checks in `tests/test_replay_web.py`, and `tools/replay_web/test_browser.js` (base64url `?replay=&autoplay=1`, raw URL-encoded `?replay=`, invalid-parameter fixture fallback with error status, and Copy link URL build + clipboard fallback). No addon Lua runtime/simulation/oracle/data-pack change (pack 0.8.4, schema 2). Version bumped via `tools/bump_version.sh 1.2.1`; full `./tests/run.sh` passes; offline/headless Chromium verification only.
+
 ## 1.2.0 - 2026-12-28
 
 Offline browser replay player at `tools/replay_web/` (now shipped as part of the addon package): exported `FPTR1:` replay lines play in a web page as a video-style window with full gameplay visuals (stage background, enemies, player, bullets, lasers, items, effects, spellcard/bomb declarations, HUD, header/footer), reconstructed from the locally generated data pack by running the REAL addon Lua modules in the browser. No addon runtime/simulation/oracle/data-pack change (`src/*.lua` untouched; pack 0.8.4, schema 2).

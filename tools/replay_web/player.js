@@ -47,6 +47,75 @@
   }
   function fmtInt(n) { return String(Math.floor(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
 
+  // ---- replay URL query/link helpers
+  function utf8ToBase64Url(str) {
+    var bytes = new TextEncoder().encode(String(str || ''));
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function base64UrlToUtf8(str) {
+    var s = String(str || '');
+    if (!/^[A-Za-z0-9_-]+={0,2}$/.test(s)) throw new Error('not base64url');
+    var unpadded = s.replace(/=+$/, '');
+    if (unpadded.length % 4 === 1) throw new Error('bad base64url length');
+    var b64 = unpadded.replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+
+  function decodeReplayParam(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return null;
+    if (s.indexOf('FPTR1:') === 0) return s;
+    try {
+      var line = base64UrlToUtf8(s).trim();
+      return line.indexOf('FPTR1:') === 0 ? line : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildReplayLink(line) {
+    var base = location.href.split('#')[0].split('?')[0];
+    return base + '?replay=' + utf8ToBase64Url(String(line || '').trim());
+  }
+
+  function copyReplayLink() {
+    var line = state.line || $('replayLine').value.trim();
+    if (!line) {
+      setStatus('Load a replay first, then Copy link.', true);
+      return null;
+    }
+    var url = buildReplayLink(line);
+    function fallback(reason) {
+      $('replayLine').value = url;
+      setStatus('Clipboard unavailable (' + reason + ') - replay link shown in the Replay box; copy it manually.', true);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        var p = navigator.clipboard.writeText(url);
+        if (p && typeof p.then === 'function') {
+          p.then(function () {
+            setStatus('Copied replay link to clipboard (' + url.length + ' chars).');
+          }, function (err) {
+            fallback(err && err.message ? err.message : 'write rejected');
+          });
+          return url;
+        }
+      } catch (e) {
+        fallback(e && e.message ? e.message : 'unavailable');
+        return url;
+      }
+    }
+    fallback('not supported');
+    return url;
+  }
+
   // ---- asset provider
   function normalizeAssetKey(p) {
     var s = String(p || '').replace(/\\/g, '/').toLowerCase();
@@ -208,9 +277,29 @@
       state.ready = true;
       setStatus('Engine ready in ' + Math.round(engine.loadMs) + ' ms (' + loaded.mode + ' mode).');
       $('loadBtn').disabled = false;
+      $('copyLinkBtn').disabled = false;
       $('fixtureBtn').disabled = false;
       $('replayLine').placeholder = 'Paste an FPTR1:... replay line here, then click Load Replay.';
-      if (FIXTURE_STAGE1) {
+      var params = null;
+      try { params = new URLSearchParams(location.search); } catch (e) {}
+      var hasReplayParam = !!(params && params.has('replay'));
+      var autoplay = !!(params && params.get('autoplay') === '1');
+      if (hasReplayParam) {
+        var urlLine = decodeReplayParam(params.get('replay'));
+        if (urlLine) {
+          $('replayLine').value = urlLine;
+          var loadedUrlReplay = await startReplay(urlLine);
+          if (loadedUrlReplay) {
+            if (autoplay) togglePlay();
+            return;
+          }
+        }
+        if (FIXTURE_STAGE1) {
+          $('replayLine').value = FIXTURE_STAGE1;
+          await startReplay(FIXTURE_STAGE1);
+        }
+        setStatus('Replay URL parameter was missing or invalid; showing the built-in Stage 1 example instead.', true);
+      } else if (FIXTURE_STAGE1) {
         $('replayLine').value = FIXTURE_STAGE1;
         await startReplay(FIXTURE_STAGE1);
       }
@@ -285,8 +374,8 @@
 
   async function startReplay(line) {
     line = String(line || '').trim();
-    if (!state.ready) { setStatus('Engine is still loading...', true); return; }
-    if (!line) { setStatus('Paste an FPTR1 replay line first.', true); return; }
+    if (!state.ready) { setStatus('Engine is still loading...', true); return false; }
+    if (!line) { setStatus('Paste an FPTR1 replay line first.', true); return false; }
     var seq = ++state.seekSeq;
     state.busy = true;
     state.playing = false;
@@ -298,7 +387,7 @@
         setStatus('Replay rejected: ' + (meta.error || 'invalid replay'), true);
         state.busy = false; state.meta = meta;
         updateUI();
-        return;
+        return false;
       }
       if (seq !== state.seekSeq) return;
       state.line = line;
@@ -314,12 +403,14 @@
       renderer.render(h);
       state.busy = false;
       setStatus('Loaded Stage ' + meta.stage + ' replay: ' + meta.ticks + ' ticks. Press Play.');
-      if (seq !== state.seekSeq) return;
+      if (seq !== state.seekSeq) return false;
       updateUI();
+      return true;
     } catch (err) {
       console.error(err);
       state.busy = false;
       setStatus('Load failed: ' + (err && err.message ? err.message : err), true);
+      return false;
     }
   }
 
@@ -477,6 +568,7 @@
 
   function bindUI() {
     $('loadBtn').addEventListener('click', function () { startReplay($('replayLine').value); });
+    $('copyLinkBtn').addEventListener('click', function () { copyReplayLink(); });
     $('fixtureBtn').addEventListener('click', function () {
       if (!FIXTURE_STAGE1) { setStatus('No built-in fixture.', true); return; }
       $('replayLine').value = FIXTURE_STAGE1;
@@ -556,6 +648,9 @@
     stepFrames: stepFrames,
     togglePlay: togglePlay,
     fixture: function () { return FIXTURE_STAGE1; },
+    decodeReplayParam: decodeReplayParam,
+    buildReplayLink: buildReplayLink,
+    copyReplayLink: copyReplayLink,
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
