@@ -35,6 +35,20 @@ cp "$root/tools/install_data.py" "$stage/$name/tools/install_data.py"
 cp "$root/tools/inspect_replay.py" "$stage/$name/tools/inspect_replay.py"
 chmod +x "$stage/$name/tools/extract_data.py" "$stage/$name/tools/install_data.py" "$stage/$name/tools/inspect_replay.py"
 
+# Self-contained browser replay player static files (HTML + player JS + vendored
+# wasmoon runtime + build/serve scripts).  Dev-only files (node_modules,
+# webdata.js, shots, test/dev scripts, package manifests, fixture replay) are
+# deliberately not copied; verify-package.sh enforces the exact file set.
+rw_src="$root/tools/replay_web"
+rw_dst="$stage/$name/tools/replay_web"
+mkdir -p "$rw_dst/vendor"
+for rel in \
+    index.html style.css player.js renderer.js engine.js \
+    build_bundle.py serve.py README.md wow_mock.lua web_bridge.lua \
+    vendor/wasmoon.js vendor/wasmoon-glue.js vendor/WASMOON-LICENSE.txt; do
+    cp "$rw_src/$rel" "$rw_dst/$rel"
+done
+
 # Never ship editor or OS junk.
 find "$stage" \( -name '.DS_Store' -o -name '*~' -o -name '*.swp' -o -name '__pycache__' -o -name '*.pyc' \) -prune -exec rm -rf {} +
 

@@ -104,7 +104,7 @@ for entry in entries:
     rel = Path(entry.replace("\\", "/"))
     assert (root / rel).is_file(), f"TOC entry missing: {entry}"
     assert rel.suffix == ".lua", f"unexpected TOC entry: {entry}"
-for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 1.1.2"):
+for required in ("Interface: 16001", "SavedVariables: FlightpathTouhouDB", "Version: 1.2.0"):
     assert any(l.startswith("## " + required) for l in lines), f"TOC missing {required}"
 
 # WoW TGA textures should be power-of-two. Check size, dimensions, uncompressed
@@ -244,6 +244,37 @@ if [ "$run_inspect_replay_test" -eq 1 ]; then
 	fi
 else
 	echo "  (replay inspection tool tests skipped for filtered run)"
+fi
+
+# Browser replay player tool tests (bundle builder TGA/PNG + static ship
+# checks; runs the Node/wasmoon engine parity test when available).
+run_replay_web_test=0
+if [ "${#filters[@]}" -eq 0 ]; then
+	run_replay_web_test=1
+else
+	for pat in "${filters[@]}"; do
+		tpat="${pat%.lua}"
+		tpat="${tpat#test_}"
+		if [[ "test_replay_web.py" == *"$tpat"* || "test_replay_web" == *"$tpat"* ]]; then
+			run_replay_web_test=1
+		fi
+	done
+fi
+if [ "$run_replay_web_test" -eq 1 ]; then
+	echo "== Replay web player tests =="
+	rw_out="$tmp/test_replay_web.out"
+	rw_rc=0
+	python3 "$here/test_replay_web.py" > "$rw_out" 2>&1 || rw_rc=$?
+	if [ "$rw_rc" -eq 0 ] && tail -n 1 "$rw_out" | grep -q "^ALL OK: replay_web"; then
+		echo "  PASS test_replay_web ($(tail -n 1 "$rw_out"))"
+	else
+		echo "  FAIL test_replay_web"
+		tail -n 40 "$rw_out"
+		echo "Test suite FAILED" >&2
+		exit 1
+	fi
+else
+	echo "  (replay web player tests skipped for filtered run)"
 fi
 
 if [ "${#filters[@]}" -eq 0 ]; then

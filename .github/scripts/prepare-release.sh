@@ -113,9 +113,24 @@ awk -v add_notes="$add_notes" -v add_meta="$add_meta" '
 for required_easy in \
     "tools/extract_data.py" \
     "tools/install_data.py" \
-    "tools/inspect_replay.py"; do
+    "tools/inspect_replay.py" \
+    "tools/replay_web/index.html" \
+    "tools/replay_web/player.js" \
+    "tools/replay_web/engine.js" \
+    "tools/replay_web/renderer.js" \
+    "tools/replay_web/vendor/wasmoon.js" \
+    "tools/replay_web/vendor/wasmoon-glue.js"; do
     if grep -Fxq "  - $required_easy" .release-pkgmeta.yaml; then
         echo ".release-pkgmeta.yaml must not ignore required shipped tool: $required_easy" >&2
+        exit 1
+    fi
+done
+for excluded_rw in \
+    "tools/replay_web/node_modules" \
+    "tools/replay_web/webdata.js" \
+    "tools/replay_web/shots"; do
+    if ! grep -Fxq "  - $excluded_rw" .release-pkgmeta.yaml; then
+        echo ".release-pkgmeta.yaml must ignore replay_web dev artifact: $excluded_rw" >&2
         exit 1
     fi
 done

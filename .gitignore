@@ -22,3 +22,8 @@ HANDOFF.md
 handoff.sh
 AGENTS.md
 release.sh
+
+# Web replay player dev/generated artifacts (never committed or shipped)
+tools/replay_web/node_modules/
+tools/replay_web/webdata.js
+tools/replay_web/shots/

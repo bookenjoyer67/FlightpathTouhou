@@ -3,8 +3,11 @@
 # which contains a single top-level FlightpathTouhou/ folder. The private
 # local/ data pack, tests, dev/CI files, and every tools/ file except the
 # standalone data-pack extractor tools/extract_data.py, the easy installer
-# tools/install_data.py, and the standalone replay inspection tool
-# tools/inspect_replay.py never ship. The one-click launchers at the addon root
+# tools/install_data.py, the standalone replay inspection tool
+# tools/inspect_replay.py, and the self-contained browser replay player static
+# files under tools/replay_web/ (HTML + player JS + vendored wasmoon runtime +
+# build_bundle.py/serve.py; dev-only replays/scripts/node_modules/webdata.js/
+# shots are listed below and never ship). The one-click launchers at the addon root
 # (Install FlightpathTouhou Data.command, Install FlightpathTouhou Data.bat,
 # install_data.sh) are NOT shipped in the addon zip (CurseForge rejects
 # executable launcher files in mod packages); they ship separately as the
@@ -39,6 +42,17 @@ ignore:
   - tools/oracle_stage6.sh
   - tools/oracle_stage7.sh
   - tools/render_bench.lua
+  - tools/replay_web/__pycache__
+  - tools/replay_web/node_modules
+  - tools/replay_web/shots
+  - tools/replay_web/webdata.js
+  - tools/replay_web/fixture.txt
+  - tools/replay_web/package.json
+  - tools/replay_web/package-lock.json
+  - tools/replay_web/test_browser.js
+  - tools/replay_web/test_engine_node.js
+  - tools/replay_web/dev_make_fixtures.lua
+  - tools/replay_web/dev_all_stages_test.js
   - AGENTS.md
   - HANDOFF.md
   - handoff.sh

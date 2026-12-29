@@ -145,7 +145,7 @@ H.contains(alphaLine, "vs base-0:", "alpha line has delta")
 -- Export: header + client + config + 8 scenarios.
 local lines = Bench.ExportReport(rep)
 H.eq(#lines, 11, "export line count")
-H.contains(lines[1], "FPTBENCH|schema=1|addon=1.1.2|interrupted=false", "export header version")
+H.contains(lines[1], "FPTBENCH|schema=1|addon=1.2.0|interrupted=false", "export header version")
 H.contains(lines[2], "maxFPS=120|maxFPSForeground=120|vsync=0", "export client caps")
 local byPrefix = {}
 for i = 4, #lines do

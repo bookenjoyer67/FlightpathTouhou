@@ -1,0 +1,17 @@
+{
+  "name": "replay_web",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "fengari": "^0.1.5",
+    "fengari-web": "^0.1.4",
+    "playwright-core": "^1.66.1",
+    "wasmoon": "^1.16.0"
+  }
+}

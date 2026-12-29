@@ -704,6 +704,19 @@ class EasyInstallTests(unittest.TestCase):
             "tools/extract_data.py",
             "tools/install_data.py",
             "tools/inspect_replay.py",
+            "tools/replay_web/index.html",
+            "tools/replay_web/style.css",
+            "tools/replay_web/player.js",
+            "tools/replay_web/renderer.js",
+            "tools/replay_web/engine.js",
+            "tools/replay_web/build_bundle.py",
+            "tools/replay_web/serve.py",
+            "tools/replay_web/README.md",
+            "tools/replay_web/wow_mock.lua",
+            "tools/replay_web/web_bridge.lua",
+            "tools/replay_web/vendor/wasmoon.js",
+            "tools/replay_web/vendor/wasmoon-glue.js",
+            "tools/replay_web/vendor/WASMOON-LICENSE.txt",
         ]
         launcher_tools = [
             "tools/extract_data.py",
@@ -725,6 +738,10 @@ class EasyInstallTests(unittest.TestCase):
             self.assertNotIn(tool, ignore, ".pkgmeta must ship " + tool)
         self.assertIn("tools/build_launchers_zip.sh", ignore)
         self.assertIn("tools/build_addon_zip.sh", ignore)
+        for dev in ("tools/replay_web/node_modules", "tools/replay_web/webdata.js",
+                    "tools/replay_web/shots", "tools/replay_web/test_browser.js",
+                    "tools/replay_web/package.json", "tools/replay_web/fixture.txt"):
+            self.assertIn(dev, ignore, ".pkgmeta must ignore replay_web dev artifact " + dev)
 
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
@@ -742,6 +759,15 @@ class EasyInstallTests(unittest.TestCase):
                 tool_files = sorted(n for n in names
                                     if n.startswith("FlightpathTouhou/tools/") and not n.endswith("/"))
                 self.assertEqual(tool_files, sorted("FlightpathTouhou/" + t for t in shipped_tools))
+                for dev in ("tools/replay_web/webdata.js", "tools/replay_web/fixture.txt",
+                            "tools/replay_web/package.json", "tools/replay_web/test_browser.js",
+                            "tools/replay_web/dev_all_stages_test.js"):
+                    self.assertNotIn("FlightpathTouhou/" + dev, names)
+                self.assertFalse(any("/tools/replay_web/node_modules/" in n or
+                                     "/tools/replay_web/shots/" in n for n in names),
+                                 "addon zip must not contain replay_web dev artifacts")
+                self.assertIn("FlightpathTouhou/tools/replay_web/index.html", names)
+                self.assertIn("FlightpathTouhou/tools/replay_web/vendor/wasmoon-glue.js", names)
                 # No .bat/.command/.sh/executable launchers anywhere in the addon zip.
                 for name in names:
                     if name.endswith("/"):

@@ -14,7 +14,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
-H.eq(T.VERSION, "1.1.2", "addon version")
+H.eq(T.VERSION, "1.2.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 

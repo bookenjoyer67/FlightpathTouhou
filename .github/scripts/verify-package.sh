@@ -108,19 +108,42 @@ for required in \
     FlightpathTouhou/CHANGELOG.md \
     FlightpathTouhou/tools/extract_data.py \
     FlightpathTouhou/tools/install_data.py \
-    FlightpathTouhou/tools/inspect_replay.py; do
+    FlightpathTouhou/tools/inspect_replay.py \
+    FlightpathTouhou/tools/replay_web/index.html \
+    FlightpathTouhou/tools/replay_web/player.js \
+    FlightpathTouhou/tools/replay_web/engine.js \
+    FlightpathTouhou/tools/replay_web/renderer.js \
+    FlightpathTouhou/tools/replay_web/build_bundle.py \
+    FlightpathTouhou/tools/replay_web/serve.py \
+    FlightpathTouhou/tools/replay_web/vendor/wasmoon.js \
+    FlightpathTouhou/tools/replay_web/vendor/wasmoon-glue.js; do
     if ! grep -Fxq "$required" <<< "$entries"; then
         echo "Package is missing required file: $required" >&2
         exit 1
     fi
 done
 
-# tools/ ships only the standalone data-pack extractor, easy installer and
-# replay inspection tool.
+# tools/ ships the standalone data-pack extractor, easy installer, replay
+# inspection tool and the static browser replay player files (HTML/JS/vendor
+# runtime/build+serve scripts).  Dev-only replay_web files never ship.
 while IFS= read -r entry; do
     [[ -z "$entry" ]] && continue
     case "$entry" in
         FlightpathTouhou/tools|FlightpathTouhou/tools/|FlightpathTouhou/tools/extract_data.py|FlightpathTouhou/tools/install_data.py|FlightpathTouhou/tools/inspect_replay.py) ;;
+        FlightpathTouhou/tools/replay_web|FlightpathTouhou/tools/replay_web/|FlightpathTouhou/tools/replay_web/vendor|FlightpathTouhou/tools/replay_web/vendor/) ;;
+        FlightpathTouhou/tools/replay_web/index.html|\
+        FlightpathTouhou/tools/replay_web/style.css|\
+        FlightpathTouhou/tools/replay_web/player.js|\
+        FlightpathTouhou/tools/replay_web/renderer.js|\
+        FlightpathTouhou/tools/replay_web/engine.js|\
+        FlightpathTouhou/tools/replay_web/build_bundle.py|\
+        FlightpathTouhou/tools/replay_web/serve.py|\
+        FlightpathTouhou/tools/replay_web/README.md|\
+        FlightpathTouhou/tools/replay_web/wow_mock.lua|\
+        FlightpathTouhou/tools/replay_web/web_bridge.lua|\
+        FlightpathTouhou/tools/replay_web/vendor/wasmoon.js|\
+        FlightpathTouhou/tools/replay_web/vendor/wasmoon-glue.js|\
+        FlightpathTouhou/tools/replay_web/vendor/WASMOON-LICENSE.txt) ;;
         FlightpathTouhou/tools/*)
             echo "Package contains a tools file that must not ship: $entry" >&2
             exit 1
@@ -140,7 +163,7 @@ for launcher in \
     fi
 done
 
-forbidden='(^|/)\.git(/|$)|(^|/)\.github(/|$)|(^|/)\.pkgmeta$|(^|/)\.gitignore$|(^|/)\.release[^/]*(/|$)|(^|/)tests(/|$)|(^|/)local(/|$)|(^|/)AGENTS\.md$|(^|/)HANDOFF\.md$|(^|/)handoff\.sh$|(^|/)release\.sh$|(^|/)tools/[^/]+\.(sh|lua|pyc)$|(^|/)tools/(bump_version\.sh|lua_oracle_trace\.lua|make_bench_assets\.py|oracle[^/]*|render_bench\.lua|build_addon_zip\.sh|build_launchers_zip\.sh|__pycache__)(/|$)|(^|/)tools/__pycache__/|(^|/)Install FlightpathTouhou Data\.(bat|command)$|(^|/)install_data\.sh$|(^|/)LAUNCHERS\.txt$|\.(zip|sha256|ogg|dat|exe)$'
+forbidden='(^|/)\.git(/|$)|(^|/)\.github(/|$)|(^|/)\.pkgmeta$|(^|/)\.gitignore$|(^|/)\.release[^/]*(/|$)|(^|/)tests(/|$)|(^|/)local(/|$)|(^|/)AGENTS\.md$|(^|/)HANDOFF\.md$|(^|/)handoff\.sh$|(^|/)release\.sh$|(^|/)tools/[^/]+\.(sh|lua|pyc)$|(^|/)tools/(bump_version\.sh|lua_oracle_trace\.lua|make_bench_assets\.py|oracle[^/]*|render_bench\.lua|build_addon_zip\.sh|build_launchers_zip\.sh|__pycache__)(/|$)|(^|/)tools/__pycache__/|(^|/)tools/replay_web/(node_modules|shots|__pycache__)(/|$)|(^|/)tools/replay_web/(webdata\.js|fixture\.txt|package(-lock)?\.json|test_[^/]*\.js|dev_[^/]*\.(js|lua))$|(^|/)Install FlightpathTouhou Data\.(bat|command)$|(^|/)install_data\.sh$|(^|/)LAUNCHERS\.txt$|\.(zip|sha256|ogg|dat|exe)$'
 if grep -Eiq "$forbidden" <<< "$entries"; then
     echo "Package contains files that must not ship:" >&2
     grep -Ei "$forbidden" <<< "$entries" >&2
@@ -175,7 +198,9 @@ if [[ "${#toc_files[@]}" -eq 0 ]]; then
 fi
 
 toc_lua="$(printf '%s\n' "${toc_files[@]}" | sort)"
-zip_lua="$(grep '^FlightpathTouhou/.*\.lua$' <<< "$entries" | sed 's#^FlightpathTouhou/##' | sort)"
+# The browser replay player ships its own Lua bridge/mock files under
+# tools/replay_web/ (not WoW TOC modules); every other packaged .lua file is a TOC entry.
+zip_lua="$(grep '^FlightpathTouhou/.*\.lua$' <<< "$entries" | grep -v '^FlightpathTouhou/tools/replay_web/' | sed 's#^FlightpathTouhou/##' | sort)"
 if [[ "$toc_lua" != "$zip_lua" ]]; then
     echo "Packaged Lua files and TOC entries do not match for FlightpathTouhou" >&2
     diff -u <(printf '%s\n' "$toc_lua") <(printf '%s\n' "$zip_lua") >&2 || true
