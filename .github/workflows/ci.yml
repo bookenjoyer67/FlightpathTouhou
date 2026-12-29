@@ -45,7 +45,22 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: bash .github/scripts/stamp-version.sh "$VERSION"
 
+      - name: Check for matching release tag
+        id: tagcheck
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^## Version: *//p' FlightpathTouhou.toc | tr -d '\r')"
+          skip=false
+          if [[ "$REF_TYPE" != "tag" ]] && git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            skip=true
+            echo "Tag $VERSION already exists; the Release workflow handles tagged versions, skipping branch package build."
+          fi
+          echo "skip_package=$skip" >> "$GITHUB_OUTPUT"
+
       - name: Build addon package (no upload)
+        if: steps.tagcheck.outputs.skip_package != 'true'
         uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2.7.0
         env:
           # packager v2.7.0 has no option to bypass its "Found future tag"
@@ -57,6 +72,7 @@ jobs:
           args: -d -n "{package-name}-{project-version}:{project-version}"
 
       - name: Verify package contents
+        if: steps.tagcheck.outputs.skip_package != 'true'
         env:
           EXPECTED_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
@@ -78,6 +94,7 @@ jobs:
           bash .github/scripts/verify-package.sh --launchers "$out" "$VERSION"
 
       - name: Upload package artifact
+        if: steps.tagcheck.outputs.skip_package != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: addon-package-${{ github.run_id }}-${{ github.run_attempt }}
