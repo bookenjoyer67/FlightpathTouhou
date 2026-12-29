@@ -16,12 +16,12 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.0005 })
 local M, T, Play = env.M, env.T, env.T.Play
 
-H.eq(T.VERSION, "1.2.1", "addon version")
+H.eq(T.VERSION, "1.5.4", "addon version")
 
 -- 1. Data pack 0.8.4: shared front.anm (24 sprites/25 scripts) + front.tga
 -- with the two 14x16 static bar sprites and the shared declaration scripts.
 local pack = T.Stage1.LoadPack()
-H.eq(pack.packVersion, "0.8.4", "pack version 0.8.4")
+H.eq(pack.packVersion, "0.8.7", "pack version 0.8.5")
 local front = pack.stage1.anmFiles.front
 H.check(front ~= nil, "front ANM present in stage 1 merged files")
 H.eq(front.source, "front.anm", "front ANM source")

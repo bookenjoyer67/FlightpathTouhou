@@ -727,11 +727,16 @@ SU.SETTING_TOGGLES = {
 	{ key = "autoLowGfx", label = "Auto-low graphics", flag = true },
 	{ key = "playFullscreen", label = "Fullscreen", flag = true },
 	{ key = "showChatFullscreen", label = "Show chat in fullscreen" },
+	{ key = "gamepad", label = "Gamepad" },
+	{ key = "gamepadRumble", label = "Rumble" },
+	{ key = "subtitles", label = "Subtitles", special = "locale" },
+	{ key = "saveWarn", label = "Save warnings" },
 	{ key = "shareLeaderboard", label = "Share leaderboard" },
 }
 
 function SU.settingToggleValue(def)
 	if not T.Settings then return false end
+	if def.special == "locale" then return T.Settings.GetLocale() ~= "off" end
 	if def.flag then return T.Settings.GetFlag(def.key) end
 	return T.Settings.GetBool(def.key)
 end
@@ -1093,8 +1098,18 @@ function SU.applyToggleSetting(name)
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		if def.key == name then
-			if def.flag then
+			if def.special == "locale" then
+				local ok, err = T.Settings.ToggleSubtitles()
+				if not ok and err and E.statusText then setText(E.statusText, err) end
+				if SU.hideSubtitleOverlay then
+					-- Re-evaluate on the next dialogue frame so turning off hides
+					-- the overlay immediately and turning on re-applies delay.
+					if T.Settings.GetLocale() == "off" then SU.hideSubtitleOverlay() end
+				end
+			elseif def.flag then
 				T.Settings.SetFlag(def.key, not T.Settings.GetFlag(def.key))
+			elseif def.key == "gamepadRumble" and T.Settings.ToggleGamepadRumble then
+				T.Settings.ToggleGamepadRumble()
 			else
 				T.Settings.ToggleBool(def.key)
 			end
@@ -1145,30 +1160,30 @@ function SU.buildSettingsWidgets(parent)
 	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
 	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 208, "SETTINGS", COLORS.gold)
 
-	-- Ten setting toggles (22 px high, 22 px pitch) and eight key rows
-	-- (20 px high, 20 px pitch) plus Reset Keys/Back fit the 520x480 panel
-	-- without overlaps or clipping (title 201..223, toggles 193..-27,
-	-- keys -28..-188, buttons -199..-225 inside +/-240).
-	local y = 182
+	-- Fourteen setting toggles (16 px high, 17 px pitch) and eight key rows
+	-- (16 px high, 17 px pitch) plus Reset Keys/Back fit the 520x480 panel
+	-- without overlaps or clipping (title 197..219, toggles 184..-53,
+	-- keys -59..-194, buttons -200..-224 inside +/-240).
+	local y = 176
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
-		local btn = makeButton(settingsUI.panel, initLabel, 260, 22, "secondary", function()
+		local btn = makeButton(settingsUI.panel, initLabel, 260, 16, "secondary", function()
 			SU.applyToggleSetting(def.key)
 		end)
 		btn:SetPoint("CENTER", settingsUI.panel, "CENTER", 0, y)
 		settingsUI.buttons[def.key] = btn
-		y = y - 22
+		y = y - 17
 	end
 
 	local keyOrder = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
-	y = -38
+	y = -67
 	for i = 1, #keyOrder do
 		local action = keyOrder[i]
 		local title = (T.Settings and T.Settings.KEY_TITLES and T.Settings.KEY_TITLES[action]) or action
 		local fs = label(settingsUI.panel, "GameFontNormal", "CENTER", -116, y, title, COLORS.text, 140)
 		fs:SetJustifyH("RIGHT")
-		local prev = makeButton(settingsUI.panel, "<", 26, 20, "secondary", function()
+		local prev = makeButton(settingsUI.panel, "<", 26, 16, "secondary", function()
 			if T.Settings then T.Settings.CycleKey(action, -1) end
 			SU.refreshSettingsLabels()
 			SU.refreshFooterSafe()
@@ -1176,23 +1191,23 @@ function SU.buildSettingsWidgets(parent)
 		prev:SetPoint("CENTER", settingsUI.panel, "CENTER", -14, y)
 		local value = label(settingsUI.panel, "GameFontNormal", "CENTER", 34, y,
 			T.Settings and T.Settings.KeyLabel(T.Settings.GetKey(action)) or action, COLORS.gold, 86)
-		local nextBtn = makeButton(settingsUI.panel, ">", 26, 20, "secondary", function()
+		local nextBtn = makeButton(settingsUI.panel, ">", 26, 16, "secondary", function()
 			if T.Settings then T.Settings.CycleKey(action, 1) end
 			SU.refreshSettingsLabels()
 			SU.refreshFooterSafe()
 		end)
 		nextBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, y)
 		settingsUI.keyRows[action] = { prev = prev, next = nextBtn, value = value, title = title }
-		y = y - 20
+		y = y - 17
 	end
 
-	settingsUI.resetBtn = makeButton(settingsUI.panel, "Reset Keys", 140, 26, "secondary", function()
+	settingsUI.resetBtn = makeButton(settingsUI.panel, "Reset Keys", 140, 24, "secondary", function()
 		if T.Settings then T.Settings.ResetKeys() end
 		SU.refreshSettingsLabels()
 		SU.refreshFooterSafe()
 	end)
 	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -212)
-	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 26, "primary", function()
+	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 24, "primary", function()
 		Play.CloseSettings()
 	end)
 	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -212)
@@ -2365,6 +2380,36 @@ function SU.buildBoardWidgets(parent)
 	ui.panel:Hide()
 end
 
+-- Declaration translation overlay frame (spellcard / bomb name overlays):
+-- near-opaque dark backing + speaker/body FontStrings on a view-sized frame
+-- above all playfield text layers (base + 10) and below card/panel overlays
+-- (base + 12). One frame per declaration kind so a bomb declaration during
+-- an enemy spellcard can show both translations at once.
+local function createNameOverlayFrame(E, base)
+	local f = CreateFrame("Frame", nil, E.view)
+	f:SetPoint("TOPLEFT", E.view, "TOPLEFT", 0, 0)
+	f:SetSize(VIEW_W, VIEW_H)
+	f:SetFrameLevel(base + 10)
+	if f.EnableMouse then f:EnableMouse(false) end
+	if f.EnableKeyboard then f:EnableKeyboard(false) end
+	local bg = f:CreateTexture(nil, "BACKGROUND")
+	bg:SetColorTexture(0.02, 0.02, 0.04, 0.98)
+	bg:Hide()
+	local sp = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	sp:SetJustifyH("LEFT")
+	if sp.SetWordWrap then pcall(sp.SetWordWrap, sp, false) end
+	sp:SetTextColor(1.0, 0.86, 0.48)
+	sp:Hide()
+	local txt = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	txt:SetJustifyH("LEFT")
+	if txt.SetJustifyV then txt:SetJustifyV("TOP") end
+	if txt.SetWordWrap then pcall(txt.SetWordWrap, txt, true) end
+	txt:SetTextColor(1.0, 0.96, 0.82)
+	txt:Hide()
+	f:Hide()
+	return f, bg, sp, txt
+end
+
 local function buildUI()
 	if E.frame then return true end
 	E.data = ensureData()
@@ -2444,10 +2489,14 @@ local function buildUI()
 	E.bulletLayer = layer(4)
 	E.maskLayer = layer(5)
 	E.uiLayer = layer(6)
-	-- Dialogue layer above all playfield sprites/HUD-side cards: the dialogue
-	-- box and atlas text lines draw here so dialogue text stays readable over
-	-- the character/dialogue portrait VMs in uiLayer.
-	E.dialogueLayer = layer(8)
+	-- Declaration text layer above all playfield sprites/portrait VMs (uiLayer)
+	-- and below the dialogue layer: spellcard/bomb front.anm bars and name
+	-- text draw here so bars/names are never hidden behind portraits.
+	E.textLayer = layer(8)
+	-- Dialogue layer above the declaration text layer: the dialogue box and
+	-- atlas text lines draw here so dialogue text stays readable over the
+	-- character/dialogue portrait VMs and declaration banners.
+	E.dialogueLayer = layer(9)
 	-- HUD/info column frame (separate from the playfield view so fullscreen
 	-- can place it beside or over the playfield at a responsive scale).
 	local hudCol = CreateFrame("Frame", nil, win)
@@ -2482,6 +2531,7 @@ local function buildUI()
 	E.overlay:EnableMouse(true)
 	layers.bg, layers.entity, layers.bullet = E.bgLayer, E.entityLayer, E.bulletLayer
 	layers.fx, layers.mask, layers.ui = E.fxLayer, E.maskLayer, E.uiLayer
+	layers.text = E.textLayer
 	layers.dlg = E.dialogueLayer
 	-- Playfield mouse surface: exactly the 384x448 playfield rect inside the
 	-- scaled view. Below HUD/char/overlay/chrome and submenu panels (which
@@ -2615,6 +2665,47 @@ local function buildUI()
 	E.dialogueText:SetTextColor(1.0, 0.92, 0.70)
 	E.dialogueText:Hide()
 
+	-- Localized subtitle overlay (presentation only): a near-opaque dark
+	-- backing rect + speaker/body FontStrings on a frame above all playfield
+	-- text layers (frame level base+10, above dialogueLayer base+9 and the
+	-- declaration text layer base+8) so English/other-locale text covers the
+	-- Japanese atlas lines after the configured subtitle delay. Updated only
+	-- when the block/layout/locale/visibility changes (no per-frame churn).
+	E.subtitleFrame = CreateFrame("Frame", nil, E.view)
+	E.subtitleFrame:SetPoint("TOPLEFT", E.view, "TOPLEFT", 0, 0)
+	E.subtitleFrame:SetSize(VIEW_W, VIEW_H)
+	E.subtitleFrame:SetFrameLevel(base + 10)
+	if E.subtitleFrame.EnableMouse then E.subtitleFrame:EnableMouse(false) end
+	E.subtitleBg = E.subtitleFrame:CreateTexture(nil, "BACKGROUND")
+	E.subtitleBg:SetColorTexture(0.02, 0.02, 0.04, 0.98)
+	E.subtitleBg:Hide()
+	E.subtitleSpeaker = E.subtitleFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	E.subtitleSpeaker:SetJustifyH("LEFT")
+	if E.subtitleSpeaker.SetWordWrap then pcall(E.subtitleSpeaker.SetWordWrap, E.subtitleSpeaker, false) end
+	E.subtitleSpeaker:SetTextColor(1.0, 0.86, 0.48)
+	E.subtitleSpeaker:Hide()
+	E.subtitleText = E.subtitleFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	E.subtitleText:SetJustifyH("LEFT")
+	if E.subtitleText.SetJustifyV then E.subtitleText:SetJustifyV("TOP") end
+	if E.subtitleText.SetWordWrap then pcall(E.subtitleText.SetWordWrap, E.subtitleText, true) end
+	E.subtitleText:SetTextColor(1.0, 0.96, 0.82)
+	E.subtitleText:Hide()
+	E.subtitleFrame:Hide()
+	SU.subtitleFrame = E.subtitleFrame
+	SU.subtitleBg = E.subtitleBg
+	SU.subtitleSpeaker = E.subtitleSpeaker
+	SU.subtitleText = E.subtitleText
+
+	-- Declaration (enemy spellcard / player bomb name) translation overlays.
+	E.spellSubFrame, E.spellSubBg, E.spellSubSpeaker, E.spellSubText =
+		createNameOverlayFrame(E, base)
+	E.bombSubFrame, E.bombSubBg, E.bombSubSpeaker, E.bombSubText =
+		createNameOverlayFrame(E, base)
+	SU.spellSubFrame, SU.spellSubBg = E.spellSubFrame, E.spellSubBg
+	SU.spellSubSpeaker, SU.spellSubText = E.spellSubSpeaker, E.spellSubText
+	SU.bombSubFrame, SU.bombSubBg = E.bombSubFrame, E.bombSubBg
+	SU.bombSubSpeaker, SU.bombSubText = E.bombSubSpeaker, E.bombSubText
+
 	-- Card overlay (menu, pause, game over, stage clear): opaque solid panel
 	-- above the playfield/HUD so gameplay text never shows through the card.
 	SU.overlayBackdrop = E.overlay:CreateTexture(nil, "BACKGROUND")
@@ -2731,6 +2822,10 @@ local function buildUI()
 	E.frame:SetScript("OnEvent", function(_, event, ...)
 		if event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
 			Play.RefreshLayoutScale()
+		elseif event == "GAME_PAD_ACTIVE_CHANGED" or event == "GAME_PAD_CONNECTED"
+			or event == "GAME_PAD_DISCONNECTED" or event == "GAME_PAD_CONFIGS_CHANGED"
+			or event == "GAME_PAD_POWER_CHANGED" then
+			if Play.OnGamepadEvent then Play.OnGamepadEvent(event, ...) end
 		elseif SU.CHAT_EVENT_STYLES[event] then
 			SU.onChatEvent(event, ...)
 		end
@@ -2740,6 +2835,9 @@ local function buildUI()
 		pcall(E.frame.RegisterEvent, E.frame, "DISPLAY_SIZE_CHANGED")
 		for i = 1, #SU.CHAT_EVENTS do
 			pcall(E.frame.RegisterEvent, E.frame, SU.CHAT_EVENTS[i])
+		end
+		for _, ge in ipairs({ "GAME_PAD_ACTIVE_CHANGED", "GAME_PAD_CONNECTED", "GAME_PAD_DISCONNECTED", "GAME_PAD_CONFIGS_CHANGED", "GAME_PAD_POWER_CHANGED" }) do
+			pcall(E.frame.RegisterEvent, E.frame, ge)
 		end
 	end
 	E.frame:SetScript("OnShow", function()
@@ -3019,6 +3117,7 @@ local function showCard(title, desc, resumeLabel, showRestart, resumeEnabled, sh
 	SU.setMainCardState("continueRun", SU.continueRunBtn, false)
 	SU.setMainCardState("endingCard", SU.endingUI.cardBtn, false)
 	SU.endingUI.availableKind = nil
+	SU.endingUI.availableRoute = nil
 	if SU.menuBadge and E.phase == "menu" then
 		if sid >= 7 then
 			SU.menuBadge:SetText("EXTRA START  -  STAGE 7")
@@ -3071,7 +3170,13 @@ local function refreshFooter()
 	local fc = SU.footerCache
 	local msgActive = E.sim and E.sim.msgActive and true or false
 	local replayMode = replayUI.mode
+	local saveWarnMarker = T.SaveWarn ~= nil and T.SaveWarn.markerVisible == true
 	local needText = fc.phase ~= E.phase or fc.replayMode ~= replayMode or fc.msgActive ~= msgActive
+		or fc.saveWarn ~= saveWarnMarker
+	if fc.saveWarn ~= saveWarnMarker then
+		needText = true
+		fc.saveWarn = saveWarnMarker
+	end
 	local repTicks
 	if E.phase == "playing" then
 		if replayMode == "play" then
@@ -3150,6 +3255,9 @@ local function refreshFooter()
 			if not fc.loading and SU.currentSave() then text = text .. " or Resume Run" end
 		elseif E.phase == "hidden" then
 			text = "Closed"
+		end
+		if fc.saveWarn and E.phase ~= "hidden" then
+			text = tostring(text or "") .. "  -  " .. T.SaveWarn.MARKER_TEXT
 		end
 		fc.phase = E.phase
 		fc.replayMode = replayMode

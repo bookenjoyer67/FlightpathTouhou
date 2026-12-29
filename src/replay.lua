@@ -1542,8 +1542,17 @@ function Replay.Add(db, record, stageExists)
 	local rec = Replay.Validate(record, stageExists)
 	if not rec then return nil end
 	local state = Replay.Ensure(db)
+	if #state.records >= Replay.MAX_RECORDS then
+		local oldest = state.records[1]
+		if oldest and T.SaveWarn and T.SaveWarn.WarnCap then
+			T.SaveWarn.WarnCap("replay", string.format(
+				"replay slots are full (%d/%d): adding a new replay will replace the oldest saved replay in slot %d - %s. Type /reload first to write the current replays to disk before it is overwritten.",
+				#state.records, Replay.MAX_RECORDS, #state.records, Replay.Describe(oldest)))
+		end
+	end
 	state.records[#state.records + 1] = rec
 	while #state.records > Replay.MAX_RECORDS do table.remove(state.records, 1) end
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("replay", "replay") end
 	if db == rawget(_G, "FlightpathTouhouDB") and T.Leaderboard and T.Leaderboard.OnReplayAdded then
 		pcall(T.Leaderboard.OnReplayAdded, rec)
 	end
@@ -1577,6 +1586,7 @@ function Replay.Rename(db, index, name)
 	if index < 1 or index > #records then return nil end
 	local rec = records[#records - index + 1]
 	rec.name = Replay.NormalizeName(name)
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("replay") end
 	return rec
 end
 
@@ -1587,7 +1597,9 @@ function Replay.Remove(db, index)
 	local records = state.records
 	index = floor(tonumber(index) or 0)
 	if index < 1 or index > #records then return nil end
-	return table.remove(records, #records - index + 1)
+	local removed = table.remove(records, #records - index + 1)
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("replay") end
+	return removed
 end
 
 function Replay.Clear(db)
@@ -1595,6 +1607,7 @@ function Replay.Clear(db)
 	if type(db) ~= "table" then db = dataDB() end
 	if type(db.play) ~= "table" then db.play = {} end
 	db.play.replays = { version = Replay.VERSION, records = {} }
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("replay") end
 	return db.play.replays
 end
 

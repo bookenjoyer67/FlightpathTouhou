@@ -62,6 +62,27 @@ LB.MAX_CACHED_REPLAYS = 16
 LB.MAX_REPLAY_CACHE_BYTES = 1024 * 1024
 LB.MAX_OWN_REPLAYS = 32
 
+local function markDirty(reason, eventType)
+	if T.SaveWarn and T.SaveWarn.MarkDirty then
+		T.SaveWarn.MarkDirty(reason, eventType)
+	end
+end
+
+local function warnCap(kind, detail)
+	if T.SaveWarn and T.SaveWarn.WarnCap then
+		return T.SaveWarn.WarnCap(kind, detail)
+	end
+	return false
+end
+
+local function peerLabel(state, key)
+	local entry = type(state) == "table" and type(state.entries) == "table" and state.entries[key] or nil
+	if type(entry) ~= "table" then return tostring(key or "?") end
+	local name = tostring(entry.name or "?")
+	local realm = entry.realm and entry.realm ~= "" and ("-" .. tostring(entry.realm)) or ""
+	return name .. realm
+end
+
 local function isFinite(v)
 	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
@@ -401,8 +422,18 @@ function LB.EnforceReplayLimits(state, now)
 		if a.src ~= b.src then return a.src < b.src end
 		return tostring(a.rk) < tostring(b.rk)
 	end)
+	local first = list[1]
+	if first then
+		local label = peerLabel(state, first.key)
+		local stage, diff = tostring(first.rk):match("^(%d+):(%d+)$")
+		warnCap("leaderboard", string.format(
+			"leaderboard replay cache is full (%d/%d replays, %d/%d bytes): new replay data will drop cached replay for %s (%s Stage %s %s). Type /reload first to write the current leaderboard cache to disk before it is overwritten.",
+			#list, LB.MAX_CACHED_REPLAYS, totalBytes, LB.MAX_REPLAY_CACHE_BYTES,
+			label, tostring(first.src), tostring(stage or "?"), tostring(diff or "?")))
+	end
 	local count = #list
 	local idx = 1
+	local changed = false
 	while (count > LB.MAX_CACHED_REPLAYS or totalBytes > LB.MAX_REPLAY_CACHE_BYTES) and idx <= #list do
 		local item = list[idx]
 		idx = idx + 1
@@ -410,8 +441,10 @@ function LB.EnforceReplayLimits(state, now)
 			item.rec.replay = nil
 			count = count - 1
 			totalBytes = totalBytes - item.size
+			changed = true
 		end
 	end
+	if changed then markDirty("leaderboard") end
 	return state
 end
 
@@ -424,7 +457,10 @@ function LB.SyncOwnReplay(stage, diff)
 	local key = tostring(stage) .. ":" .. tostring(diff)
 	local score, shot = LB.OwnBestForStageDiff(stage, diff)
 	if score <= 0 or shot == nil then
-		state.ownReplays[key] = nil
+		if state.ownReplays[key] ~= nil then
+			state.ownReplays[key] = nil
+			markDirty("leaderboard")
+		end
 		return nil
 	end
 	local ex = state.ownReplays[key]
@@ -464,14 +500,19 @@ function LB.SyncOwnReplay(stage, diff)
 			score = score, shot = shot, checksum = foundChecksum,
 			enc = foundEnc, updated = now,
 		}
+		markDirty("leaderboard")
 		return state.ownReplays[key]
 	elseif anyMatch or unavailable then
 		state.ownReplays[key] = {
 			score = score, shot = shot, unavailable = true, updated = now,
 		}
+		markDirty("leaderboard")
 		return state.ownReplays[key]
 	end
-	state.ownReplays[key] = nil
+	if state.ownReplays[key] ~= nil then
+		state.ownReplays[key] = nil
+		markDirty("leaderboard")
+	end
 	return nil
 end
 
@@ -620,6 +661,7 @@ end
 
 function LB.EnforceLimits(state, now)
 	now = now or nowTime()
+	local changed = false
 	local cutoff = now > 0 and (now - LB.PRUNE_SECONDS) or nil
 	if cutoff then
 		for key, entry in pairs(state.entries) do
@@ -630,13 +672,14 @@ function LB.EnforceLimits(state, now)
 					for rk, r in pairs(recs) do
 						if type(r) ~= "table" or not isFinite(r.updated) or r.updated < cutoff then
 							recs[rk] = nil
+							changed = true
 						else
 							total = total + 1
 						end
 					end
 				end
 			end
-			if total == 0 then state.entries[key] = nil end
+			if total == 0 then state.entries[key] = nil; changed = true end
 		end
 	end
 	local list = {}
@@ -659,9 +702,20 @@ function LB.EnforceLimits(state, now)
 			if a.rk ~= b.rk then return a.rk < b.rk end
 			return tostring(a.entry.name) < tostring(b.entry.name)
 		end)
-		for i = 1, #list - LB.MAX_RECORDS do
+		local dropN = #list - LB.MAX_RECORDS
+		local first = list[1]
+		if first then
+			local label = tostring(first.entry.name or "?")
+			if first.entry.realm and first.entry.realm ~= "" then label = label .. "-" .. tostring(first.entry.realm) end
+			local stage, diff = tostring(first.rk):match("^(%d+):(%d+)$")
+			warnCap("leaderboard", string.format(
+				"leaderboard cache is full (%d/%d records): adding new data will drop oldest cached record %s (%s Stage %s %s)%s. Type /reload first to write the current leaderboard cache to disk before it is overwritten.",
+				#list, LB.MAX_RECORDS, label, tostring(first.src), tostring(stage or "?"), tostring(diff or "?"),
+				dropN > 1 and (" and " .. tostring(dropN - 1) .. " more") or ""))
+		end
+		for i = 1, dropN do
 			local item = list[i]
-			if item.entry[item.src] then item.entry[item.src][item.rk] = nil end
+			if item.entry[item.src] then item.entry[item.src][item.rk] = nil; changed = true end
 		end
 	end
 	local empty = {}
@@ -672,7 +726,7 @@ function LB.EnforceLimits(state, now)
 		end
 		if not any then empty[#empty + 1] = key end
 	end
-	for i = 1, #empty do state.entries[empty[i]] = nil end
+	for i = 1, #empty do state.entries[empty[i]] = nil; changed = true end
 	local entries = {}
 	for key, entry in pairs(state.entries) do entries[#entries + 1] = { key = key, entry = entry } end
 	if #entries > LB.MAX_PLAYERS then
@@ -681,10 +735,22 @@ function LB.EnforceLimits(state, now)
 			if au ~= bu then return au < bu end
 			return tostring(a.key) < tostring(b.key)
 		end)
-		for i = 1, #entries - LB.MAX_PLAYERS do
+		local dropN = #entries - LB.MAX_PLAYERS
+		local first = entries[1]
+		if first and first.entry then
+			local label = tostring(first.entry.name or first.key or "?")
+			if first.entry.realm and first.entry.realm ~= "" then label = label .. "-" .. tostring(first.entry.realm) end
+			warnCap("leaderboard", string.format(
+				"leaderboard cache is full (%d/%d players): adding new data will drop oldest cached player %s%s. Type /reload first to write the current leaderboard cache to disk before it is overwritten.",
+				#entries, LB.MAX_PLAYERS, label,
+				dropN > 1 and (" and " .. tostring(dropN - 1) .. " more") or ""))
+		end
+		for i = 1, dropN do
 			state.entries[entries[i].key] = nil
+			changed = true
 		end
 	end
+	if changed then markDirty("leaderboard") end
 	return state
 end
 
@@ -868,6 +934,7 @@ function LB.MergeRecords(state, name, realm, class, board, records, now)
 	state.lastSync[board] = now
 	LB.EnforceLimits(state, now)
 	LB.EnforceReplayLimits(state, now)
+	markDirty("leaderboard")
 	return merged
 end
 
@@ -1960,6 +2027,7 @@ local function finishReplayPending(key, now)
 	LB.EnforceReplayLimits(state, now or nowTime())
 	rt.stats.replaysRecv = rt.stats.replaysRecv + 1
 	rt.stats.replaysStored = rt.stats.replaysStored + 1
+	markDirty("leaderboard")
 	if LB.OnChanged then pcall(LB.OnChanged) end
 	return true
 end

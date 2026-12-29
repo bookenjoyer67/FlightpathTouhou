@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Replay = env.M, env.T, env.T.Play, env.T.Replay
-H.eq(T.VERSION, "1.2.1", "addon version")
+H.eq(T.VERSION, "1.5.4", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.eq(Replay.EXPORT_PREFIX, "FPTR1:", "export prefix")

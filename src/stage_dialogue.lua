@@ -23,6 +23,360 @@ function M.install(E)
 	local stageSheets = E.stageSheets
 	local textSheetForCell = E.textSheetForCell
 
+-- Subtitle translation overlay state (presentation only). The Japanese lines
+-- and text atlas are untouched; the localized block is drawn on top of the
+-- dialogue box after a short game-tick delay and hides the JP glyphs with a
+-- dark near-opaque backing rect. Updated only when the block/layout/locale or
+-- visibility changes (no per-frame FontString/API churn or allocations).
+if not SU.subtitle then
+	SU.subtitle = {
+		shown = false,
+		renderedKey = nil, renderedBase = nil, renderedScript = nil,
+		renderedStage = nil, renderedLocale = nil, renderedEntry = nil,
+		dx = nil, dy = nil, dw = nil, dh = nil,
+		textX = nil, textY1 = nil, textY2 = nil, maxTextW = nil, shifted = nil,
+		panelX = 0, panelY = 0, panelW = 0, panelH = 0,
+		jpX = 0, jpY = 0, jpW = 0, jpH = 0,
+		text = "", speaker = "",
+	}
+end
+local function newNameSubState()
+	return {
+		shown = false,
+		lookupId = nil, lookupName = nil, lookupLocale = nil, lookupTr = nil,
+		lookupEntry = nil, lookupText = nil,
+		renderedId = nil, renderedName = nil, renderedEntry = nil, renderedLocale = nil,
+		ux = nil, uy = nil, uw = nil, ub = nil,
+		panelX = 0, panelY = 0, panelW = 0, panelH = 0,
+		jpX = 0, jpY = 0, jpW = 0, jpH = 0,
+		text = "", speaker = "", id = nil, locale = nil,
+		age = 0, delay = 0.4, delayTicks = 24,
+	}
+end
+if not SU.spellSubtitle then SU.spellSubtitle = newNameSubState() end
+if not SU.bombSubtitle then SU.bombSubtitle = newNameSubState() end
+
+local function hideSubtitleOverlay()
+	local st = SU.subtitle
+	if st then
+		st.shown = false
+		st.renderedKey = nil
+		st.renderedBase = nil
+		st.renderedEntry = nil
+		st.renderedLocale = nil
+		st.text = ""
+		st.speaker = ""
+	end
+	if E.subtitleFrame and E.subtitleFrame:IsShown() then E.subtitleFrame:Hide() end
+	if E.subtitleBg and E.subtitleBg:IsShown() then E.subtitleBg:Hide() end
+	if E.subtitleSpeaker and E.subtitleSpeaker:IsShown() then E.subtitleSpeaker:Hide() end
+	if E.subtitleText and E.subtitleText:IsShown() then E.subtitleText:Hide() end
+end
+SU.hideSubtitleOverlay = hideSubtitleOverlay
+
+local function hideNameOverlay(kind)
+	local st = kind == "spell" and SU.spellSubtitle or SU.bombSubtitle
+	if st then
+		st.shown = false
+		st.renderedId = nil
+		st.renderedName = nil
+		st.renderedEntry = nil
+		st.renderedLocale = nil
+		st.ux, st.uy, st.uw, st.ub = nil, nil, nil, nil
+		st.text = ""
+		st.speaker = ""
+	end
+	local frame, bg, sp, txt
+	if kind == "spell" then
+		frame, bg, sp, txt = E.spellSubFrame, E.spellSubBg, E.spellSubSpeaker, E.spellSubText
+	else
+		frame, bg, sp, txt = E.bombSubFrame, E.bombSubBg, E.bombSubSpeaker, E.bombSubText
+	end
+	if frame and frame:IsShown() then frame:Hide() end
+	if bg and bg:IsShown() then bg:Hide() end
+	if sp and sp:IsShown() then sp:Hide() end
+	if txt and txt:IsShown() then txt:Hide() end
+end
+SU.hideNameSubtitleOverlays = function()
+	hideNameOverlay("spell")
+	hideNameOverlay("bomb")
+end
+
+-- Delayed translation overlay for the enemy spellcard and player bomb name
+-- declarations (presentation only). Uses the shared Subtitles lookup +
+-- PlaceTextPanel helper and the banner layout stored by the renderer (already
+-- rebased inside the compact fullscreen uncovered strip). Timing uses the
+-- paused-aware per-declaration visual tick age maintained in stepVisualTick.
+local function updateNameSubtitle(v, kind)
+	if not v then return end
+	local isSpell = kind == "spell"
+	local st = isSpell and SU.spellSubtitle or SU.bombSubtitle
+	local active, id, jpName, age, layout
+	if isSpell then
+		active = v.spellDeclActive == true and v.spellNameVM ~= nil
+			and not v.spellNameVM.finished and v.spellNameVM.visible ~= false and not v.spellEnded
+		id = v.spellNameId
+		jpName = v.spellNameJp
+		age = v.spellDeclAge or 0
+		layout = v.spellBannerLayout
+	else
+		active = v.bombDeclActive == true and v.bombNameVM ~= nil
+			and not v.bombNameVM.finished and v.bombNameVM.visible ~= false
+		id = v.bombNameId
+		jpName = v.bombNameJp
+		age = v.bombDeclAge or 0
+		layout = v.bombBannerLayout
+	end
+	if not active or not layout or not layout.valid or not layout.union or (layout.union.w or 0) <= 0 then
+		if st.shown or st.renderedId ~= nil then hideNameOverlay(kind) end
+		return
+	end
+	local tr = E.data and E.data.translations
+	if not tr then
+		local gd = rawget(_G, "FlightpathTouhouData")
+		if type(gd) == "table" then tr = gd.translations end
+	end
+	local locale = "off"
+	if T.Settings and T.Settings.GetLocale then locale = T.Settings.GetLocale() end
+	if locale == "off" or not tr then
+		if st.shown or st.renderedId ~= nil then hideNameOverlay(kind) end
+		return
+	end
+	if st.lookupId ~= id or st.lookupName ~= jpName or st.lookupLocale ~= locale
+		or st.lookupTr ~= tr then
+		st.lookupId, st.lookupName, st.lookupLocale, st.lookupTr = id, jpName, locale, tr
+		local entry = nil
+		if T.Subtitles then
+			if isSpell and T.Subtitles.GetSpellEntry then
+				entry = T.Subtitles.GetSpellEntry(tr, locale, id, jpName)
+			elseif (not isSpell) and T.Subtitles.GetBombEntry then
+				entry = T.Subtitles.GetBombEntry(tr, locale, id, jpName)
+			end
+		end
+		local text = nil
+		if type(entry) == "table" and type(entry.lines) == "table" and #entry.lines > 0 then
+			text = table.concat(entry.lines, "\n")
+		else
+			entry = nil
+		end
+		st.lookupEntry = entry
+		st.lookupText = text
+	end
+	local entry = st.lookupEntry
+	if not entry then
+		if st.shown or st.renderedId ~= nil then hideNameOverlay(kind) end
+		return
+	end
+	local delay = T.Settings and T.Settings.GetSubtitleDelay and T.Settings.GetSubtitleDelay() or 0.4
+	local delayTicks = T.Subtitles.DelayTicks()
+	if not T.Subtitles.IsDue(age, delayTicks) then
+		if st.shown or st.renderedId ~= nil then hideNameOverlay(kind) end
+		return
+	end
+	local u = layout.union
+	local x = floor(u.x)
+	local y = floor(u.y)
+	if x < 0 then x = 0 end
+	if y < 0 then y = 0 end
+	local width = math.ceil(u.x + u.w) - x
+	if width < 1 then width = 1 end
+	local jpBottom = math.ceil(u.y + u.h)
+	local text = st.lookupText or ""
+	local speaker = entry.speaker or ""
+	local colorToken = entry.color
+	local changed = not st.shown
+		or st.renderedId ~= id
+		or st.renderedName ~= jpName
+		or st.renderedEntry ~= entry
+		or st.renderedLocale ~= locale
+		or st.ux ~= x or st.uy ~= y or st.uw ~= width or st.ub ~= jpBottom
+	if not changed then return end
+	local frame, bg, sp, txt
+	if isSpell then
+		frame, bg, sp, txt = E.spellSubFrame, E.spellSubBg, E.spellSubSpeaker, E.spellSubText
+	else
+		frame, bg, sp, txt = E.bombSubFrame, E.bombSubBg, E.bombSubSpeaker, E.bombSubText
+	end
+	local viewH = E.VIEW_H or 480
+	local panelH = T.Subtitles.PlaceTextPanel({
+		frame = frame, bg = bg, speaker = sp, text = txt,
+	}, {
+		x = x, y = y, width = width, text = text, speaker = speaker,
+		colorToken = colorToken, pad = 3, jpBottom = jpBottom,
+		viewH = viewH, maxH = viewH - y - 1,
+	})
+	if not panelH then return end
+	st.shown = true
+	st.renderedId = id
+	st.renderedName = jpName
+	st.renderedEntry = entry
+	st.renderedLocale = locale
+	st.ux, st.uy, st.uw, st.ub = x, y, width, jpBottom
+	st.panelX, st.panelY, st.panelW, st.panelH = x, y, width, panelH
+	st.jpX, st.jpY, st.jpW, st.jpH = u.x, u.y, u.w, u.h
+	st.text = text
+	st.speaker = speaker
+	st.id = id
+	st.locale = locale
+	st.age = age
+	st.delay = delay
+	st.delayTicks = delayTicks
+end
+
+SU.syncNameSubtitles = function(v)
+	-- The first rendered frame a declaration name VM is active/drawn is the
+	-- age reference tick (age 0); clear the fresh flag after evaluating the
+	-- overlay so later 60 Hz visual ticks advance it exactly once each.
+	updateNameSubtitle(v, "spell")
+	updateNameSubtitle(v, "bomb")
+	if v.spellDeclFresh then v.spellDeclFresh = false end
+	if v.bombDeclFresh then v.bombDeclFresh = false end
+end
+
+local function subtitleLookupLocale(tr, locale)
+	if type(tr) ~= "table" or locale == nil or locale == "off" then return nil end
+	local loc = tr[locale]
+	if type(loc) ~= "table" then return nil end
+	return loc
+end
+
+-- Compute the union rect of the visible Japanese text cells in view coords
+-- and refresh the overlay widgets when the rendered state changes.
+local function updateSubtitleOverlay(v, d, dl)
+	local st = SU.subtitle
+	local tr = E.data and E.data.translations
+	if not tr then
+		local gd = rawget(_G, "FlightpathTouhouData")
+		if type(gd) == "table" then tr = gd.translations end
+	end
+	local locale = "off"
+	if T.Settings and T.Settings.GetLocale then locale = T.Settings.GetLocale() end
+	local loc = subtitleLookupLocale(tr, locale)
+	if locale == "off" or not loc or not d or not d.subKey or d.subStageKey == nil or d.subScriptKey == nil then
+		if st.shown or st.renderedKey ~= nil then hideSubtitleOverlay() end
+		return
+	end
+	local msg = loc.msg
+	local stage = type(msg) == "table" and msg[d.subStageKey] or nil
+	local script = type(stage) == "table" and stage[d.subScriptKey] or nil
+	local entry = type(script) == "table" and script[d.subKey] or nil
+	if type(entry) ~= "table" or type(entry.lines) ~= "table" then
+		if st.shown or st.renderedKey ~= nil then hideSubtitleOverlay() end
+		return
+	end
+	-- Two same-time slot-0 blocks are shown together in the two-row layout;
+	-- merge their translations (base key <time>_0 + suffix <time>_N).
+	local baseEntry = nil
+	if d.subBaseKey then
+		local be = type(script) == "table" and script[d.subBaseKey] or nil
+		if type(be) == "table" and type(be.lines) == "table" then baseEntry = be end
+	end
+	local delayTicks = T.Subtitles.DelayTicks()
+	local age = tonumber(d.subAge) or 0
+	local want = T.Subtitles.IsDue(age, delayTicks)
+	if not want then
+		if st.shown or st.renderedKey ~= nil then hideSubtitleOverlay() end
+		return
+	end
+	local x = (dl and dl.x or 80) + 1
+	local y = (dl and dl.y or 384) + 1
+	local width = (dl and dl.w or 288) - 2
+	if width < 16 then width = 16 end
+	local textX = (dl and dl.textX) or 96
+	local textY1 = (dl and dl.textY1) or 388
+	local textY2 = (dl and dl.textY2) or 412
+	local maxTextW = (dl and dl.maxTextW) or 256
+	local shifted = dl and dl.shifted == true
+	local dx, dy, dw, dh = dl and dl.x or 80, dl and dl.y or 384, dl and dl.w or 288, dl and dl.h or 48
+	local changed = not st.shown
+		or st.renderedKey ~= d.subKey
+		or st.renderedBase ~= baseEntry
+		or st.renderedScript ~= d.script
+		or st.renderedStage ~= d.subStageKey
+		or st.renderedLocale ~= locale
+		or st.renderedEntry ~= entry
+		or st.dx ~= dx or st.dy ~= dy or st.dw ~= dw or st.dh ~= dh
+		or st.textX ~= textX or st.textY1 ~= textY1 or st.textY2 ~= textY2
+		or st.maxTextW ~= maxTextW or st.shifted ~= shifted
+	if not changed then return end
+
+	-- Compute the Japanese text rect (visible cells in the two rows).
+	local cells = E.stageData and E.stageData.dialogue and E.stageData.dialogue.textCells
+	local jpX, jpY, jpR, jpB = textX, textY1, textX, textY1 + 18
+	local anyLine = false
+	if cells then
+		for i = 1, 2 do
+			local ln = d.lines and d.lines[i]
+			local cell = ln and ln.cell and cells[ln.cell]
+			if cell then
+				local rowY = (i == 1) and textY1 or textY2
+				local cw = cell.w
+				if shifted and cw > maxTextW then cw = maxTextW end
+				local r = textX + cw
+				local b = rowY + (cell.h or 18)
+				if not anyLine then
+					jpX, jpY, jpR, jpB = textX, rowY, r, b
+					anyLine = true
+				else
+					if textX < jpX then jpX = textX end
+					if rowY < jpY then jpY = rowY end
+					if r > jpR then jpR = r end
+					if b > jpB then jpB = b end
+				end
+			end
+		end
+	end
+	if not anyLine then
+		jpR = textX + maxTextW
+		jpB = textY2 + 18
+	end
+
+	local lines = entry.lines
+	local speaker = entry.speaker
+	local colorToken = entry.color
+	if baseEntry then
+		local merged = {}
+		local bl = baseEntry.lines
+		for i = 1, #bl do merged[#merged + 1] = tostring(bl[i]) end
+		for i = 1, #lines do merged[#merged + 1] = tostring(lines[i]) end
+		lines = merged
+		speaker = speaker or baseEntry.speaker
+		colorToken = colorToken or baseEntry.color
+	end
+	local text = table.concat(lines, "\n")
+	if speaker == nil then speaker = "" end
+
+	local bg = E.subtitleBg
+	local sp = E.subtitleSpeaker
+	local txt = E.subtitleText
+	local frame = E.subtitleFrame
+	if not (bg and sp and txt and frame) then return end
+	local viewH = E.VIEW_H or 480
+	local panelH = T.Subtitles.PlaceTextPanel({
+		frame = frame, bg = bg, speaker = sp, text = txt,
+	}, {
+		x = x, y = y, width = width, text = text, speaker = speaker,
+		colorToken = colorToken, pad = 3, jpBottom = jpB,
+		viewH = viewH, maxH = viewH - y - 1,
+	})
+	if not panelH then return end
+
+	st.shown = true
+	st.renderedKey = d.subKey
+	st.renderedBase = baseEntry
+	st.renderedScript = d.script
+	st.renderedStage = d.subStageKey
+	st.renderedLocale = locale
+	st.renderedEntry = entry
+	st.dx, st.dy, st.dw, st.dh = dx, dy, dw, dh
+	st.textX, st.textY1, st.textY2, st.maxTextW, st.shifted = textX, textY1, textY2, maxTextW, shifted
+	st.panelX, st.panelY, st.panelW, st.panelH = x, y, width, panelH
+	st.jpX, st.jpY, st.jpW, st.jpH = jpX, jpY, jpR - jpX, jpB - jpY
+	st.text = text
+	st.speaker = speaker
+
+end
+
 function SU.advanceDialogue()
 	if not E.sim or not E.sim.msgActive then return end
 	if replayUI.mode == "record" and replayUI.recorder and T.Replay then
@@ -30,6 +384,8 @@ function SU.advanceDialogue()
 	end
 	E.sim.msgActive = false
 	E.sim.msgAdvances = (E.sim.msgAdvances or 0) + 1
+	if SU then SU.dialogueAccum = 0 end
+	hideSubtitleOverlay()
 end
 ------------------------------------------------------------------------ dialogue / spellcard VM
 -- Gui loads stage-face sheets at ANM sprite offsets A=+0, B=+2, C=+3.
@@ -90,6 +446,22 @@ local function startSpellcardVisuals(v)
 	v.spellNameBarLength = (sc and #(sc.bytes or {}) * 15 / 2 + 16) or 0
 	v.spellNameVM = Anm.NewVM("text", 7)
 	v.spellEnded = false
+	v.spellNameId = sc and sc.id or id
+	v.spellNameJp = sc and sc.name or name
+	v.spellDeclAge = 0
+	v.spellDeclFresh = true
+	v.spellDeclActive = true
+	v.spellBannerRefX = nil
+	if v.spellNameVM and v.spellNameCell then
+		local posX = v.spellNameVM.posX or 256
+		local cw = v.spellNameCell.w or 0
+		local len = v.spellNameBarLength or 0
+		local nameLeft = posX + 128 - cw
+		local barCX = posX + 128 - len * 16 / 15 / 2
+		local minX = math.min(nameLeft, barCX - len / 2)
+		local maxX = math.max(posX + 128, barCX + len / 2)
+		v.spellBannerRefX = (minX + maxX) / 2
+	end
 	local fileKey, localId = stageFaceSprite(sprite, v.faceAKey)
 	local faceKeys = v.faceCharKeys or characterFaceKeys()
 	v.spellPortraitVM = Anm.NewVM(faceKeys[1], 3)
@@ -118,6 +490,12 @@ local function startBombVisuals(v)
 	v.bombNameBarLength = 0
 	v.bombNameVM = nil
 	v.bombPortraitVM = nil
+	v.bombNameId = entry and entry.id or nil
+	v.bombNameJp = entry and entry.name or nil
+	v.bombDeclAge = 0
+	v.bombDeclFresh = false
+	v.bombDeclActive = false
+	v.bombBannerRefX = nil
 	if entry then
 		local dlg = E.stageData and E.stageData.dialogue
 		local cells = dlg and dlg.textCells or (E.data and E.data.textCells)
@@ -126,6 +504,19 @@ local function startBombVisuals(v)
 		v.bombNameBytes = entry.bytes
 		v.bombNameBarLength = (#(entry.bytes or {}) * 15 / 2) + 16
 		v.bombNameVM = Anm.NewVM("text", 6)
+		v.bombDeclFresh = true
+		v.bombDeclActive = true
+		if v.bombNameVM and v.bombNameCell then
+			local posX = v.bombNameVM.posX or 192
+			local cw = v.bombNameCell.w or 0
+			local len = v.bombNameBarLength or 0
+			local nameLeft = posX - 128
+			local nameRight = nameLeft + cw
+			local barCX = posX + len * 16 / 15 / 2 - 128 - 16
+			local minX = math.min(nameLeft, barCX - len / 2)
+			local maxX = math.max(nameRight, barCX + len / 2)
+			v.bombBannerRefX = (minX + maxX) / 2
+		end
 	end
 	-- Script 1 lives in the character face A sheet; the source then overrides
 	-- the active sprite with face A/B sprite 1 before the first draw.
@@ -175,12 +566,16 @@ local function startDialogueState(v, scriptId)
 		v.effectsKey = "effects_alt"
 		v.fxCloudSheet = "fx_cloud_alt"
 	end
+	local sid = E.activeStageId or (E.stageData and E.stageData.id) or 1
 	local d = {
 		active = true, script = scriptId, sim = E.sim, timer = 0, pause = 0,
 		ignoreWait = 0, skippable = true, cursor = 1,
 		faceAKey = v.faceAKey or "face_stage_a",
 		faceKeys = v.faceCharKeys or characterFaceKeys(),
 		lines = {}, portraits = {}, instrs = nil, fallback = true,
+		subStageKey = tostring(sid),
+		subScriptKey = scriptId ~= nil and tostring(scriptId) or nil,
+		subKey = nil, subBaseKey = nil, subAge = 0, subFresh = false,
 	}
 	local dlg = E.stageData and E.stageData.dialogue
 	if scriptId ~= nil and dlg and dlg.scripts and dlg.scripts[scriptId] then
@@ -205,12 +600,20 @@ local function syncDialogueState(v)
 		end
 	elseif d and d.active then
 		d.active = false
+		hideSubtitleOverlay()
 	end
 end
 
 local function stepDialogueState(v)
 	local d = v.dialogue
 	if not d or not d.active then return end
+	if d.finished then hideSubtitleOverlay() return end
+	-- Subtitle delay runs on the fixed 60 Hz dialogue clock (one step per
+	-- game tick while playing, frozen on pause); a new text instruction below
+	-- resets it to 0 and marks the line fresh so the first drawn frame stays
+	-- at age 0 even if several 60 Hz dialogue ticks are processed in one
+	-- OnUpdate frame.
+	if not d.subFresh then d.subAge = (d.subAge or 0) + 1 end
 	for i = 1, 2 do
 		local ln = d.lines[i]
 		if ln then
@@ -233,6 +636,7 @@ local function stepDialogueState(v)
 		if op == 0 then -- MSGDELETE
 			d.active = false
 			d.finished = true
+			hideSubtitleOverlay()
 			if E.sim.msgActive then
 				SU.advanceDialogue()
 			end
@@ -256,6 +660,21 @@ local function stepDialogueState(v)
 			if op == 3 and lineIdx == 0 then d.lines[2] = nil end
 			d.lines[lineIdx + 1] = { cell = ins.cell, text = ins.text, age = 0, alpha = 0, color = a[1] }
 			d.lastLineT, d.lastLineIdx = ins.t, lineIdx
+			-- Translation block key for this text instruction (presentation
+			-- only): every newly visible Japanese line restarts the delay.
+			if T.Subtitles and T.Subtitles.BlockKeyAt then
+				local key = T.Subtitles.BlockKeyAt(instrs, d.cursor)
+				d.subKey = key
+				d.subBaseKey = nil
+				if type(key) == "string" then
+					local tt, ord = key:match("^(%d+)_(%d+)$")
+					if tt and tonumber(ord) and tonumber(ord) > 0 then
+						d.subBaseKey = tt .. "_0"
+					end
+				end
+				d.subAge = 0
+				d.subFresh = true
+			end
 			d.cursor = d.cursor + 1
 		elseif op == 4 then -- WAIT
 			local wait = floor(a[1] or 0)
@@ -299,6 +718,7 @@ local function drawDialogueState(v)
 	local d = v.dialogue
 	local show = E.sim and E.sim.msgActive and d and d.active and not d.finished
 	if not show then
+		hideSubtitleOverlay()
 		if SU.dialogueUiShown then
 			if SU.dialogueBoxShown then
 				SU.dialogueBoxShown = false
@@ -330,6 +750,7 @@ local function drawDialogueState(v)
 		end
 	end
 	if d.fallback then
+		hideSubtitleOverlay()
 		if E.dialogueText then
 			if not SU.dialogueTextShown then
 				SU.dialogueTextShown = true
@@ -382,8 +803,13 @@ local function drawDialogueState(v)
 			end
 		end
 	end
+	updateSubtitleOverlay(v, d, dl)
+	-- First drawn frame of a new JP line is the delay reference tick (age 0).
+	if d.subFresh then d.subFresh = false end
 end
 local function hideDialogue()
+	hideSubtitleOverlay()
+	SU.hideNameSubtitleOverlays()
 	if SU.dialogueUiShown then
 		if SU.dialogueBoxShown then
 			SU.dialogueBoxShown = false

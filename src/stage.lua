@@ -8,7 +8,7 @@ T.Stage1 = S1
 
 local PACK_NAME = "FlightpathTouhou_Data"
 S1.MIN_PACK_SCHEMA = 2
-S1.MIN_PACK_VERSION = "0.8.4"
+S1.MIN_PACK_VERSION = "0.8.7"
 local FRAME_W, FRAME_H = 700, 490
 local CELL_W, CELL_H, SHEET_SIZE = 128, 140, 112
 local GRID_COLS = 5

@@ -866,48 +866,72 @@ local function stage1Command(message)
 		end
 	elseif cmd == "ending" or cmd == "endings" then
 		if not T.Play or not T.Play.OpenEnding then T.Print("Play window module is not loaded.") return end
-		local sub = (rawArg:match("^%s*(%S*)") or ""):lower()
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		rest = (rest or ""):match("^%s*(.-)%s*$")
 		local function endingStatus()
 			local s6 = T.Settings and T.Settings.GetEndingUnlocked and T.Settings.GetEndingUnlocked("stage6")
 			local ex = T.Settings and T.Settings.GetEndingUnlocked and T.Settings.GetEndingUnlocked("extra")
 			T.Print("Endings: Stage 6 " .. (s6 and "unlocked" or "locked") ..
-				" (clear Stage 6)  -  Extra " .. (ex and "unlocked" or "locked") .. " (clear Stage 7/Extra)")
+				" (clear Stage 6)  -  Extra " .. (ex and "unlocked" or "locked") ..
+				" (clear Stage 7/Extra; original Extra clear has no ending file)")
 		end
 		if sub == "" then
 			endingStatus()
 			if T.Play.OpenEnding() then
 				local st = T.Play._GetEndingState()
-				T.Print("Ending opened: " .. tostring(st.kind) .. " (page " .. tostring(st.page) .. " of " .. tostring(st.pageCount) .. ").")
+				T.Print("Ending list opened: " .. tostring(st.file) .. " (" .. tostring(st.index) .. " of " .. tostring(st.pageCount) .. ").")
 			else
-				T.Print("Could not open an ending.")
+				T.Print("Could not open the ending list.")
 			end
 		elseif sub == "list" then
 			endingStatus()
-		elseif sub == "stage6" or sub == "extra" then
-			if T.Play.OpenEnding(sub) then
-				T.Print("Ending opened: " .. sub .. ".")
+		elseif sub == "stage6" then
+			if T.Play.OpenEnding("stage6") then
+				local st = T.Play._GetEndingState()
+				local pl = st.player or {}
+				T.Print("Ending started: " .. tostring(pl.file or "?") .. ".")
 			else
-				T.Print("Could not open ending '" .. sub .. "'.")
+				T.Print("Could not start the Stage 6 ending.")
+			end
+		elseif sub == "extra" then
+			if T.Play.OpenEnding("extra") then
+				T.Print("Extra clear has no ending file in the original game (result screen only); opened the ending list.")
+			else
+				T.Print("Could not open the ending list.")
+			end
+		elseif sub == "play" or sub == "start" then
+			local fid = rest:lower()
+			if T.Play.PlayEndingFile(fid, { returnPanel = false }) then
+				T.Print("Ending started: " .. fid .. ".")
+			else
+				T.Print("Could not play ending '" .. fid .. "' (use end00, end00b, end01, end10, end10b, end11 or staff00).")
 			end
 		elseif sub == "next" then
 			if T.Play.NextEndingPage() then
 				local st = T.Play._GetEndingState()
-				T.Print("Ending page " .. tostring(st.page) .. " of " .. tostring(st.pageCount) .. ".")
+				T.Print("Ending selected: " .. tostring(st.file) .. " (" .. tostring(st.index) .. " of " .. tostring(st.pageCount) .. ").")
 			else
-				T.Print("Already on the last ending page (or no ending is open).")
+				T.Print("Already on the last ending (or the ending list is not open).")
 			end
 		elseif sub == "prev" or sub == "previous" then
 			if T.Play.PrevEndingPage() then
 				local st = T.Play._GetEndingState()
-				T.Print("Ending page " .. tostring(st.page) .. " of " .. tostring(st.pageCount) .. ".")
+				T.Print("Ending selected: " .. tostring(st.file) .. " (" .. tostring(st.index) .. " of " .. tostring(st.pageCount) .. ").")
 			else
-				T.Print("Already on the first ending page (or no ending is open).")
+				T.Print("Already on the first ending (or the ending list is not open).")
 			end
-		elseif sub == "close" or sub == "back" then
+		elseif sub == "close" or sub == "back" or sub == "stop" then
 			T.Play.CloseEnding()
 			T.Print("Ending closed.")
+		elseif T.Ending and T.Ending.FILE_INFO and T.Ending.FILE_INFO[sub] then
+			if T.Play.PlayEndingFile(sub, { returnPanel = false }) then
+				T.Print("Ending started: " .. sub .. ".")
+			else
+				T.Print("Could not play ending '" .. sub .. "'.")
+			end
 		else
-			T.Print("usage: /fpttouhou ending [stage6|extra|list|next|prev|close]")
+			T.Print("usage: /fpttouhou ending [list|stage6|extra|play <end00..end11|staff00>|next|prev|close]")
 		end
 	elseif cmd == "autoopen" or cmd == "autoclose" then
 		if not T.Flight then T.Print("Flight integration module is not loaded.") return end
@@ -942,6 +966,185 @@ local function stage1Command(message)
 			T.Print(cmd .. ": " .. (current and "on" or "off"))
 		else
 			T.Print("usage: /fpttouhou " .. cmd .. " on|off")
+		end
+	elseif cmd == "gamepad" or cmd == "pad" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		rest = rest or ""
+		local function printGamepadStatus()
+			T.Print("gamepad: " .. (T.Settings.GetGamepad() and "on" or "off") ..
+				string.format("  deadzone: %.2f", T.Settings.GetGamepadDeadzone()) ..
+				"  rumble: " .. (T.Settings.GetGamepadRumble() and "on" or "off") ..
+				string.format(" (%.2f, Low)", T.Settings.GetGamepadRumbleIntensity()))
+			local lines = (T.Gamepad and T.Gamepad.FormatStatus
+				and T.Gamepad.FormatStatus(T.Settings.GetGamepadDeadzone()))
+				or { "gamepad status: C_GamePad=unknown (gamepad module not loaded)" }
+			for i = 1, #lines do T.Print(lines[i]) end
+		end
+		if sub == "" or sub == "status" then
+			printGamepadStatus()
+		elseif sub == "rumble" then
+			local rsub, rrest = rest:lower():match("^%s*(%S*)%s*(.-)%s*$")
+			rsub = rsub or ""
+			if rsub == "" or rsub == "status" then
+				T.Print("gamepad rumble: " .. (T.Settings.GetGamepadRumble() and "on" or "off") ..
+					string.format("  intensity: %.2f  channel: Low  interval: %.1fs",
+						T.Settings.GetGamepadRumbleIntensity(), T.Gamepad.RUMBLE_INTERVAL or 0.6))
+			elseif rsub == "on" or rsub == "off" or rsub == "toggle" then
+				local value
+				if rsub == "toggle" then value = T.Settings.ToggleGamepadRumble()
+				else value = T.Settings.SetGamepadRumble(rsub == "on") end
+				if not value and T.Play and T.Play.StopRumble then T.Play.StopRumble() end
+				if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+				T.Print("gamepad rumble: " .. (value and "on" or "off"))
+			elseif rsub == "intensity" or rsub == "level" then
+				local v = tonumber(rrest)
+				local set = v and T.Settings.SetGamepadRumbleIntensity(v)
+				if not set then
+					T.Print("usage: /fpttouhou gamepad rumble intensity <0.05-1.0>")
+					return
+				end
+				if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+				T.Print(string.format("gamepad rumble intensity: %.2f", set))
+			else
+				T.Print("usage: /fpttouhou gamepad rumble [on|off|toggle|status|intensity <0.05-1.0>]")
+			end
+		elseif sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.ToggleGamepad() else value = T.Settings.SetGamepad(sub == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("gamepad: " .. (value and "on" or "off"))
+		elseif sub == "deadzone" or sub == "dz" then
+			local v = tonumber(rest)
+			local set = v and T.Settings.SetGamepadDeadzone(v)
+			if not set then
+				T.Print("usage: /fpttouhou gamepad deadzone <0.10-0.80>")
+				return
+			end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print(string.format("gamepad deadzone: %.2f", set))
+		elseif sub == "enable" then
+			local ok = false
+			local cvar = rawget(_G, "C_CVar")
+			local fn = cvar and cvar.SetCVar
+			if type(fn) == "function" then
+				local okCall, res = pcall(fn, "GamePadEnable", "1")
+				ok = okCall and res ~= false
+			end
+			if not ok then
+				local gfn = rawget(_G, "SetCVar")
+				if type(gfn) == "function" and gfn ~= fn then
+					local okCall, res = pcall(gfn, "GamePadEnable", "1")
+					ok = okCall and res ~= false
+				end
+			end
+			if ok then
+				T.Print("gamepad enable: set GamePadEnable=1. WoW: Forever may need a UI reload (or client restart) before C_GamePad reports enabled.")
+			else
+				T.Print("gamepad enable: could not set GamePadEnable cvar; enable Gamepad in WoW's Options and reload the UI if needed.")
+			end
+		else
+			T.Print("usage: /fpttouhou gamepad [on|off|toggle|status|deadzone <0.10-0.80>|rumble ...|enable]")
+		end
+	elseif cmd == "locale" or cmd == "subtitles" or cmd == "subtitle" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local data = T.Stage1 and T.Stage1.LoadPack and T.Stage1.LoadPack() or nil
+		local tr = data and data.translations
+		local avail = (T.Subtitles and T.Subtitles.AvailableLocales(tr)) or {}
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		rest = rest or ""
+		local function localesText()
+			if #avail == 0 then return "none (data pack has no translations)" end
+			return table.concat(avail, ", ")
+		end
+		local function currentLocale()
+			if #avail == 0 then return "off" end
+			return T.Settings.GetLocale()
+		end
+		local function printSubtitleStatus()
+			local cur = currentLocale()
+			T.Print("subtitles: " .. (cur ~= "off" and "on" or "off") ..
+				"  locale: " .. cur ..
+				string.format("  delay: %.2fs", T.Settings.GetSubtitleDelay()) ..
+				"  available: " .. localesText())
+		end
+		local function setSubtitleEnabled(mode)
+			local ok, err
+			if mode == "toggle" then
+				ok, err = T.Settings.ToggleSubtitles()
+			else
+				ok, err = T.Settings.SetSubtitlesEnabled(mode == "on")
+			end
+			if not ok then
+				T.Print("subtitles: " .. tostring(err or "unavailable"))
+				return
+			end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			local cur = currentLocale()
+			T.Print("subtitles: " .. (cur ~= "off" and "on" or "off") .. "  locale: " .. cur)
+		end
+		local function setSubtitleDelayValue(text)
+			local v = tonumber(text)
+			local set = v and T.Settings.SetSubtitleDelay(v)
+			if not set and set ~= 0 then
+				T.Print("usage: /fpttouhou subtitle delay <0.0-3.0>")
+				return
+			end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print(string.format("subtitle delay: %.2fs", set))
+		end
+		local function selectLocale(code)
+			if code == "off" then
+				T.Settings.SetLocale("off")
+				if T.Settings.Ensure then T.Settings.Ensure() end
+				if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+				T.Print("locale: off (subtitles disabled)")
+				return
+			end
+			if #avail == 0 then
+				T.Print("locale: no translations in pack (available: " .. localesText() .. ")")
+				return
+			end
+			local ok, res = T.Settings.SetLocale(code)
+			if not ok then
+				local msg = res or ("locale not available in pack: " .. code)
+				T.Print("locale: " .. msg .. "  (available: " .. localesText() .. ")")
+				return
+			end
+			T.Print("locale: " .. tostring(res))
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+		end
+		if cmd == "locale" then
+			if sub == "" or sub == "list" then
+				T.Print("locales in pack: " .. localesText() .. "  current: " .. currentLocale())
+			else
+				selectLocale(sub)
+			end
+		elseif cmd == "subtitles" then
+			if sub == "" or sub == "status" then
+				printSubtitleStatus()
+			elseif sub == "on" or sub == "off" or sub == "toggle" then
+				setSubtitleEnabled(sub)
+			elseif sub == "delay" then
+				setSubtitleDelayValue(rest)
+			else
+				T.Print("usage: /fpttouhou subtitle [on|off|toggle|status|delay <0.0-3.0>]")
+			end
+		else
+			-- Singular "subtitle" alias: status/toggle/delay plus locale shortcuts.
+			if sub == "" or sub == "status" then
+				printSubtitleStatus()
+			elseif sub == "on" or sub == "off" or sub == "toggle" then
+				setSubtitleEnabled(sub)
+			elseif sub == "delay" then
+				setSubtitleDelayValue(rest)
+			elseif sub == "list" then
+				T.Print("locales in pack: " .. localesText() .. "  current: " .. currentLocale())
+			else
+				selectLocale(sub)
+			end
 		end
 	elseif cmd == "fps" then
 		if not T.Settings then T.Print("Settings module is not loaded.") return end
@@ -1085,10 +1288,36 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou shareboard [on|off|toggle|status]")
 		end
+	elseif cmd == "savewarn" then
+		if not T.Settings or not T.SaveWarn then T.Print("Settings/save warning module is not loaded.") return end
+		local sub, rest = rawArg:match("^%s*(%S*)%s*(.-)%s*$")
+		sub = (sub or ""):lower()
+		rest = rest or ""
+		if sub == "" or sub == "status" then
+			local lines = T.SaveWarn.StatusLines()
+			for i = 1, #lines do T.Print(lines[i]) end
+		elseif sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.ToggleSaveWarn() else value = T.Settings.SetSaveWarn(sub == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			if T.Play and T.Play.RefreshSaveWarnMarker then T.Play.RefreshSaveWarnMarker() end
+			T.Print("save warnings: " .. (value and "on" or "off"))
+		elseif sub == "limit" then
+			local kb = tonumber(rest)
+			local set = kb and T.Settings.SetSaveWarnLimitKB(kb)
+			if not set then
+				T.Print("usage: /fpttouhou savewarn limit <32-4096>")
+				return
+			end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print(string.format("save warnings limit: %d KB", set))
+		else
+			T.Print("usage: /fpttouhou savewarn [on|off|toggle|status|limit <32-4096>]")
+		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen, fullscreen chat toast, leaderboard sharing and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen, fullscreen chat toast, gamepad, subtitles, save warnings, leaderboard sharing and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1335,15 +1564,22 @@ local function stage1Command(message)
 		T.Print("/fpttouhou loginopen [on|off|toggle] - open the play window automatically at game start/login (default on)")
 		T.Print("/fpttouhou music on|off - toggle stage/boss BGM (also in the Settings panel)")
 		T.Print("/fpttouhou musicroom [list|play N|stop] - open the music room or play one of the 14 stage/boss tracks (also /fpttouhou music room)")
-		T.Print("/fpttouhou ending [stage6|extra|list|next|prev|close] - list/open endings (unlocked by Stage 6 and Stage 7/Extra clears)")
+		T.Print("/fpttouhou ending [list|stage6|extra|play <end00..end11|staff00>|next|prev|close] - real ending list/playback (endings from your own game copy)")
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
+		T.Print("/fpttouhou gamepad [on|off|toggle|status] - native WoW gamepad controls (default on); status dumps C_GamePad/device/button names/sticks")
+		T.Print("/fpttouhou gamepad deadzone <0.10-0.80> - left-stick deadzone (default 0.35)")
+		T.Print("/fpttouhou gamepad rumble [on|off|toggle|status|intensity <0.05-1.0>] - small Low-channel rumble while shooting (default on, 0.20)")
+		T.Print("/fpttouhou gamepad enable - set the client GamePadEnable cvar to 1 (explicit command only; may need a UI reload)")
+		T.Print("/fpttouhou locale [list|off|<code>] - list or select the dialogue translation overlay locale from the data pack (also in Settings)")
+		T.Print("/fpttouhou subtitle [on|off|toggle|status|delay <0.0-3.0>] - toggle/delay the localized subtitle overlay (default delay 0.40s)")
 		T.Print("/fpttouhou fullscreen [on|off|toggle|status] - fullscreen play window filling UIParent with aspect-preserving letterbox bars (also in the Settings panel)")
 		T.Print("/fpttouhou chatfullscreen [on|off|toggle|status] - compact fading chat toast while fullscreen (default on)")
 		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
 		T.Print("/fpttouhou board [guild|server|campaign|status|watch [row]|fetch [row]|cancel] - open the in-game leaderboard panel (Guild/Server tabs incl. Campaign board), watch/fetch/cancel an entry's replay to verify its score, or print status; no backend, cached peers only")
 		T.Print("/fpttouhou shareboard [on|off|toggle|status] - opt in/out of broadcasting your best scores and answering leaderboard requests (also in Settings)")
-		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + leaderboard sharing + key remap)")
+		T.Print("/fpttouhou savewarn [on|off|toggle|status|limit <32-4096>] - SavedVariables data-loss warnings (default on, 256 KB limit; status shows dirty flag, size estimate and counts)")
+		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + gamepad + subtitles + save warnings + leaderboard sharing + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")
 		T.Print("/fpttouhou slots [list|new [name]|select N|rename N [name]|delete N|clear [N]|panel] - manage named run-save slots (also /fpttouhou slots panel)")
@@ -1396,10 +1632,13 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 	if event == "ADDON_LOADED" then
 		local name = ...
 		if name ~= ADDON_NAME then return end
+		if T.SaveWarn and T.SaveWarn.BeginBoot then T.SaveWarn.BeginBoot() end
 		ensureDB()
 		-- A pending auto-low-graphics snapshot can survive a /reload or crash;
 		-- restore the saved originals before anything can lower them again.
 		if T.Settings and T.Settings.RestorePendingLowGraphics then T.Settings.RestorePendingLowGraphics() end
+		-- Persisted data starts clean at boot; subsequent mutations mark dirty.
+		if T.SaveWarn and T.SaveWarn.Reset then T.SaveWarn.Reset() end
 		initialized = true
 		if T.Flight and T.Flight.Init then T.Flight.Init() end
 	elseif event == "PLAYER_LOGIN" then
@@ -1416,6 +1655,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
 			refreshLabels(true)
 		end
 		if T.Settings and T.Settings.RestoreLowGraphics then T.Settings.RestoreLowGraphics() end
+		if T.Play and T.Play.StopRumble then T.Play.StopRumble() end
 		if T.Leaderboard and T.Leaderboard.OnLogout then T.Leaderboard.OnLogout() end
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if Bench.IsRunning() then

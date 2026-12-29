@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play = env.T, env.T.Play
-H.eq(T.VERSION, "1.2.1", "addon version")
+H.eq(T.VERSION, "1.5.4", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local MAIN_KEYS = {
@@ -122,15 +122,19 @@ H.check(not before.endingCard, "View Ending hidden on stage menu")
 H.check(Play.OpenSettings(), "open settings")
 local sb = Play._GetSettingsButtons()
 local panels = Play._GetSubmenuPanels()
+H.check(sb.gamepadRumble ~= nil, "settings has Rumble toggle row")
+H.eq(sb.gamepadRumble.label:GetText(), "Rumble: On", "Rumble toggle label default On")
+H.check(sb.saveWarn ~= nil, "settings has Save warnings toggle row")
+H.eq(sb.saveWarn.label:GetText(), "Save warnings: On", "Save warnings toggle label default On")
 assertMainHidden("settings")
 H.check(not Play.IsReplaysOpen() and not Play.IsMusicRoomOpen() and not Play.IsEndingOpen(),
 	"opening settings closes other submenus")
 checkPanel("settings", panels.settings,
-	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.openOnLogin, sb.showFps, sb.autoLowGfx, sb.playFullscreen, sb.showChatFullscreen, sb.shareLeaderboard, sb.resetKeys, sb.back },
+	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.openOnLogin, sb.showFps, sb.autoLowGfx, sb.playFullscreen, sb.showChatFullscreen, sb.gamepad, sb.gamepadRumble, sb.subtitles, sb.saveWarn, sb.shareLeaderboard, sb.resetKeys, sb.back },
 	{
-		function() return centeredRect(sb.keyPrev("up"), 20) end,
-		function() return centeredRect(sb.keyNext("pause"), 20) end,
-		function() return centeredRect({ points = sb.keyValue("left").points, w = 86, h = 18 }) end,
+		function() return centeredRect(sb.keyPrev("up"), 16) end,
+		function() return centeredRect(sb.keyNext("pause"), 16) end,
+		function() return centeredRect({ points = sb.keyValue("left").points, w = 86, h = 16 }) end,
 		function() return centeredRect(sb.title, 22) end,
 	})
 sb.back:Click()
@@ -168,11 +172,11 @@ H.check(not Play.IsMusicRoomOpen(), "Back closes music room")
 assertRestored(before, "after closing music room with Back")
 
 -- Ending
-H.check(Play.OpenEnding("stage6"), "open ending")
+H.check(Play.OpenEnding(), "open ending list")
 local eb = Play._GetEndingButtons()
 assertMainHidden("ending")
 checkPanel("ending", panels.ending,
-	{ eb.prev, eb.next, eb.back },
+	{ eb.prev, eb.next, eb.play, eb.back },
 	{
 		function() return centeredRect(eb.title, 22) end,
 		function() return centeredRect(eb.pageTitle, 22) end,
@@ -273,7 +277,7 @@ env.runUntil(function() return Play._GetPhase() ~= "playing" end, 2)
 H.eq(Play._GetPhase(), "clear", "clear phase")
 local beforeClear = snapshotMain()
 H.check(beforeClear.endingCard, "View Ending shown on Stage 6 clear card")
-H.check(Play.OpenEnding("stage6"), "open ending from clear card")
+H.check(Play.OpenEnding(), "open ending list from clear card")
 assertMainHidden("clear+ending")
 Play.CloseEnding()
 assertRestored(beforeClear, "clear card restored after ending")

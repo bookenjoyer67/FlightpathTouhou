@@ -412,7 +412,10 @@ end
 local function persistSelection(key, value)
 	local db = rawget(_G, "FlightpathTouhouDB")
 	if type(db) == "table" and type(db.play) == "table" then
-		db.play[key] = value
+		if db.play[key] ~= value then
+			db.play[key] = value
+			if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("selection") end
+		end
 	end
 end
 
@@ -2853,10 +2856,14 @@ function Play.StopCapture()
 	if frame then frame:EnableKeyboard(false) end
 	capturing = false
 	if SU.releaseMouseInput then SU.releaseMouseInput() end
+	if SU.releaseGamepadInput then SU.releaseGamepadInput() end
+	if SU.stopRumble then SU.stopRumble() end
 	held = {}
 end
 
 function Play.StartCapture()
+	if SU.stopRumble then SU.stopRumble() end
+	if SU.releaseGamepadInput then SU.releaseGamepadInput() end
 	if not frame or not frame.SetPropagateKeyboardInput then return false end
 	local ok = pcall(function() frame:SetPropagateKeyboardInput(false) end)
 	if not ok then return false end
@@ -3067,6 +3074,7 @@ function Play.Pause(reason, saveReason)
 	phase = "paused"
 	Play.StopCapture()
 	accumulator = 0
+	SU.dialogueAccum = 0
 	local sid = stageInfo()
 	local practice = saveState.practice == true
 	local isReplay = saveState.replay == true
@@ -3167,14 +3175,17 @@ function Play.Continue()
 		if rb.scores and type(db) == "table" and type(db.play) == "table" then
 			db.play.scores = rb.scores
 			if T.Scores and T.Scores.Ensure then T.Scores.Ensure(db) end
+			if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("rollback") end
 		end
 		if rb.replays and type(db) == "table" and type(db.play) == "table" then
 			db.play.replays = rb.replays
 			if T.Replay and T.Replay.Ensure then T.Replay.Ensure(db) end
+			if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("rollback") end
 		end
 		if rb.leaderboard and type(db) == "table" and type(db.play) == "table" then
 			db.play.leaderboard = rb.leaderboard
 			if T.Leaderboard and T.Leaderboard.Ensure then T.Leaderboard.Ensure(db) end
+			if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("rollback") end
 		end
 		if rb.highScore ~= nil and sim then sim.highScore = rb.highScore end
 	end
@@ -3323,6 +3334,12 @@ local function onStageClear()
 	end
 	if endingKind then
 		desc = desc .. "\n\nEnding unlocked: click View Ending (or /fpttouhou ending " .. endingKind .. ")."
+		SU.endingUI.availableRoute = {
+			character = activeCharacter, shot = activeShotType,
+			difficulty = selectedDifficultyFor(sid),
+			continues = (sim and sim.continues) or 0,
+			kind = endingKind,
+		}
 	end
 	desc = desc .. SU.scoreResultLines(scoreResult)
 	showCard(title, desc, "Play Again", false, true)
@@ -3652,6 +3669,7 @@ end
 
 function Play.Restart()
 	if not buildUI() then return end
+	if SU.stopEndingPlayback then SU.stopEndingPlayback() end
 	SU.flushPendingBroadcast()
 	SU.abandonVerification("unverified")
 	SU.flushStageLoad()
@@ -3718,6 +3736,7 @@ Play.ToggleSaveSlots = false
 function Play.StartReplay(record, opts)
 	opts = opts or {}
 	if not buildUI() then return false end
+	if SU.stopEndingPlayback then SU.stopEndingPlayback() end
 	SU.flushPendingBroadcast()
 	SU.flushStageLoad()
 	if not (T.Replay and T.Replay.Validate) then return false end
@@ -3878,6 +3897,7 @@ end
 -- channel churn, no pool teardown/recreation and no duplicate sheet refresh.
 SU.switchStageVisible = function(id, pendingPoolJobs)
 	SU.cancelGC()
+	if SU.stopEndingPlayback then SU.stopEndingPlayback() end
 	Play.StopCapture()
 	hideDialogue()
 	if settingsUI.panel then settingsUI.panel:Hide() end
@@ -3946,8 +3966,7 @@ function Play.SetStage(id)
 	local deferLoad = frame ~= nil and phase ~= "hidden"
 	refreshStageData(deferLoad)
 	local pendingPoolJobs = deferLoad and SU.pendingPoolJobs or nil
-	local db = rawget(_G, "FlightpathTouhouDB")
-	if type(db) == "table" and type(db.play) == "table" then db.play.stage = id end
+	persistSelection("stage", id)
 	if frame then
 		if phase ~= "hidden" then
 			SU.switchStageVisible(id, pendingPoolJobs)
@@ -4114,6 +4133,9 @@ end
 
 function Play.Close(saveReason)
 	local persist = saveReason ~= false
+	if SU.stopEndingPlayback and SU.stopEndingPlayback() then
+		if SU.syncMainCardVisibility then SU.syncMainCardVisibility() end
+	end
 	SU.flushPendingBroadcast()
 	if persist then
 		-- Same persistence a pause/close performs: mid-stage checkpoint/run
@@ -4182,6 +4204,10 @@ end
 
 ------------------------------------------------------------------------ input
 function Play.OnKeyDown(key)
+	if SU.endingActive and SU.endingActive() then
+		if SU.endingKeyDown then SU.endingKeyDown(key) end
+		return
+	end
 	if key == "ESCAPE" and not capturing then
 		if Play.IsReplayExportOpen and Play.IsReplayExportOpen() then
 			Play.CloseReplayExportDialog()
@@ -4214,6 +4240,10 @@ function Play.OnKeyDown(key)
 end
 
 function Play.OnKeyUp(key)
+	if SU.endingActive and SU.endingActive() then
+		if SU.endingKeyUp then SU.endingKeyUp(key) end
+		return
+	end
 	held[key] = nil
 end
 
@@ -4232,6 +4262,101 @@ function SU.releaseMouseInput()
 	if held then
 		held[SU.MOUSE_SHOOT_KEY] = nil
 		held[SU.MOUSE_BOMB_KEY] = nil
+	end
+end
+
+-- Native gamepad input gate: persisted setting on, phase playing, play window
+-- shown, no overlay/submenu open (same window/UI gate as mouse input) and not
+-- during replay playback. Does not depend on keyboard capture (the mapped
+-- C_GamePad state is polled on demand).
+function SU.gamepadInputAllowed()
+	if T.Settings and T.Settings.GetGamepad and not T.Settings.GetGamepad() then return false end
+	if phase ~= "playing" then return false end
+	if not frame or not frame:IsShown() then return false end
+	if overlay and overlay:IsShown() then return false end
+	if SU.anySubmenuOpen and SU.anySubmenuOpen() then return false end
+	if replayUI.mode == "play" then return false end
+	return true
+end
+
+function SU.releaseGamepadInput()
+	if T.Gamepad and T.Gamepad.ClearHeld then T.Gamepad.ClearHeld() end
+end
+
+-- Small Low-channel gamepad rumble while the effective shoot input is held
+-- (keyboard, mouse LMB or gamepad). Driven from Play.OnUpdate per frame
+-- (edge/re-arm intervals only, never per simulation tick); stopped on
+-- release/pause/close/hide/disconnect/disabled/non-playing states.
+function SU.stopRumble()
+	if T.Gamepad and T.Gamepad.StopRumble then T.Gamepad.StopRumble() end
+end
+Play.StopRumble = SU.stopRumble
+
+function SU.rumbleEnabledNow()
+	if not T.Settings or not T.Settings.GetGamepadRumble then return false end
+	if not T.Settings.GetGamepadRumble() then return false end
+	if phase ~= "playing" then return false end
+	if not frame or not frame:IsShown() then return false end
+	if overlay and overlay:IsShown() then return false end
+	if SU.anySubmenuOpen and SU.anySubmenuOpen() then return false end
+	return true
+end
+
+function SU.updateRumble(dt, shoot)
+	if not (T.Gamepad and T.Gamepad.UpdateRumble) then return end
+	local enabled = SU.rumbleEnabledNow()
+	local intensity = T.Settings and T.Settings.GetGamepadRumbleIntensity
+		and T.Settings.GetGamepadRumbleIntensity() or 0.2
+	T.Gamepad.UpdateRumble(dt or 0, shoot == true and enabled, enabled, intensity)
+end
+
+function SU.pollGamepadInput()
+	if not SU.gamepadInputAllowed() then
+		SU.releaseGamepadInput()
+		return nil
+	end
+	if not (T.Gamepad and T.Gamepad.Poll) then
+		SU.releaseGamepadInput()
+		return nil
+	end
+	local dz = T.Settings and T.Settings.GetGamepadDeadzone and T.Settings.GetGamepadDeadzone() or 0.35
+	return T.Gamepad.Poll(dz)
+end
+
+-- Gamepad device events registered on the play frame: a disconnect or
+-- active-device drop clears held bits immediately and pauses a live run so
+-- shoot/move cannot stick; config changes invalidate cached button names.
+function Play.OnGamepadEvent(event, a)
+	if event == "GAME_PAD_CONFIGS_CHANGED" then
+		if T.Gamepad and T.Gamepad.InvalidateNames then T.Gamepad.InvalidateNames() end
+		return
+	end
+	if event == "GAME_PAD_ACTIVE_CHANGED" then
+		local active = a
+		SU.stopRumble()
+		SU.releaseGamepadInput()
+		if T.Gamepad and T.Gamepad.ResetState then T.Gamepad.ResetState() end
+		if active == nil or active == false or active == 0 then
+			if phase == "playing" and T.Settings and (not T.Settings.GetGamepad or T.Settings.GetGamepad()) then
+				Play.Pause("interrupted")
+			end
+		end
+		return
+	end
+	if event == "GAME_PAD_DISCONNECTED" then
+		SU.stopRumble()
+		SU.releaseGamepadInput()
+		if T.Gamepad and T.Gamepad.ResetState then T.Gamepad.ResetState() end
+		if phase == "playing" and T.Settings and (not T.Settings.GetGamepad or T.Settings.GetGamepad()) then
+			Play.Pause("interrupted")
+		end
+		return
+	end
+	if event == "GAME_PAD_CONNECTED" then
+		SU.stopRumble()
+		SU.releaseGamepadInput()
+		if T.Gamepad and T.Gamepad.ResetState then T.Gamepad.ResetState() end
+		return
 	end
 end
 
@@ -4272,22 +4397,92 @@ function SU.keyHeld(action)
 	return false
 end
 
-local function buildInput()
+local function buildInput(gp)
+	local padLeft = (gp and gp.left == true) or false
+	local padRight = (gp and gp.right == true) or false
+	local padUp = (gp and gp.up == true) or false
+	local padDown = (gp and gp.down == true) or false
+	local padFocus = (gp and gp.focus == true) or false
+	local padShoot = (gp and gp.shoot == true) or false
+	local padBomb = (gp and gp.bomb == true) or false
 	return {
-		left = SU.keyHeld("left"),
-		right = SU.keyHeld("right"),
-		up = SU.keyHeld("up"),
-		down = SU.keyHeld("down"),
-		focus = SU.keyHeld("focus"),
-		shoot = SU.keyHeld("shoot") or held[SU.MOUSE_SHOOT_KEY] == true,
-		bomb = SU.keyHeld("bomb") or held[SU.MOUSE_BOMB_KEY] == true,
+		left = SU.keyHeld("left") or padLeft,
+		right = SU.keyHeld("right") or padRight,
+		up = SU.keyHeld("up") or padUp,
+		down = SU.keyHeld("down") or padDown,
+		focus = SU.keyHeld("focus") or padFocus,
+		shoot = SU.keyHeld("shoot") or held[SU.MOUSE_SHOOT_KEY] == true or padShoot,
+		bomb = SU.keyHeld("bomb") or held[SU.MOUSE_BOMB_KEY] == true or padBomb,
 	}
 end
 
 ------------------------------------------------------------------------ update loop
+-- Fixed 60 Hz dialogue clock (1.5.4): dialogue scripts, line fade and the
+-- subtitle delay age advance exactly once per 60 Hz tick while playing,
+-- independent of render frame count and frozen on pause/close/replay stop.
+-- This is the same 60 Hz basis used by the visual ticks (spell/bomb) and the
+-- ending playback loop, so all four delayed translation overlays time
+-- identically. Extra Play.Render() calls never advance dialogue timing.
+SU.stepDialogueClock = function(elapsed)
+	if not sim or not sim.msgActive then
+		SU.dialogueAccum = 0
+		return false
+	end
+	local v = visual
+	if (not v or v.sim ~= sim) and SU.ensureVisual then
+		v = SU.ensureVisual()
+	end
+	if not v then return false end
+	elapsed = tonumber(elapsed) or 0
+	if elapsed < 0 then elapsed = 0 end
+	SU.dialogueAccum = (SU.dialogueAccum or 0) + elapsed
+	local steps = 0
+	while SU.dialogueAccum + 1e-9 >= STEP and steps < 4 do
+		SU.dialogueAccum = SU.dialogueAccum - STEP
+		steps = steps + 1
+		syncDialogueState(v)
+		stepDialogueState(v)
+		if not sim.msgActive then break end
+	end
+	if steps >= 4 then SU.dialogueAccum = 0 end
+	return steps > 0
+end
+
 function Play.OnUpdate(elapsed)
+	if T.SaveWarn and T.SaveWarn.dirty then T.SaveWarn.Tick(elapsed) end
+	if SU.endingActive and SU.endingActive() then
+		if SU.stopRumble then SU.stopRumble() end
+		if SU.endingTick then SU.endingTick(elapsed) end
+		return
+	end
+	if not (sim and sim.msgActive and phase == "playing") then
+		SU.dialogueAccum = 0
+	end
 	if held and (held[SU.MOUSE_SHOOT_KEY] or held[SU.MOUSE_BOMB_KEY]) and not SU.mouseInputAllowed() then
 		SU.releaseMouseInput()
+	end
+	local gamepadPoll = nil
+	if phase == "playing" and sim then
+		gamepadPoll = SU.pollGamepadInput()
+		if gamepadPoll then
+			if gamepadPoll.stateLost and gamepadPoll.wasInUse then
+				SU.stopRumble()
+				SU.releaseGamepadInput()
+				Play.Pause("interrupted")
+				return
+			end
+			if sim.msgActive and gamepadPoll.advanceEdge and replayUI.mode ~= "play" then
+				SU.advanceDialogue()
+			elseif gamepadPoll.pauseEdge then
+				SU.stopRumble()
+				SU.releaseGamepadInput()
+				Play.Pause("paused")
+				return
+			end
+		end
+	else
+		SU.stopRumble()
+		SU.releaseGamepadInput()
 	end
 	-- Spread stage-switch pool rebinding across update ticks with bounded
 	-- per-frame work (visible Loading status) instead of one large frame spike.
@@ -4309,6 +4504,7 @@ function Play.OnUpdate(elapsed)
 	-- A long gap means a loading screen, alt-tab or heavy hitch; pause instead
 	-- of letting the player get hit while the window was not being drawn/updated.
 	if elapsed > 0.5 then
+		SU.stopRumble()
 		Play.Pause("interrupted")
 		return
 	end
@@ -4317,16 +4513,20 @@ function Play.OnUpdate(elapsed)
 			sim.msgActive = false
 			sim.msgAdvances = (sim.msgAdvances or 0) + 1
 		else
+			SU.stopRumble()
 			if SU.runTick() >= ((replayUI.record and replayUI.record.ticks) or 0) then
 				finishReplay("End of replay")
 				return
 			end
+			SU.stepDialogueClock(elapsed)
 			Play.Render()
 			refreshFooter()
 			return
 		end
 	end
 	if sim.msgActive then
+		SU.stopRumble()
+		SU.stepDialogueClock(elapsed)
 		Play.Render()
 		refreshFooter()
 		return
@@ -4339,7 +4539,7 @@ function Play.OnUpdate(elapsed)
 		if replayUI.mode == "play" and T.Replay and replayUI.player then
 			input = T.Replay.InputAt(replayUI.player, runTick)
 		else
-			input = buildInput()
+			input = buildInput(gamepadPoll)
 			if replayUI.mode == "record" and T.Replay and replayUI.recorder then
 				T.Replay.RecordInput(replayUI.recorder, runTick, T.Replay.EncodeInput(input))
 			end
@@ -4418,6 +4618,11 @@ function Play.OnUpdate(elapsed)
 	end
 	if steps >= 4 then accumulator = 0 end
 	if sim and sim.stageResultsFinished == 1 then sim:applyStageResultsBonus() end
+	if phase == "playing" and sim then
+		SU.updateRumble(elapsed, sim.input and sim.input.shoot == true)
+	else
+		SU.stopRumble()
+	end
 	Play.Render()
 	refreshFooter()
 end
@@ -4562,6 +4767,7 @@ local function ensureVisual()
 	visual = v
 	return v
 end
+SU.ensureVisual = ensureVisual
 
 local function applySpawnOffset(vm, tpl, color)
 	color = floor(tonumber(color) or 0)
@@ -5022,6 +5228,9 @@ local function stepVisualTick(v, t)
 		startBombVisuals(v)
 	elseif not bombActive and v.bombActive then
 		v.bombActive = false
+		v.bombDeclActive = false
+		v.bombDeclFresh = false
+		v.bombDeclAge = 0
 		if v.bombNameVM then Anm.Interrupt(v.bombNameVM, 1) end
 	end
 	if v.bombNameVM and not v.bombNameVM.finished then
@@ -5030,28 +5239,49 @@ local function stepVisualTick(v, t)
 	if v.bombPortraitVM and not v.bombPortraitVM.finished then
 		if not startedBomb then Anm.Step(v.bombPortraitVM) end
 	end
-	if v.bombNameVM and v.bombNameVM.finished then v.bombNameVM = nil end
+	if v.bombNameVM and v.bombNameVM.finished then
+		v.bombNameVM = nil
+		v.bombDeclActive = false
+		v.bombDeclFresh = false
+		v.bombDeclAge = 0
+	end
 	if v.bombPortraitVM and v.bombPortraitVM.finished then v.bombPortraitVM = nil end
+	-- Age advances once per 60 Hz visual tick, never on the declaration start
+	-- tick and never before the first rendered frame (fresh flag cleared in
+	-- SU.syncNameSubtitles) so catch-up frames keep the reference tick at 0.
+	if v.bombDeclActive and v.bombNameVM and not v.bombDeclFresh
+		and not startedBomb and not v.bombNameVM.finished then
+		v.bombDeclAge = (v.bombDeclAge or 0) + 1
+	end
 
 	-- Spellcard declaration background (eff01 cloud, UV scroll + 60-tick fade)
 	-- plus the source spellcard portrait and name banner (text.anm script 7,
 	-- face00a script 3 + stage face sprite; Gui::ShowSpellcard/EndEnemySpellcard).
+	local startedSpell = false
 	if (sim.spellcardCount or 0) ~= v.spellCount then
 		v.spellCount = sim.spellcardCount or 0
 		if v.spellCount > 0 then
 			v.spellVM = Anm.NewVM(v.effectsKey or "effects", 0)
 			startSpellcardVisuals(v)
+			startedSpell = true
 		end
 	end
 	if sim.spellcardActive and v.spellVM then
 		Anm.Step(v.spellVM)
 		if v.spellNameVM and not v.spellNameVM.finished then Anm.Step(v.spellNameVM) end
 		if v.spellPortraitVM and not v.spellPortraitVM.finished then Anm.Step(v.spellPortraitVM) end
+		if v.spellDeclActive and v.spellNameVM and not v.spellDeclFresh
+			and not startedSpell and not v.spellNameVM.finished then
+			v.spellDeclAge = (v.spellDeclAge or 0) + 1
+		end
 	else
 		if v.spellVM then v.spellVM = nil end
 		if v.spellNameVM and not v.spellEnded then
 			Anm.Interrupt(v.spellNameVM, 1)
 			v.spellEnded = true
+			v.spellDeclActive = false
+			v.spellDeclFresh = false
+			v.spellDeclAge = 0
 		end
 		if v.spellNameVM and not v.spellNameVM.finished then Anm.Step(v.spellNameVM) end
 		if v.spellPortraitVM and not v.spellPortraitVM.finished then Anm.Step(v.spellPortraitVM) end
@@ -6590,6 +6820,222 @@ function SU.itemFrameEnd(v, combat, poolId, itemStart, itemsLen, itemsN, endCoun
 end
 
 ------------------------------------------------------------------------ rendering
+-- Compact-layout declaration banner geometry + drawing (1.5.3). The source
+-- VMs keep their source coordinates/animation; in the compact fullscreen
+-- overlay layout the whole bar+name group is mapped (scaled down only when
+-- needed) into the uncovered playfield strip via SU.fitTextGroup, and the
+-- portrait VMs are shifted/clamped into the same uncovered area.
+SU.updateBannerLayout = function(v, isSpell)
+	local layout
+	if isSpell then layout = v.spellBannerLayout else layout = v.bombBannerLayout end
+	if not layout then
+		layout = {
+			valid = false, active = false, scale = 1,
+			name = { x = 0, y = 0, w = 0, h = 0 },
+			bar = { x = 0, y = 0, w = 0, h = 0 },
+			union = { x = 0, y = 0, w = 0, h = 0 },
+			portrait = { x = 0, y = 0, w = 0, h = 0, cx = 0, cy = 0,
+				scale = 1, active = false, valid = false },
+			_fit = {},
+			barCenterX = 0, barCenterY = 0,
+			nameScaleX = 0, barScaleX = 0, barScaleY = 0,
+		}
+		if isSpell then v.spellBannerLayout = layout else v.bombBannerLayout = layout end
+	end
+	layout.valid = false
+	layout.active = false
+	layout.scale = 1
+	local area = SU.textAreaLayout
+	local vm, cell, len, bgVM
+	if isSpell then
+		vm, cell = v.spellNameVM, v.spellNameCell
+		len = v.spellNameBarLength or 0
+		bgVM = v.spellBgVM
+	else
+		vm, cell = v.bombNameVM, v.bombNameCell
+		len = v.bombNameBarLength or 0
+		bgVM = v.bombBgVM
+	end
+	if vm and cell then
+		local sx, sy = vm.scaleX, vm.scaleY
+		local nw, nh = cell.w * sx, cell.h * sy
+		local bgScaleX = len / 14
+		local bgScaleY = (bgVM and bgVM.scaleY) or 1
+		local bgPosX, nleft
+		if bgVM then
+			if isSpell then
+				bgVM.posX = vm.posX + 128 - len * 16 / 15 / 2
+			else
+				bgVM.posX = vm.posX + len * 16 / 15 / 2 - 128 - 16
+			end
+			bgVM.posY = vm.posY
+			bgVM.scaleX = bgScaleX
+			bgPosX = bgVM.posX
+		elseif isSpell then
+			bgPosX = vm.posX + 128 - len * 16 / 15 / 2
+		else
+			bgPosX = vm.posX + len * 16 / 15 / 2 - 128 - 16
+		end
+		if isSpell then
+			nleft = vm.posX + 128 * sx - nw
+		else
+			nleft = vm.posX - 128 * sx
+		end
+		local ntop = vm.posY - nh / 2
+		local bw, bh = 14 * bgScaleX, 16 * bgScaleY
+		local bleft, btop = bgPosX - bw / 2, vm.posY - bh / 2
+		local ul, ur = min(nleft, bleft), max(nleft + nw, bleft + bw)
+		local ut, ub = min(ntop, btop), max(ntop + nh, btop + bh)
+		local refX
+		if isSpell then refX = v.spellBannerRefX else refX = v.bombBannerRefX end
+		local fit = SU.fitTextGroup(area, ul, ut, ur, ub, refX, layout._fit)
+		local name, bar, uni = layout.name, layout.bar, layout.union
+		if fit.active then
+			local k, cx, cy, scx, scy = fit.scale, fit.cx, fit.cy, fit.srcCX, fit.srcCY
+			name.x = cx + k * (nleft - scx)
+			name.y = cy + k * (ntop - scy)
+			name.w, name.h = nw * k, nh * k
+			bar.x = cx + k * (bleft - scx)
+			bar.y = cy + k * (btop - scy)
+			bar.w, bar.h = bw * k, bh * k
+			uni.x = cx + k * (ul - scx)
+			uni.y = cy + k * (ut - scy)
+			uni.w, uni.h = (ur - ul) * k, (ub - ut) * k
+		else
+			name.x, name.y, name.w, name.h = nleft, ntop, nw, nh
+			bar.x, bar.y, bar.w, bar.h = bleft, btop, bw, bh
+			uni.x, uni.y, uni.w, uni.h = ul, ut, ur - ul, ub - ut
+		end
+		layout.valid = true
+		layout.active = fit.active == true
+		layout.scale = fit.scale
+		layout.nameScaleX = sx * fit.scale
+		layout.barScaleX = bgScaleX * fit.scale
+		layout.barScaleY = bgScaleY * fit.scale
+		layout.barCenterX = bar.x + bar.w / 2
+		layout.barCenterY = bar.y + bar.h / 2
+	end
+	-- Declaration portrait VM: shift/clamp inside the uncovered strip while
+	-- preserving the source VM animation (never hidden under the char card).
+	local pl = layout.portrait
+	pl.valid = false
+	pl.active = false
+	pl.scale = 1
+	pl.x, pl.y, pl.w, pl.h = 0, 0, 0, 0
+	local pvm
+	if isSpell then pvm = v.spellPortraitVM else pvm = v.bombPortraitVM end
+	if pvm and pvm.visible and pvm.sprite then
+		local sw, sh = pvm.sprite.w, pvm.sprite.h
+		local psx, psy = pvm.scaleX or 1, pvm.scaleY or 1
+		local pw, ph = abs(sw * psx), abs(sh * psy)
+		if area and area.active and pw > 0 and ph > 0 then
+			local k = 1
+			if pw > area.w then k = area.w / pw end
+			if ph > area.h then
+				local kh = area.h / ph
+				if kh < k then k = kh end
+			end
+			local settledX = isSpell and 320 or 160
+			local settledW = sw * k
+			local settledLeft = settledX - settledW / 2
+			local settledRight = settledX + settledW / 2
+			local shift = 0
+			if settledRight > area.right then
+				shift = area.x - settledLeft
+			elseif settledLeft < area.x then
+				shift = area.right - settledRight
+			end
+			local mw, mh = pw * k, ph * k
+			local minCX, maxCX = area.x + mw / 2, area.right - mw / 2
+			if maxCX < minCX then
+				minCX = (area.x + area.right) / 2
+				maxCX = minCX
+			end
+			local tcx = pvm.posX + shift
+			if tcx < minCX then tcx = minCX elseif tcx > maxCX then tcx = maxCX end
+			local minCY, maxCY = area.y + mh / 2, area.bottom - mh / 2
+			if maxCY < minCY then
+				minCY = (area.y + area.bottom) / 2
+				maxCY = minCY
+			end
+			local tcy = pvm.posY
+			if tcy < minCY then tcy = minCY elseif tcy > maxCY then tcy = maxCY end
+			pl.active = true
+			pl.scale = k
+			pl.cx, pl.cy = tcx, tcy
+			pl.x, pl.y = tcx - mw / 2, tcy - mh / 2
+			pl.w, pl.h = mw, mh
+			pl.valid = true
+		else
+			local sx0, sy0 = psx, psy
+			local w0, h0 = abs(sw * sx0), abs(sh * sy0)
+			pl.cx, pl.cy = pvm.posX, pvm.posY
+			pl.w, pl.h = w0, h0
+			pl.x = pvm.posX + (pvm.anchorLeft and min(0, sw * sx0) or -w0 / 2)
+			pl.y = pvm.posY + (pvm.anchorTop and min(0, sh * sy0) or -h0 / 2)
+			pl.valid = true
+		end
+	end
+	return layout
+end
+
+SU.drawDeclaration = function(v, isSpell, stats)
+	local layout = SU.updateBannerLayout(v, isSpell)
+	local pvm
+	if isSpell then pvm = v.spellPortraitVM else pvm = v.bombPortraitVM end
+	local pl = layout.portrait
+	if pvm and pvm.visible then
+		if pl.valid and pl.active then
+			local opts = nil
+			if pl.scale ~= 1 then
+				local po = SU.portraitOpts
+				if not po then po = {}; SU.portraitOpts = po end
+				po.scaleX = pl.scale
+				po.scaleY = pl.scale
+				opts = po
+			end
+			drawVM("ui", pvm, pl.cx - PF_X, pl.cy - PF_Y, opts)
+		else
+			drawVM("ui", pvm, pvm.posX - PF_X, pvm.posY - PF_Y, nil)
+		end
+		if isSpell then stats.spellPortrait = true else stats.bombPortrait = true end
+	end
+	local vm, cell, bgVM
+	if isSpell then
+		vm, cell, bgVM = v.spellNameVM, v.spellNameCell, v.spellBgVM
+	else
+		vm, cell, bgVM = v.bombNameVM, v.bombNameCell, v.bombBgVM
+	end
+	if not (vm and vm.visible and cell) then return layout end
+	if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
+		if layout.active then
+			local bo = SU.bannerOpts
+			if not bo then bo = {}; SU.bannerOpts = bo end
+			bo.scaleX = layout.scale
+			bo.scaleY = layout.scale
+			drawVM("text", bgVM, layout.barCenterX - PF_X, layout.barCenterY - PF_Y, bo)
+		else
+			drawVMDef("text", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
+		end
+		if isSpell then stats.spellBar = true else stats.bombBar = true end
+	end
+	local a = vm.a / 255
+	if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
+		local sheets = stageSheets()
+		local sheet, sheetKey = textSheetForCell(sheets, cell)
+		local texW = sheet and sheet.width or SPRITE_SHEET
+		local texH = sheet and sheet.height or SPRITE_SHEET
+		local n = layout.name
+		if n.w > 0 and n.h > 0 then
+			drawRect("text", sheetKey, n.x - PF_X, n.y - PF_Y, n.w, n.h,
+				cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
+				1, 1, 1, a)
+			if isSpell then stats.spellName = true else stats.bombName = true end
+		end
+	end
+	return layout
+end
+
 SU.renderTail = function(v, sim, pl, stats, P, bgInfo, dlgOn)
 	local SU = SU
 	local hudUpdates = 0
@@ -6629,87 +7075,15 @@ SU.renderTail = function(v, sim, pl, stats, P, bgInfo, dlgOn)
 	end
 	stats.collisions = collisionsN
 
-	-- Declaration portraits first, then the source front.anm name-bar
-	-- backgrounds + text banners in Gui::DrawStageElements order:
-	-- playerSpellcardPortrait, enemySpellcardPortrait, bomb background+name,
-	-- enemy spellcard background+name.
-	if v.bombPortraitVM and v.bombPortraitVM.visible then
-		drawVM("ui", v.bombPortraitVM, v.bombPortraitVM.posX - PF_X,
-			v.bombPortraitVM.posY - PF_Y, nil)
-		stats.bombPortrait = true
-	end
-	if v.spellPortraitVM and v.spellPortraitVM.visible then
-		drawVM("ui", v.spellPortraitVM, v.spellPortraitVM.posX - PF_X,
-			v.spellPortraitVM.posY - PF_Y, nil)
-		stats.spellPortrait = true
-	end
-
-	-- Player bomb declaration background + left-aligned name
-	-- (Gui::ShowBombNamePortrait; front.anm script 23 sprite 21 with the
-	-- source pos.x/scaleX override).
-	if v.bombNameVM and v.bombNameVM.visible and v.bombNameCell then
-		local vm = v.bombNameVM
-		local cell = v.bombNameCell
-		local len = v.bombNameBarLength or 0
-		local bgVM = v.bombBgVM
-		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
-			bgVM.posX = vm.posX + len * 16 / 15 / 2 - 128 - 16
-			bgVM.posY = vm.posY
-			bgVM.scaleX = len / 14
-			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
-			stats.bombBar = true
-		end
-		local a = vm.a / 255
-		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
-			local sheets = stageSheets()
-			local sheet, sheetKey = textSheetForCell(sheets, cell)
-			local texW = sheet and sheet.width or SPRITE_SHEET
-			local texH = sheet and sheet.height or SPRITE_SHEET
-			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
-			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
-			local left = cx - 128 * vm.scaleX
-			local top = cy - h / 2
-			if w > 0 and h > 0 then
-				drawRect("ui", sheetKey, left, top, w, h,
-					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
-					1, 1, 1, a)
-				stats.bombName = true
-			end
-		end
-	end
-
-	-- Enemy spellcard background + right-aligned name (Gui::ShowSpellcard;
-	-- front.anm script 24 sprite 22 with the source pos.x/scaleX override).
-	if v.spellNameVM and v.spellNameVM.visible and v.spellNameCell then
-		local vm = v.spellNameVM
-		local cell = v.spellNameCell
-		local len = v.spellNameBarLength or 0
-		local bgVM = v.spellBgVM
-		if bgVM and bgVM.visible and bgVM.sprite and bgVM.spriteFile then
-			bgVM.posX = vm.posX + 128 - len * 16 / 15 / 2
-			bgVM.posY = vm.posY
-			bgVM.scaleX = len / 14
-			drawVMDef("ui", bgVM, bgVM.posX - PF_X, bgVM.posY - PF_Y)
-			stats.spellBar = true
-		end
-		local a = vm.a / 255
-		if a > 0.004 and vm.scaleX > 0.001 and vm.scaleY > 0.001 then
-			local sheets = stageSheets()
-			local sheet, sheetKey = textSheetForCell(sheets, cell)
-			local texW = sheet and sheet.width or SPRITE_SHEET
-			local texH = sheet and sheet.height or SPRITE_SHEET
-			local cx, cy = vm.posX - PF_X, vm.posY - PF_Y
-			local w, h = cell.w * vm.scaleX, cell.h * vm.scaleY
-			local left = cx + 128 * vm.scaleX - w
-			local top = cy - h / 2
-			if w > 0 and h > 0 then
-				drawRect("ui", sheetKey, left, top, w, h,
-					cell.x / texW, cell.y / texH, (cell.x + cell.w) / texW, (cell.y + cell.h) / texH,
-					1, 1, 1, a)
-				stats.spellName = true
-			end
-		end
-	end
+	-- Declaration portraits (uiLayer) then source front.anm name bars +
+	-- names on the dedicated text layer above portraits (Gui::DrawStageElements
+	-- order: bomb portrait/bar/name, enemy spellcard portrait/bar/name). In the
+	-- compact fullscreen overlay layout the whole bar+name group is rebased and
+	-- fitted inside the uncovered playfield strip and the portraits are
+	-- shifted/clamped into that strip.
+	SU.drawDeclaration(v, false, stats)
+	SU.drawDeclaration(v, true, stats)
+	if SU.syncNameSubtitles then SU.syncNameSubtitles(v) end
 
 	-- Dialogue box, portraits and text lines (source GuiImpl::DrawDialogue).
 	if dlgOn or SU.dialogueUiShown then
@@ -6847,6 +7221,10 @@ end
 
 function Play.Render()
 	if not frame or not view then return end
+	if SU.endingActive and SU.endingActive() then
+		if SU.endingRender then SU.endingRender() end
+		return
+	end
 	if not sim or not combat then
 		-- Menu behind the overlay: blank scene with HUD/help hidden.
 		hideTex(hitboxDot)
@@ -6882,8 +7260,9 @@ function Play.Render()
 	local dlg = v.dialogue
 	local dlgOn = sim.msgActive or (dlg and dlg.active)
 	if dlgOn then
+		-- Dialogue script/subtitle ticks are driven at fixed 60 Hz in
+		-- Play.OnUpdate (SU.stepDialogueClock); Render only syncs state.
 		syncDialogueState(v)
-		stepDialogueState(v)
 	end
 	local pl = sim.player
 	local pstate = pl.state
@@ -7745,6 +8124,13 @@ function Play._GetSettingsButtons()
 		fullscreen = settingsUI.buttons.playFullscreen,
 		showChatFullscreen = settingsUI.buttons.showChatFullscreen,
 		chatinfullscreen = settingsUI.buttons.showChatFullscreen,
+		gamepad = settingsUI.buttons.gamepad,
+		gamepadRumble = settingsUI.buttons.gamepadRumble,
+		rumble = settingsUI.buttons.gamepadRumble,
+		subtitles = settingsUI.buttons.subtitles,
+		saveWarn = settingsUI.buttons.saveWarn,
+		savewarn = settingsUI.buttons.saveWarn,
+		saveWarnings = settingsUI.buttons.saveWarn,
 		shareLeaderboard = settingsUI.buttons.shareLeaderboard,
 		shareboard = settingsUI.buttons.shareLeaderboard,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,
@@ -7771,6 +8157,189 @@ function Play._GetMouseState()
 		shootHeld = held[SU.MOUSE_SHOOT_KEY] == true,
 		bombHeld = held[SU.MOUSE_BOMB_KEY] == true,
 		allowed = SU.mouseInputAllowed(),
+	}
+end
+function Play._GetSubtitleState()
+	local st = SU.subtitle or {}
+	local d = visual and visual.dialogue
+	local locale = "off"
+	if T.Settings and T.Settings.GetLocale then locale = T.Settings.GetLocale() end
+	local delay = T.Settings and T.Settings.GetSubtitleDelay and T.Settings.GetSubtitleDelay() or 0.4
+	local frameW, frameH = 0, 0
+	if frame and frame.GetWidth then frameW = frame:GetWidth() or 0 end
+	if frame and frame.GetHeight then frameH = frame:GetHeight() or 0 end
+	return {
+		visible = st.shown == true and SU.subtitleFrame ~= nil and SU.subtitleFrame:IsShown() == true,
+		locale = locale,
+		stageKey = d and d.subStageKey or nil,
+		script = d and d.script or nil,
+		key = d and d.subKey or nil,
+		baseKey = d and d.subBaseKey or nil,
+		age = d and d.subAge or 0,
+		delay = delay,
+		delayTicks = T.Subtitles.DelayTicks(),
+		text = st.text or "",
+		speaker = st.speaker or "",
+		panel = { x = st.panelX or 0, y = st.panelY or 0, w = st.panelW or 0, h = st.panelH or 0 },
+		jp = { x = st.jpX or 0, y = st.jpY or 0, w = st.jpW or 0, h = st.jpH or 0 },
+		layout = d and {
+			x = st.dx, y = st.dy, w = st.dw, h = st.dh,
+			textX = st.textX, textY1 = st.textY1, textY2 = st.textY2,
+			maxTextW = st.maxTextW, shifted = st.shifted,
+		} or nil,
+		frameW = frameW, frameH = frameH,
+		renderedKey = st.renderedKey,
+		renderedLocale = st.renderedLocale,
+	}
+end
+
+function Play._GetSubtitleWidgets()
+	return {
+		frame = SU.subtitleFrame,
+		bg = SU.subtitleBg,
+		speaker = SU.subtitleSpeaker,
+		text = SU.subtitleText,
+	}
+end
+
+function Play._GetSpellSubtitleState()
+	local st = SU.spellSubtitle or {}
+	local v = visual
+	local d = v and v.dialogue
+	local locale = "off"
+	if T.Settings and T.Settings.GetLocale then locale = T.Settings.GetLocale() end
+	local delay = T.Settings and T.Settings.GetSubtitleDelay and T.Settings.GetSubtitleDelay() or 0.4
+	return {
+		visible = st.shown == true and SU.spellSubFrame ~= nil and SU.spellSubFrame:IsShown() == true,
+		locale = st.locale or locale,
+		id = st.id or (v and v.spellNameId),
+		text = st.text or "",
+		speaker = st.speaker or "",
+		age = v and v.spellDeclAge or st.age or 0,
+		delay = delay,
+		delayTicks = T.Subtitles.DelayTicks(),
+		panel = { x = st.panelX or 0, y = st.panelY or 0, w = st.panelW or 0, h = st.panelH or 0 },
+		jp = { x = st.jpX or 0, y = st.jpY or 0, w = st.jpW or 0, h = st.jpH or 0 },
+		renderedId = st.renderedId,
+		renderedLocale = st.renderedLocale,
+	}
+end
+
+function Play._GetSpellSubtitleWidgets()
+	return {
+		frame = SU.spellSubFrame,
+		bg = SU.spellSubBg,
+		speaker = SU.spellSubSpeaker,
+		text = SU.spellSubText,
+	}
+end
+
+function Play._GetBombSubtitleState()
+	local st = SU.bombSubtitle or {}
+	local v = visual
+	local locale = "off"
+	if T.Settings and T.Settings.GetLocale then locale = T.Settings.GetLocale() end
+	local delay = T.Settings and T.Settings.GetSubtitleDelay and T.Settings.GetSubtitleDelay() or 0.4
+	return {
+		visible = st.shown == true and SU.bombSubFrame ~= nil and SU.bombSubFrame:IsShown() == true,
+		locale = st.locale or locale,
+		id = st.id or (v and v.bombNameId),
+		text = st.text or "",
+		speaker = st.speaker or "",
+		age = v and v.bombDeclAge or st.age or 0,
+		delay = delay,
+		delayTicks = T.Subtitles.DelayTicks(),
+		panel = { x = st.panelX or 0, y = st.panelY or 0, w = st.panelW or 0, h = st.panelH or 0 },
+		jp = { x = st.jpX or 0, y = st.jpY or 0, w = st.jpW or 0, h = st.jpH or 0 },
+		renderedId = st.renderedId,
+		renderedLocale = st.renderedLocale,
+	}
+end
+
+function Play._GetBombSubtitleWidgets()
+	return {
+		frame = SU.bombSubFrame,
+		bg = SU.bombSubBg,
+		speaker = SU.bombSubSpeaker,
+		text = SU.bombSubText,
+	}
+end
+
+function Play._GetBannerLayouts()
+	local v = visual
+	return {
+		spell = v and v.spellBannerLayout or nil,
+		bomb = v and v.bombBannerLayout or nil,
+		textArea = SU.textAreaLayout,
+	}
+end
+
+function Play._GetTextLayers()
+	return {
+		portrait = layers.ui,
+		text = layers.text,
+		dialogue = layers.dlg,
+		subtitleFrame = SU.subtitleFrame,
+		spellSubtitleFrame = SU.spellSubFrame,
+		bombSubtitleFrame = SU.bombSubFrame,
+		overlay = overlay,
+		hud = SU.layout.hud,
+		char = SU.layout.char,
+		view = view,
+	}
+end
+
+function Play._GetSaveWarnState()
+	local st = (T.SaveWarn and T.SaveWarn.Status and T.SaveWarn.Status()) or {}
+	st.markerShown = st.markerVisible == true and Play.IsShown() and Play._GetPhase() ~= "hidden"
+	st.statusText = Play._GetStatusText and Play._GetStatusText() or ""
+	return st
+end
+function Play.RefreshSaveWarnMarker()
+	if SU.refreshFooterSafe then SU.refreshFooterSafe() end
+end
+function Play._GetRumbleState()
+	local r = (T.Gamepad and T.Gamepad.rumble) or {}
+	return {
+		active = r.active == true,
+		issued = r.issued == true,
+		timer = r.timer or 0,
+		emits = r.emits or 0,
+		stops = r.stops or 0,
+		intensity = r.intensity or (T.Settings and T.Settings.GetGamepadRumbleIntensity
+			and T.Settings.GetGamepadRumbleIntensity() or 0.2),
+		enabled = SU.rumbleEnabledNow and SU.rumbleEnabledNow() or false,
+		setting = T.Settings and T.Settings.GetGamepadRumble and T.Settings.GetGamepadRumble() or false,
+	}
+end
+
+function Play._GetGamepadState()
+	local l = (T.Gamepad and T.Gamepad.last) or {}
+	local heldBits = {
+		left = l.left == true, right = l.right == true,
+		up = l.up == true, down = l.down == true,
+		shoot = l.shoot == true, bomb = l.bomb == true,
+		focus = l.focus == true, any = l.any == true,
+	}
+	return {
+		allowed = SU.gamepadInputAllowed(),
+		setting = not not (T.Settings and T.Settings.GetGamepad and T.Settings.GetGamepad()),
+		deadzone = (T.Settings and T.Settings.GetGamepadDeadzone and T.Settings.GetGamepadDeadzone()) or 0.35,
+		available = l.available == true,
+		enabled = l.enabled == true,
+		statePresent = l.statePresent == true,
+		stateLost = l.stateLost == true,
+		wasInUse = l.wasInUse == true,
+		deviceID = l.deviceID,
+		name = l.name,
+		stickX = l.stickX or 0, stickY = l.stickY or 0, stickLen = l.stickLen or 0,
+		pauseEdge = l.pauseEdge == true,
+		advanceEdge = l.advanceEdge == true,
+		left = l.left == true, right = l.right == true,
+		up = l.up == true, down = l.down == true,
+		shoot = l.shoot == true, bomb = l.bomb == true, focus = l.focus == true,
+		any = l.any == true,
+		held = heldBits,
 	}
 end
 function Play._GetOverlayTitle() return overlayTitle and overlayTitle:GetText() or "" end
@@ -8244,4 +8813,5 @@ E.showCard = showCard
 E.refreshFooter = refreshFooter
 E.hideDialogue = hideDialogue
 mod = T.StageSaves.install(E)
+mod = T.EndingPlayer.install(E)
 return Play

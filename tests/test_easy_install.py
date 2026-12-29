@@ -865,6 +865,54 @@ class EasyInstallTests(unittest.TestCase):
                     self.assertIn("usage: install_data.py", proc.stdout)
                     self.assertIn("AddOns list", proc.stdout)
 
+    # ------------------------------------------------------------------ translations: stringdefs bombs
+    def test_translation_stringdefs_bomb_names(self):
+        import json
+        extract_data = load_extract_data()
+        sd = {
+            "th06 Bomb Reimu A": 'Spirit Sign "Fantasy Seal"',
+            "th06 Bomb Reimu B": 'Dream Sign "Evil-Sealing Circle"',
+            "th06 Bomb Marisa A": 'Magic Sign "Stardust Reverie"',
+            "th06 Bomb Marisa B": 'Love Sign "Master Spark"',
+            "th06 Stats ReimuA": "Reimu Hakurei (Spirit)",
+            "th07 Bomb Reimu A unfocused": "Not ours",
+        }
+        raw = json.dumps(sd).encode("utf-8")
+        tr, stats = extract_data.parse_translations({"en": {"stringdefs.js": raw}}, {}, [], None)
+        bombs = tr["en"]["bombs"]
+        self.assertEqual(sorted(bombs.keys()), ["0", "1", "2", "3"])
+        self.assertEqual(bombs["0"]["lines"], ['Spirit Sign "Fantasy Seal"'])
+        self.assertEqual(bombs["1"]["lines"], ['Dream Sign "Evil-Sealing Circle"'])
+        self.assertEqual(bombs["2"]["lines"], ['Magic Sign "Stardust Reverie"'])
+        self.assertEqual(bombs["3"]["lines"], ['Love Sign "Master Spark"'])
+        self.assertNotIn("speaker", bombs["0"])
+        self.assertEqual(stats["en"]["bombs"], 4)
+        # Invalid / partial stringdefs still parse only valid th06 bomb keys.
+        tr2, stats2 = extract_data.parse_translations(
+            {"xx": {"stringdefs.js": b"{not json"}, "yy": {"stringdefs.js": b'{"th06 Bomb Reimu A": "Solo"}'}},
+            {}, [], None)
+        self.assertEqual(stats2["xx"]["bombs"], 0)
+        self.assertNotIn("bombs", tr2["xx"])
+        self.assertEqual(tr2["yy"]["bombs"]["0"]["lines"], ["Solo"])
+        self.assertEqual(sorted(tr2["yy"]["bombs"].keys()), ["0"])
+        # Zip collection finds lang_*/stringdefs.js beside th06 jdiffs.
+        with tempfile.TemporaryDirectory() as td:
+            zp = Path(td) / "game.zip"
+            with zipfile.ZipFile(zp, "w") as zf:
+                zf.writestr("Game/thcrap/repos/thpatch/lang_en/stringdefs.js", json.dumps(sd))
+                zf.writestr("Game/thcrap/repos/thpatch/lang_en/th06/spells.js", "{}")
+            found = extract_data._collect_jdiffs_from_zip(zp)
+            self.assertEqual(found["en"]["stringdefs.js"], json.dumps(sd).encode("utf-8"))
+            self.assertEqual(found["en"]["spells.js"], b"{}")
+            # Directory collection finds nested lang_<locale>/stringdefs.js too.
+            root = Path(td) / "tr"
+            d = root / "thcrap" / "repos" / "thpatch" / "lang_fr"
+            d.mkdir(parents=True)
+            (d / "stringdefs.js").write_bytes(json.dumps(sd).encode("utf-8"))
+            found_dir = extract_data._collect_jdiffs_from_dir(root)
+            self.assertIn("fr", found_dir)
+            self.assertIn("stringdefs.js", found_dir["fr"])
+
     # ------------------------------------------------------------------ CLI regression
     def test_original_cli_path_regression(self):
         extract_data = load_extract_data()

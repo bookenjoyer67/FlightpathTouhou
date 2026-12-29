@@ -563,6 +563,120 @@ function SetCVar(name, value)
 	return true
 end
 
+-- Native gamepad API mock (C_GamePad, Interface 16001). Tests configure
+-- M.gamepad.buttonNames / state / enabled / activeDeviceID and emit the
+-- GAME_PAD_* events via M.SendEvent. Existing tests boot with state = nil
+-- (no mapped device state), so gamepad support is a clean no-op for them.
+M.gamepad = {
+	enabled = true,
+	buttonNames = {
+		"Up", "Right", "Down", "Left",
+		"Face1", "Face2", "Face3", "Face4", "Face5", "Face6",
+		"LStickIn", "RStickIn", "LShoulder", "RShoulder", "LTrigger", "RTrigger",
+		"LStickUp", "LStickRight", "LStickDown", "LStickLeft",
+		"RStickUp", "RStickRight", "RStickDown", "RStickLeft",
+		"Paddle1", "Paddle2", "Paddle3", "Paddle4",
+		"Forward", "Back", "System", "Social",
+	},
+	axisNames = { "LeftX", "LeftY", "RightX", "RightY", "LeftTrigger", "RightTrigger" },
+	stickNames = { "Left", "Right" },
+	state = nil,
+	deviceIDs = { 5 },
+	activeDeviceID = 5,
+	combinedDeviceID = 5,
+	vibrations = {},
+	stopVibrations = 0,
+	buttonBindingLookups = 0,
+	buttonBindings = nil,
+	noButtonBindingToIndex = false,
+	buttonBindingError = false,
+}
+function M.NewGamepadState(opts)
+	opts = opts or {}
+	local sticks = opts.sticks or { { x = 0, y = 0, len = 0 }, { x = 0, y = 0, len = 0 } }
+	local buttonCount = opts.buttonCount or #M.gamepad.buttonNames
+	local buttons = opts.buttons
+	if buttons == nil then
+		buttons = {}
+		for i = 1, buttonCount do buttons[i] = false end
+	end
+	return {
+		name = opts.name or "Mock Gamepad",
+		labelStyle = opts.labelStyle or "Xbox",
+		buttonCount = buttonCount,
+		axisCount = opts.axisCount or 6,
+		stickCount = opts.stickCount or #sticks,
+		buttons = buttons,
+		axes = opts.axes or { 0, 0, 0, 0, 0, 0 },
+		sticks = sticks,
+	}
+end
+function M.GamepadSetButton(state, configIndex, down)
+	if not state or not state.buttons then return end
+	state.buttons[(tonumber(configIndex) or 0) + 1] = down and true or false
+end
+function M.GamepadSetStick(state, x, y, stickIndex)
+	if not state then return end
+	state.sticks = state.sticks or {}
+	local idx = stickIndex or 1
+	local s = state.sticks[idx]
+	if not s then s = {}; state.sticks[idx] = s end
+	s.x, s.y = tonumber(x) or 0, tonumber(y) or 0
+	s.len = math.sqrt(s.x * s.x + s.y * s.y)
+end
+C_GamePad = {
+	IsEnabled = function() return M.gamepad.enabled == true end,
+	GetDeviceMappedState = function(deviceID)
+		local st = M.gamepad.state
+		if type(st) == "function" then return st(deviceID) end
+		if st == nil then return nil end
+		if M.gamepad.stateByDevice then
+			return M.gamepad.stateByDevice[deviceID or M.gamepad.activeDeviceID]
+		end
+		return st
+	end,
+	GetAllDeviceIDs = function() return M.gamepad.deviceIDs end,
+	GetActiveDeviceID = function() return M.gamepad.activeDeviceID end,
+	GetCombinedDeviceID = function() return M.gamepad.combinedDeviceID end,
+	ButtonIndexToConfigName = function(index)
+		if M.gamepad.noButtonIndexToConfigName then return nil end
+		return M.gamepad.buttonNames[(tonumber(index) or 0) + 1]
+	end,
+	ButtonBindingToIndex = function(bindingName)
+		M.gamepad.buttonBindingLookups = (M.gamepad.buttonBindingLookups or 0) + 1
+		if M.gamepad.noButtonBindingToIndex then return nil end
+		if M.gamepad.buttonBindingError then error("mock ButtonBindingToIndex error") end
+		local map = M.gamepad.buttonBindings
+		if type(map) == "table" then
+			if map[bindingName] ~= nil then return map[bindingName] end
+			local lower = tostring(bindingName):lower()
+			for k, v in pairs(map) do
+				if tostring(k):lower() == lower then return v end
+			end
+			return nil
+		end
+		local want = tostring(bindingName):lower()
+		for i = 1, #M.gamepad.buttonNames do
+			if tostring(M.gamepad.buttonNames[i]):lower() == want then return i - 1 end
+		end
+		return nil
+	end,
+	AxisIndexToConfigName = function(index)
+		return M.gamepad.axisNames[(tonumber(index) or 0) + 1]
+	end,
+	StickIndexToConfigName = function(index)
+		return M.gamepad.stickNames[(tonumber(index) or 0) + 1]
+	end,
+	SetVibration = function(vibrationType, intensity)
+		M.gamepad.vibrations[#M.gamepad.vibrations + 1] = {
+			type = vibrationType, intensity = intensity,
+		}
+	end,
+	StopVibration = function()
+		M.gamepad.stopVibrations = M.gamepad.stopVibrations + 1
+	end,
+}
+
 SlashCmdList = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, message) addMessage(message) end }
 

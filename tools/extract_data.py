@@ -53,13 +53,553 @@ DAT_NAMES = [
     "紅魔郷TL.DAT",
 ]
 PACK_NAME = "FlightpathTouhou_Data"
-PACK_VERSION = "0.8.4"
+PACK_VERSION = "0.8.7"
 PACK_SCHEMA = 2
+
+# --------------------------------------------------------------------------- thcrap translations
+# Optional dialogue/ending translations from a thcrap language repo shipped in
+# the user's own Touhou 6 archive (or provided with --tr-dir). Only normalized
+# plain text is written into the private local data pack; no translation assets
+# are redistributed.
+TRANSLATION_TAG_RE = re.compile(r"<([A-Za-z]+)\$([^>]*)>")
+
+
+def normalize_translation_markup(raw: str) -> tuple[str, str | None, str | None]:
+    """Normalize one thcrap markup line into (plain_text, speaker, color).
+
+    Markup forms seen in the thpatch lang_en th06 jdiffs:
+      <c$Reimu:$12345678> "Ah, this is how summer should be."
+      <c$$12345678"> You wouldn't even be able to ...
+      <c$Rumia$Youkai of the Dusk>
+      So you <i$are> strong, then.
+    c$ tags with a trailing 6/8-hex color token yield speaker+color and are
+    removed; a c$ tag whose trailing token is not hex is treated as
+    speaker$text and keeps the text. Other tags (i$You) keep their argument.
+    """
+    line = str(raw)
+    out = []
+    speaker = None
+    color = None
+    pos = 0
+    changed = False
+    for m in TRANSLATION_TAG_RE.finditer(line):
+        out.append(line[pos:m.start()])
+        tag = m.group(1).lower()
+        body = m.group(2)
+        changed = True
+        if tag == "c":
+            if "$" in body:
+                head, tail = body.rsplit("$", 1)
+            else:
+                head, tail = "", body
+            tail_clean = tail.rstrip("\"' ")
+            if re.fullmatch(r"[0-9A-Fa-f]{6,8}", tail_clean):
+                sp = head.strip().rstrip(":").strip()
+                if sp and speaker is None:
+                    speaker = sp
+                color = tail_clean.lower()
+            else:
+                sp = head.strip()
+                if sp and speaker is None:
+                    speaker = sp
+                out.append(tail)
+        else:
+            out.append(body)
+        pos = m.end()
+    out.append(line[pos:])
+    plain = "".join(out)
+    if changed:
+        plain = plain.lstrip(" ")
+    return plain, speaker, color
+
+
+def normalize_translation_block(lines: list) -> dict:
+    plain_lines = []
+    speaker = None
+    color = None
+    first_speaker = None
+    for raw in lines:
+        plain, sp, col = normalize_translation_markup(str(raw))
+        plain_lines.append(plain)
+        if sp and first_speaker is None:
+            first_speaker = sp
+        if sp and speaker is None:
+            speaker = sp
+        if col and color is None:
+            color = col
+    # Speaker of the first line wins if later lines carry different names.
+    if first_speaker is not None:
+        speaker = first_speaker
+    entry = {"lines": plain_lines}
+    if speaker:
+        entry["speaker"] = speaker
+    if color:
+        entry["color"] = color
+    return entry
+
+
+def msg_block_keys(ops: list) -> set:
+    """Compute the thcrap msg jdiff keys present in a decoded msg script.
+
+    Rule verified against the thpatch lang_en msg1..7 jdiffs:
+      * Each TEXT_DIALOGUE (op 3) with line slot 0 starts a new dialogue block
+        keyed "<time>_<ordinal>" where ordinal counts earlier slot-0 blocks at
+        the same time (0-based). Subsequent slot-1 lines at later times belong
+        to the current block (no separate key); a block's translation lines
+        cover the whole block even when the Japanese second line arrives later.
+      * All TEXT_INTRO (op 8) lines at the same time form one header block
+        keyed "<time>_h1_0".
+    """
+    keys = set()
+    counts: dict[int, int] = {}
+    intro_times = set()
+    for ins in ops or []:
+        o = ins.get("o")
+        a = ins.get("a") or []
+        t = ins.get("t", 0)
+        if o == MSG_OP_TEXT_DIALOGUE:
+            slot = a[1] if len(a) > 1 else 0
+            if slot == 0:
+                ordinal = counts.get(t, 0)
+                counts[t] = ordinal + 1
+                keys.add(f"{t}_{ordinal}")
+        elif o == MSG_OP_TEXT_INTRO:
+            if t not in intro_times:
+                intro_times.add(t)
+                keys.add(f"{t}_h1_0")
+    return keys
+
+
+def _collect_jdiffs_from_zip(zip_path: Path) -> dict[str, dict[str, bytes]]:
+    found: dict[str, dict[str, bytes]] = {}
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            m = re.search(r"(?:^|/)thcrap/repos/[^/]+/lang_([^/]+)/th06/([^/]+)$", name)
+            if m:
+                locale = m.group(1).lower()
+                base = m.group(2)
+                if not (re.fullmatch(r"msg\d+\.dat\.jdiff", base)
+                        or re.fullmatch(r"end[0-9A-Za-z_]*\.end\.jdiff", base)
+                        or base in ("spells.js", "stages.js", "musiccmt.js")):
+                    continue
+                with z.open(info) as f:
+                    found.setdefault(locale, {})[base] = f.read()
+                continue
+            # thcrap lang_<locale>/stringdefs.js holds shared UI/bomb names
+            # (th06 Bomb Reimu A/B, Marisa A/B are the four player bombs).
+            m = re.search(r"(?:^|/)thcrap/repos/[^/]+/lang_([^/]+)/stringdefs\.js$", name)
+            if m:
+                locale = m.group(1).lower()
+                with z.open(info) as f:
+                    found.setdefault(locale, {})["stringdefs.js"] = f.read()
+    return found
+
+
+def _locale_from_path(path: Path) -> str | None:
+    for part in reversed(path.parts):
+        m = re.fullmatch(r"lang_([A-Za-z0-9_-]+)", part)
+        if m:
+            return m.group(1).lower()
+    return None
+
+
+def _collect_jdiffs_from_dir(root: Path) -> dict[str, dict[str, bytes]]:
+    found: dict[str, dict[str, bytes]] = {}
+    if not root.is_dir():
+        return found
+    for path in sorted(root.rglob("*.jdiff")):
+        base = path.name
+        if not (re.fullmatch(r"msg\d+\.dat\.jdiff", base)
+                or re.fullmatch(r"end[0-9A-Za-z_]*\.end\.jdiff", base)):
+            continue
+        locale = _locale_from_path(path)
+        if locale is None:
+            # --tr-dir pointing directly at a th06 folder without lang_* above.
+            locale = "en"
+        found.setdefault(locale, {})[base] = path.read_bytes()
+    # Shared stringdefs.js (bomb names etc.) from each lang_<locale> dir.
+    for path in sorted(root.rglob("stringdefs.js")):
+        locale = _locale_from_path(path)
+        if locale is None:
+            # --tr-dir pointing directly at a locale folder or th06 dir.
+            locale = _locale_from_path(root) or "en"
+        found.setdefault(locale, {})["stringdefs.js"] = path.read_bytes()
+    # Optional JS metadata (spells/stages/music comments), only beside jdiffs.
+    for path in sorted(root.rglob("*.js")):
+        if path.name not in ("spells.js", "stages.js", "musiccmt.js"):
+            continue
+        locale = _locale_from_path(path)
+        if locale is None:
+            locale = "en"
+        if locale in found and path.name not in found[locale]:
+            found[locale][path.name] = path.read_bytes()
+    return found
+
+
+def load_translation_sources(zip_path: Path | None, game_dir: Path | None,
+                              tr_dir: Path | None) -> dict[str, dict[str, bytes]]:
+    if tr_dir is not None:
+        return _collect_jdiffs_from_dir(tr_dir)
+    if zip_path is not None and zip_path.is_file():
+        found = _collect_jdiffs_from_zip(zip_path)
+        if found:
+            return found
+    if game_dir is not None and game_dir.is_dir():
+        found = _collect_jdiffs_from_dir(game_dir)
+        if found:
+            return found
+    return {}
+
+
+def parse_translations(sources: dict[str, dict[str, bytes]], stages: dict,
+                       stage_ids: list[int], endings: dict | None = None) -> tuple[dict, dict]:
+    """Parse thcrap jdiffs into pack data + per-locale/stage match stats.
+
+    When parsed ending scripts are supplied, end*.end.jdiff keys are verified
+    against the physical line index of each consecutive Japanese text-line
+    block (key "<line>" or extra-key "#<line>") so a key->line mapping drift is
+    rejected loudly instead of silently mismatching lines at runtime.
+    """
+    translations: dict[str, dict] = {}
+    stats: dict[str, dict] = {}
+    for locale, files in sorted(sources.items()):
+        loc = {"source": f"thcrap thpatch lang_{locale}", "msg": {}, "end": {}}
+        lstats = {"stages": {}, "endFiles": 0, "endEntries": 0}
+        for n in stage_ids:
+            fname = f"msg{n}.dat.jdiff"
+            if fname not in files:
+                continue
+            try:
+                data = json.loads(files[fname].decode("utf-8-sig"))
+            except Exception as exc:
+                print(f"  translations [{locale}] stage {n}: skipped invalid json ({exc})")
+                continue
+            msg_scripts = stages[n]["dialogue"]["scripts"]
+            stage_out: dict = {}
+            matched = 0
+            unmatched = 0
+            unmatched_keys = []
+            for script_key, entries in (data.items() if isinstance(data, dict) else []):
+                try:
+                    idx = int(script_key)
+                except (TypeError, ValueError):
+                    continue
+                ops = msg_scripts.get(idx)
+                keys = msg_block_keys(ops) if ops is not None else set()
+                script_out = {}
+                if isinstance(entries, dict):
+                    for key, val in entries.items():
+                        if key not in keys:
+                            unmatched += 1
+                            unmatched_keys.append(f"{script_key}:{key}")
+                            continue
+                        lines = val.get("lines") if isinstance(val, dict) else None
+                        if not isinstance(lines, list):
+                            unmatched += 1
+                            unmatched_keys.append(f"{script_key}:{key}")
+                            continue
+                        script_out[str(key)] = normalize_translation_block(lines)
+                        matched += 1
+                if script_out:
+                    stage_out[str(idx)] = script_out
+            if stage_out:
+                loc["msg"][str(n)] = stage_out
+            lstats["stages"][str(n)] = {
+                "matched": matched, "unmatched": unmatched,
+                "unmatchedKeys": unmatched_keys,
+            }
+        valid_end_keys: dict[str, set[str]] = {}
+        if endings:
+            for fid, script in (endings.get("files") or {}).items():
+                valid_end_keys[fid] = {
+                    str(ins.get("key")) for ins in script.get("ops", [])
+                    if ins.get("op") == "text" and ins.get("blockLine") == 0
+                }
+        end_out = {}
+        end_unmatched_keys: list[str] = []
+        for fname, raw in sorted(files.items()):
+            m = re.fullmatch(r"(.+)\.end\.jdiff", fname)
+            if not m:
+                continue
+            try:
+                data = json.loads(raw.decode("utf-8-sig"))
+            except Exception:
+                continue
+            fid = m.group(1)
+            file_out = {}
+            if isinstance(data, dict):
+                for key, val in data.items():
+                    ks = str(key)
+                    base_key = ks[1:] if ks.startswith("#") else ks
+                    if endings and (fid not in valid_end_keys or base_key not in valid_end_keys[fid]):
+                        end_unmatched_keys.append(f"{fid}:{ks}")
+                        continue
+                    lines = val.get("lines") if isinstance(val, dict) else None
+                    if isinstance(lines, list):
+                        file_out[ks] = normalize_translation_block(lines)
+            end_out[fid] = file_out
+            lstats["endFiles"] += 1
+            lstats["endEntries"] += len(file_out)
+        lstats["endUnmatched"] = len(end_unmatched_keys)
+        lstats["endUnmatchedKeys"] = end_unmatched_keys
+        loc["end"] = end_out
+        for key, fname in (("spells", "spells.js"), ("stages", "stages.js"),
+                           ("music", "musiccmt.js")):
+            if fname in files:
+                try:
+                    loc[key] = json.loads(files[fname].decode("utf-8-sig"))
+                except Exception:
+                    pass
+        # thcrap lang_<locale>/stringdefs.js: only the four th06 player bomb
+        # names are used (shotKey 0..3 = ReimuA, ReimuB, MarisaA, MarisaB).
+        bombs_out: dict[str, dict] = {}
+        if "stringdefs.js" in files:
+            try:
+                stringdefs = json.loads(files["stringdefs.js"].decode("utf-8-sig"))
+            except Exception as exc:
+                print(f"  translations [{locale}] skipped invalid stringdefs.js ({exc})")
+                stringdefs = None
+            if isinstance(stringdefs, dict):
+                for shot_key, js_key in (
+                    ("0", "th06 Bomb Reimu A"),
+                    ("1", "th06 Bomb Reimu B"),
+                    ("2", "th06 Bomb Marisa A"),
+                    ("3", "th06 Bomb Marisa B"),
+                ):
+                    val = stringdefs.get(js_key)
+                    if not isinstance(val, str) or not val.strip():
+                        continue
+                    entry = normalize_translation_block([val])
+                    if entry["lines"] and entry["lines"][0].strip():
+                        bombs_out[shot_key] = entry
+        if bombs_out:
+            loc["bombs"] = bombs_out
+        lstats["spells"] = len(loc.get("spells") or {})
+        lstats["bombs"] = len(bombs_out)
+        lstats["stagesJs"] = len(loc.get("stages") or {})
+        lstats["music"] = len(loc.get("music") or {})
+        translations[locale] = loc
+        stats[locale] = lstats
+    return translations, stats
 
 # Stage n uses bgm/th06_(2n).wav (stage) and bgm/th06_(2n+1).wav (boss) as
 # named by its stageN.std songPaths.
 def stage_audio_wavs(stage_id: int) -> list[str]:
     return [f"th06_{2 * stage_id:02d}.wav", f"th06_{2 * stage_id + 1:02d}.wav"]
+
+
+# --------------------------------------------------------------------------- endings (紅魔郷ED.DAT)
+# Source Ending.hpp / Ending.cpp opcodes:
+#   0 fade in black, 1 fade out black, 2 fade in white, 3 fade out white,
+#   a anm(vmIndex, scriptId, spriteId), b background(path), c color(bgr),
+#   m music(path), M musicfade(seconds), r waitreset(max,min),
+#   s setdelay(longDelay,shortDelay), v setscroll(coord), V scrollbg(dist,dur),
+#   w wait(max,min), z end delete, F end switch(path), R clear.
+# Ending_AddedCallback picks: Easy or continuesUsed != 0 -> end00b/end10b;
+# otherwise Reimu A end00 / Reimu B end01, Marisa A end10 / Marisa B end11.
+# Extra difficulty clears return to the result screen (no ending file).
+ENDING_ORDER = ["end00", "end00b", "end01", "end10", "end10b", "end11", "staff00"]
+ENDING_BACKGROUND_STEMS = [f"end{i:02d}" for i in range(14)] + ["staff00"]
+ENDING_STAFF_ANMS = ["staff01", "staff02", "staff03"]
+
+
+def decode_ending_cp932(raw: bytes) -> str:
+    try:
+        return raw.decode("cp932")
+    except UnicodeDecodeError:
+        return raw.decode("cp932", "replace")
+
+
+def parse_end_script(raw: bytes, file_id: str) -> dict:
+    """Tokenise a TH06 .end file into an ordered instruction list.
+
+    Mirrors Ending::ParseEndFile's stream layout: one physical line per
+    instruction (NUL-separated numeric args after the @op token, string args
+    as the rest of the line); consecutive non-@ lines are text lines that form
+    a translation block keyed by the 0-based physical line index of the
+    block's first line. Text bytes are split into <=32-byte chunks exactly like
+    the source parser's two 32-byte-at-a-time DrawTextToTextureLeft calls.
+    """
+    raw_lines = raw.split(b"\n")
+    # A trailing newline yields one empty final element; keep physical line
+    # numbers stable but skip it in the loop.
+    ops: list[dict] = []
+    text_blocks: dict[str, list[dict]] = {}
+    text_color = 0
+    block_key: str | None = None
+    for idx, raw_line in enumerate(raw_lines):
+        line = raw_line[:-1] if raw_line.endswith(b"\r") else raw_line
+        stripped = line.replace(b"\0", b"").strip()
+        if stripped == b"":
+            block_key = None
+            continue
+        if line.startswith(b"@"):
+            block_key = None
+            tokens = line.split(b"\0")
+            first = tokens[0]
+            if len(first) < 2:
+                raise SystemExit(f"{file_id}.end:{idx}: malformed @ opcode line")
+            op = chr(first[1])
+            rest = first[2:]
+            params = ([rest] if rest != b"" else []) + [t for t in tokens[1:] if t != b""]
+            ins: dict = {"op": op, "line": idx}
+            if op in ("b", "m", "F"):
+                if not rest:
+                    raise SystemExit(f"{file_id}.end:{idx}: @{op} needs a path")
+                ins["arg"] = decode_ending_cp932(rest)
+            elif op in ("0", "1", "2", "3", "M", "v"):
+                ins["args"] = [int(params[0].decode("ascii"))]
+            elif op in ("c", "V", "s", "r", "w"):
+                count = 1 if op == "c" else 2
+                ins["args"] = [int(params[j].decode("ascii")) for j in range(count)]
+                if op == "c":
+                    text_color = ins["args"][0]
+            elif op == "a":
+                ins["args"] = [int(params[j].decode("ascii")) for j in range(3)]
+            elif op in ("R", "z"):
+                ins["args"] = []
+            else:
+                raise SystemExit(f"{file_id}.end:{idx}: unknown ending opcode @{op}")
+            ops.append(ins)
+        else:
+            raw_text = line.split(b"\0", 1)[0]
+            if raw_text.strip() == b"":
+                block_key = None
+                continue
+            chunks: list[str] = []
+            chunk_bytes: list[int] = []
+            pos = 0
+            while pos < len(raw_text):
+                end = min(pos + 32, len(raw_text))
+                while end > pos:
+                    try:
+                        raw_text[pos:end].decode("cp932")
+                        break
+                    except UnicodeDecodeError:
+                        end -= 1
+                if end <= pos:
+                    end = min(pos + 2, len(raw_text))
+                chunks.append(decode_ending_cp932(raw_text[pos:end]))
+                chunk_bytes.append(end - pos)
+                pos = end
+            if block_key is None:
+                block_key = str(idx)
+                text_blocks[block_key] = []
+            ins = {
+                "op": "text",
+                "line": idx,
+                "text": decode_ending_cp932(raw_text),
+                "chunks": chunks,
+                "chunkBytes": chunk_bytes,
+                "color": text_color,
+                "key": block_key,
+            }
+            ops.append(ins)
+            text_blocks[block_key].append(ins)
+    for blist in text_blocks.values():
+        for j, ins in enumerate(blist):
+            ins["blockLine"] = j
+            ins["blockLines"] = len(blist)
+    return {
+        "id": file_id,
+        "source": f"data/end/{file_id}.end",
+        "lineCount": len(raw_lines),
+        "textLineCount": sum(len(v) for v in text_blocks.values()),
+        "blocks": {k: [ins["line"] for ins in v] for k, v in text_blocks.items()},
+        "ops": ops,
+        "rawBytes": list(raw),
+    }
+
+
+def load_ending_scripts(ed_dir: Path) -> dict:
+    """Parse every end*.end and staff00.end from the extracted ED archive."""
+    missing = [f"{fid}.end" for fid in ENDING_ORDER if not (ed_dir / f"{fid}.end").is_file()]
+    if missing:
+        raise SystemExit(
+            "ending archive 紅魔郷ED.DAT is missing required ending script(s): "
+            + ", ".join(missing)
+        )
+    files: dict[str, dict] = {}
+    order = list(ENDING_ORDER)
+    for path in sorted(ed_dir.glob("end*.end")):
+        fid = path.stem
+        if fid not in order:
+            order.append(fid)
+    for fid in order:
+        path = ed_dir / f"{fid}.end"
+        if not path.is_file():
+            continue
+        files[fid] = parse_end_script(path.read_bytes(), fid)
+    # Verify every referenced background/music and required staff asset exists.
+    missing_assets: list[str] = []
+    for fid, script in files.items():
+        for ins in script["ops"]:
+            op = ins["op"]
+            if op == "b":
+                fname = ins["arg"].replace("\\", "/").rsplit("/", 1)[-1]
+                if not (ed_dir / fname).is_file():
+                    missing_assets.append(f"{fname} (referenced by {fid}.end)")
+            elif op == "m":
+                fname = ins["arg"].replace("\\", "/").rsplit("/", 1)[-1]
+                if not fname.lower().endswith((".mid", ".wav", ".mp3", ".ogg")):
+                    missing_assets.append(f"{fname} (invalid @m path in {fid}.end)")
+    for stem in ENDING_BACKGROUND_STEMS:
+        if not (ed_dir / f"{stem}.jpg").is_file():
+            missing_assets.append(f"{stem}.jpg")
+    for name in ENDING_STAFF_ANMS:
+        for suffix in (".anm", ".png", "_a.png"):
+            if not (ed_dir / f"{name}{suffix}").is_file():
+                missing_assets.append(f"{name}{suffix}")
+    if missing_assets:
+        raise SystemExit(
+            "ending archive 紅魔郷ED.DAT is missing required ending asset(s): "
+            + ", ".join(missing_assets)
+        )
+    return {"order": order, "files": files}
+
+
+def make_ending_tga(src: Path, dst: Path) -> tuple[int, int, int, int]:
+    """Convert a 640x480/640x780 ending JPEG to an uncompressed RGBA TGA.
+
+    The image is placed unchanged at the top-left of the next power-of-two
+    canvas (black fill); the pack records both the padded texture size and
+    the original 640x480/780 source size so the runtime crops/copies exactly
+    like AnmManager::CopySurfaceToBackBuffer.
+    """
+    im = Image.open(src).convert("RGBA")
+    w, h = im.size
+    pw, ph = next_pow2(w), next_pow2(h)
+    canvas = Image.new("RGBA", (pw, ph), (0, 0, 0, 255))
+    canvas.paste(im, (0, 0))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dst, compression=None)
+    return pw, ph, w, h
+
+
+def ensure_source_wav(source_dir: Path, zip_path: Path | None, game_dir: Path | None,
+                      wav_name: str) -> Path:
+    dst = source_dir / "bgm" / wav_name
+    if dst.is_file():
+        return dst
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if zip_path is not None and zip_path.is_file():
+        with zipfile.ZipFile(zip_path) as z:
+            for info in z.infolist():
+                if "/thcrap/" in info.filename:
+                    continue
+                if info.filename.endswith("/bgm/" + wav_name):
+                    with z.open(info) as src, dst.open("wb") as out:
+                        shutil.copyfileobj(src, out)
+                    return dst
+    if game_dir is not None and (game_dir / "bgm" / wav_name).is_file():
+        shutil.copy2(game_dir / "bgm" / wav_name, dst)
+        return dst
+    raise SystemExit(
+        f"source game copy is missing bgm/{wav_name} required by the ending music"
+    )
 
 
 def parse_stage_ids(text: str) -> list[int]:
@@ -592,7 +1132,8 @@ def build_text_atlas(font_path: Path, items: list[dict], dst: Path) -> tuple[dic
             length = font.getlength(text)
         except AttributeError:
             length = font.getsize(text)[0]
-        width = max(4, min(256, int(math.ceil(length)) + 2))
+        max_w = int(item.get("maxWidth") or 256)
+        width = max(4, min(max_w, int(math.ceil(length)) + 2))
         im = Image.new("RGBA", (width, cell_h), (0, 0, 0, 0))
         draw = ImageDraw.Draw(im)
         try:
@@ -745,11 +1286,18 @@ def parse_anm(path: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- Lua emission
+LUA_KEYWORDS = {
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function",
+    "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
+    "until", "while",
+}
+
+
 def lua_key(key) -> str:
     if isinstance(key, int):
         return "[" + str(key) + "]"
     key = str(key)
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) and key not in LUA_KEYWORDS:
         return key
     return "[" + json.dumps(key, ensure_ascii=False) + "]"
 
@@ -921,7 +1469,12 @@ def build_pack(args) -> Path:
                 "Target is the unmodified Japanese 1.02h release."
             )
 
-        archives = {"CM": source / "紅魔郷CM.DAT", "ST": source / "紅魔郷ST.DAT", "IN": source / "紅魔郷IN.DAT"}
+        archives = {
+            "CM": source / "紅魔郷CM.DAT",
+            "ST": source / "紅魔郷ST.DAT",
+            "IN": source / "紅魔郷IN.DAT",
+            "ED": source / "紅魔郷ED.DAT",
+        }
         extracted = {}
         for key, dat in archives.items():
             dest = tmp / f"extracted_{key}"
@@ -955,6 +1508,9 @@ def build_pack(args) -> Path:
             ("face_chara_m_b", "CM", "face01b.anm", "face_chara_m_b"),
             ("face_chara_m_c", "CM", "face01c.anm", "face_chara_m_c"),
             ("front", "CM", "front.anm", "front"),
+            ("staff01", "ED", "staff01.anm", "staff01"),
+            ("staff02", "ED", "staff02.anm", "staff02"),
+            ("staff03", "ED", "staff03.anm", "staff03"),
         ]
         for anm_id, archive_key, filename, sheet_id in shared_anm_specs:
             add_anm(extracted, archive_key, filename, anm_id, sheet_id, shared_anm, shared_anm_full)
@@ -983,11 +1539,14 @@ def build_pack(args) -> Path:
         text_items = []
         cell_by_key = {}
 
-        def text_cell(text: str, color: str) -> int:
-            key = (text, color)
+        def text_cell(text: str, color: str, max_width: int | None = None) -> int:
+            key = (text, color, max_width)
             if key in cell_by_key:
                 return cell_by_key[key]
-            text_items.append({"text": text, "color": color})
+            item = {"text": text, "color": color}
+            if max_width is not None:
+                item["maxWidth"] = max_width
+            text_items.append(item)
             cid = len(text_items)
             cell_by_key[key] = cid
             return cid
@@ -1136,6 +1695,21 @@ def build_pack(args) -> Path:
                 "audioBoss": track_info["boss"],
             }
 
+        # ---- real endings from 紅魔郷ED.DAT (scripts, backgrounds, staff, BGM)
+        endings_parsed = load_ending_scripts(extracted["ED"])
+
+        # ---- optional thcrap language patch translations (jdiffs)
+        tr_sources = load_translation_sources(
+            Path(args.zip).resolve() if getattr(args, "zip", None) else None,
+            Path(args.game_dir).resolve() if getattr(args, "game_dir", None) else None,
+            Path(args.tr_dir).resolve() if getattr(args, "tr_dir", None) else None,
+        )
+        translations, translation_stats = parse_translations(tr_sources, stages, stage_ids, endings_parsed)
+        if translations:
+            print("  thcrap translations: " + ", ".join(sorted(translations.keys())))
+        else:
+            print("  thcrap translations: none found (pack builds without translations)")
+
         # ---- player bomb-name cells (source BombData.cpp ShowBombNamePortrait)
         # Order matches Combat shotKey 0..3 = ReimuA, ReimuB, MarisaA, MarisaB.
         # Source passes ANM_SCRIPT_FACE_BOMB_PORTRAIT (global sprite 0x4a1 =
@@ -1152,6 +1726,31 @@ def build_pack(args) -> Path:
                 "face": "b" if idx in (1, 2) else "a",
                 "sprite": 1,
             })
+
+        # ---- ending text cells (Japanese lines rasterised with source @c colours)
+        # Appended after the bomb-name cells so existing stage cell ids 1..571
+        # and bomb cells 568..571 stay unchanged.
+        ending_colors: dict = {}
+        for fid in endings_parsed["order"]:
+            script = endings_parsed["files"].get(fid)
+            if not script:
+                continue
+            for ins in script["ops"]:
+                if ins.get("op") != "text":
+                    continue
+                color_val = int(ins.get("color") or 0)
+                hexv = color_val & 0xFFFFFF
+                ckey = f"end_{hexv:06x}"
+                if ckey not in TEXT_COLORS:
+                    # GDI SetTextColor (TextHelper_RenderTextToTexture) takes a
+                    # COLORREF 0x00BBGGRR; split channels in that order.
+                    r = color_val & 0xFF
+                    g = (color_val >> 8) & 0xFF
+                    b = (color_val >> 16) & 0xFF
+                    TEXT_COLORS[ckey] = (r, g, b)
+                    ending_colors[str(color_val)] = {"r": r, "g": g, "b": b, "key": ckey}
+                ins["colorKey"] = ckey
+                ins["cells"] = [text_cell(chunk, ckey, 320) for chunk in ins["chunks"]]
 
         # ---- render the shared text atlas now that all stage lines are known
         text_cells, text_meta = build_text_atlas(font_path, text_items, out / "tex" / "text.tga")
@@ -1199,6 +1798,91 @@ def build_pack(args) -> Path:
                 "source": info["source"],
             }
 
+        # ---- ending backgrounds / staff sheets / ending BGM
+        ed_dir = extracted["ED"]
+        ending_sheets: dict = {}
+        ending_backgrounds: dict = {}
+        for stem in ENDING_BACKGROUND_STEMS:
+            src_jpg = ed_dir / f"{stem}.jpg"
+            dst_tga = out / "tex" / f"ending_{stem}.tga"
+            pw, ph, sw, sh = make_ending_tga(src_jpg, dst_tga)
+            ending_sheets[stem] = {
+                "path": f"Interface\\AddOns\\{PACK_NAME}\\tex\\ending_{stem}.tga",
+                "width": pw, "height": ph, "srcW": sw, "srcH": sh,
+                "caption": f"Ending background {stem}",
+                "source": f"ED/{stem}.jpg", "kind": "background",
+            }
+            ending_backgrounds[f"data/end/{stem}.jpg"] = stem
+        for name in ENDING_STAFF_ANMS:
+            src_png = ed_dir / f"{name}.png"
+            mask_png = ed_dir / f"{name}_a.png"
+            dst_tga = out / "tex" / f"{name}.tga"
+            pw, ph = make_tga(src_png, mask_png, dst_tga)
+            ending_sheets[name] = {
+                "path": f"Interface\\AddOns\\{PACK_NAME}\\tex\\{name}.tga",
+                "width": pw, "height": ph, "srcW": pw, "srcH": ph,
+                "caption": f"Staff roll sprites {name}",
+                "source": f"ED/{name}.png", "mask": f"{name}_a.png", "kind": "staff",
+            }
+        ending_audio: dict = {}
+        for fid in endings_parsed["order"]:
+            script = endings_parsed["files"].get(fid)
+            if not script:
+                continue
+            for ins in script["ops"]:
+                if ins.get("op") != "m":
+                    continue
+                arg = ins["arg"]
+                if arg in ending_audio:
+                    continue
+                base = arg.replace("\\", "/").rsplit("/", 1)[-1]
+                stem = re.sub(r"\.(mid|wav|mp3|ogg)$", "", base, flags=re.I)
+                wav_name = stem + ".wav"
+                src_wav = ensure_source_wav(
+                    source,
+                    Path(args.zip).resolve() if getattr(args, "zip", None) else None,
+                    Path(args.game_dir).resolve() if getattr(args, "game_dir", None) else None,
+                    wav_name,
+                )
+                ogg_name = f"{stem}.ogg"
+                dst_ogg = out / "snd" / ogg_name
+                convert_wav_to_ogg(ffmpeg, src_wav, dst_ogg)
+                ending_audio[arg] = {
+                    "path": f"Interface\\AddOns\\{PACK_NAME}\\snd\\{ogg_name}",
+                    "source": f"bgm/{wav_name}",
+                    "bytes": dst_ogg.stat().st_size,
+                    "key": stem,
+                }
+        text_slots = []
+        text_anm = shared_anm_full.get("text", {})
+        for sid in range(8, 24):
+            pos = None
+            for ins in (text_anm.get("scripts") or {}).get(sid, []):
+                if ins.get("o") == 17 and ins.get("a"):
+                    pos = (ins["a"][0], ins["a"][1])
+                    break
+            text_slots.append({"x": pos[0] if pos else 72.0, "y": pos[1] if pos else 384.0,
+                               "script": sid})
+        endings_pack = {
+            "version": 1,
+            "order": endings_parsed["order"],
+            "files": endings_parsed["files"],
+            "sheets": ending_sheets,
+            "backgrounds": ending_backgrounds,
+            "audio": ending_audio,
+            "textSlots": text_slots,
+            "colors": ending_colors,
+            "selection": {
+                "source": "Ending::Ending_AddedCallback",
+                "easyOrContinues": {"reimu": "end00b", "marisa": "end10b"},
+                "normalPlus": {
+                    "reimuA": "end00", "reimuB": "end01",
+                    "marisaA": "end10", "marisaB": "end11",
+                },
+                "extra": None,
+            },
+        }
+
         shared = {
             "anm": shared_anm,
             "anmFiles": shared_anm_full,
@@ -1219,6 +1903,8 @@ def build_pack(args) -> Path:
             "textCells": text_cells,
             "font": font_path.name,
             "shared": shared,
+            "endings": endings_pack,
+            "translations": translations,
             "stages": stages,
         }
 
@@ -1285,6 +1971,15 @@ def build_pack(args) -> Path:
             "textPages": text_meta["pages"],
             "textFont": text_meta["font"],
             "bombNames": len(bomb_meta),
+            "endings": {
+                "files": len(endings_parsed["files"]),
+                "order": endings_parsed["order"],
+                "textLines": sum(s.get("textLineCount", 0) for s in endings_parsed["files"].values()),
+                "backgrounds": len(ENDING_BACKGROUND_STEMS),
+                "sheets": len(ending_sheets),
+                "audio": sorted(ending_audio.keys()),
+            },
+            "translations": translation_stats,
         }
         for n in stage_ids:
             s = stages[n]
@@ -1321,6 +2016,27 @@ def build_pack(args) -> Path:
               f"STD {std['objects']} objects / {std['quadCount']} quads / {len(std['instances'])} instances")
         print(f"    BGM: {s['audioStage']['source']}={s['audioStage']['bytes']} bytes, {s['audioBoss']['source']}={s['audioBoss']['bytes']} bytes")
     print(f"  SFX: {len(sfx_info)} OGG files")
+    print(f"  Endings: {len(endings_pack['order'])} files, "
+          f"{sum(s.get('textLineCount', 0) for s in endings_parsed['files'].values())} text lines, "
+          f"{len(ending_sheets)} sheets, {len(ending_audio)} BGM track(s)")
+    for locale in sorted(translations.keys()):
+        ls = translation_stats.get(locale, {})
+        stages_stats = ls.get("stages", {})
+        parts = []
+        for n in stage_ids:
+            st = stages_stats.get(str(n))
+            if st:
+                parts.append(f"stage {n}: {st['matched']} matched, {st['unmatched']} unmatched")
+        print(f"  translations [{locale}]: " + "; ".join(parts) +
+              f"; ending files {ls.get('endFiles', 0)} ({ls.get('endEntries', 0)} entries, "
+              f"{ls.get('endUnmatched', 0)} unmatched); "
+              f"spells {ls.get('spells', 0)}; bombs {ls.get('bombs', 0)}; stages {ls.get('stagesJs', 0)}; music {ls.get('music', 0)}")
+        if ls.get("endUnmatchedKeys"):
+            print(f"    [{locale}] ignored unmatched ending keys: " + ", ".join(ls["endUnmatchedKeys"]))
+        for n in stage_ids:
+            st = stages_stats.get(str(n))
+            if st and st["unmatchedKeys"]:
+                print(f"    [{locale}] ignored unmatched stage {n} keys: " + ", ".join(st["unmatchedKeys"]))
     print("  PRIVATE: generated from the original game; keep local, do not redistribute.")
     return out
 
@@ -1334,6 +2050,7 @@ def main():
     parser.add_argument("--thtk", help="thtk build directory (default: search PATH)")
     parser.add_argument("--ffmpeg", help="ffmpeg executable for WAV->OGG BGM conversion (default: search PATH)")
     parser.add_argument("--font", help="CJK font (msgothic.ttc or Noto Sans CJK) used to rasterise dialogue/spellcard text")
+    parser.add_argument("--tr-dir", help="thcrap translations directory (contains lang_*/th06 or th06/*.jdiff); default: auto-detect thcrap in the source zip/folder")
     parser.add_argument("--stages", default="1,2,3,4,5,6,7", help="comma-separated stage ids to import (1..7, or 'all'); default 1,2,3,4,5,6,7")
     args = parser.parse_args()
     build_pack(args)

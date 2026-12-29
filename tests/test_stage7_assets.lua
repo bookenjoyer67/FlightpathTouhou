@@ -16,12 +16,12 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Anm, Sim, Ecl = T.Anm, T.StageSim, T.Ecl
-H.eq(T.VERSION, "1.2.1", "addon version")
+H.eq(T.VERSION, "1.5.4", "addon version")
 Play.SetExtraUnlocked(true)
 
 local pack = T.Stage1.LoadPack()
 local s7 = pack.stages[7]
-H.eq(pack.packVersion, "0.8.4", "pack version 0.8.4")
+H.eq(pack.packVersion, "0.8.7", "pack version 0.8.5")
 H.check(s7 ~= nil, "Stage 7 present in pack")
 
 local function sortedKeys(t)

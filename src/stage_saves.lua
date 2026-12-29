@@ -252,6 +252,7 @@ SU.captureProgress = function(reason)
 				T.Save.Write(db, snapshot)
 			else
 				db.play.save = snapshot
+				if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("checkpoint", "checkpoint") end
 			end
 		end
 	end

@@ -15,11 +15,11 @@
 
   // Data-pack source files (must match FlightpathTouhou.toc order).
   var TOC_ORDER = [
-    'src/core.lua', 'src/bench.lua', 'src/stage.lua', 'src/anm.lua', 'src/stage_bg.lua',
+    'src/core.lua', 'src/savewarn.lua', 'src/bench.lua', 'src/stage.lua', 'src/anm.lua', 'src/stage_bg.lua',
     'src/ecl.lua', 'src/stage_sim.lua', 'src/stage_combat.lua', 'src/settings.lua',
     'src/save.lua', 'src/checkpoint.lua', 'src/scores.lua', 'src/leaderboard.lua',
-    'src/replay.lua', 'src/musicroom.lua', 'src/ending.lua', 'src/stage_layout.lua',
-    'src/stage_dialogue.lua', 'src/stage_ui.lua', 'src/stage_saves.lua',
+    'src/replay.lua', 'src/musicroom.lua', 'src/ending.lua', 'src/gamepad.lua', 'src/subtitles.lua', 'src/stage_layout.lua',
+    'src/stage_dialogue.lua', 'src/stage_ui.lua', 'src/stage_saves.lua', 'src/ending_player.lua',
     'src/stage_play.lua', 'src/flight.lua', 'src/main.lua',
   ];
   var STAGE_NAMES = { 1: 'Mystic Flier', 2: 'Water Magus', 3: 'Scarlet Land', 4: 'Save the mind.', 5: 'An Elegant Servant for the Scarlet Moon', 6: 'Rain of Blood over Elysium', 7: 'Sister of Scarlet' };

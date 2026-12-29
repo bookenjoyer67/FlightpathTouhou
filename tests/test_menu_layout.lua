@@ -13,7 +13,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play, Settings = env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "1.2.1", "addon version")
+H.eq(T.VERSION, "1.5.4", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local function overlaps(a, b)
@@ -137,11 +137,13 @@ Play.SetExtraUnlocked(true)
 H.check(Play.SetStage(7), "select Stage 7")
 H.eq(Play._GetOverlayTitle(), "STAGE 7  -  SISTER OF SCARLET", "Stage 7 short title preserved")
 
--- Endings receive the English Stage 6/7 display titles.
-H.check(Play.OpenEnding("extra"), "open extra ending")
+-- Extra clear opens the real ending list with the no-ending-file note
+-- (original Extra clears return to the result screen).
+H.check(Play.OpenEnding("extra"), "open extra ending list")
 local eb = Play._GetEndingButtons()
-H.contains(eb.body:GetText(), "Rain of Blood over Elysium", "ending text uses English Stage 6 title")
-H.contains(eb.body:GetText(), "Sister of Scarlet", "ending text uses Stage 7 title")
+H.contains(eb.note:GetText(), "no ending file", "extra ending list notes result-screen-only route")
+H.contains(eb.body:GetText(), "end00", "ending list lists real ending scripts")
+H.check(not eb.body:GetText():find("Approximated", 1, true), "ending list is not the old approximate card")
 Play.CloseEnding()
 
 -- ------------------------------------------------------------ fitting + worst-case wrap

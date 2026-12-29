@@ -36,7 +36,7 @@ Settings.KEY_TITLES = {
 	shoot = "Shoot", bomb = "Bomb", focus = "Focus", pause = "Pause",
 }
 
-local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx", "shareLeaderboard", "showChatFullscreen" }
+local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx", "shareLeaderboard", "showChatFullscreen", "gamepad", "gamepadRumble", "saveWarn" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
@@ -224,6 +224,40 @@ end
 -- Music room: one persisted track selection (1..14) under play.musicRoom.
 Settings.MUSIC_ROOM_MAX = 14
 
+-- Native gamepad left-stick per-axis deadzone (plain number under
+-- play.gamepadDeadzone, clamped 0.10..0.80).
+Settings.DEFAULT_GAMEPAD_DEADZONE = 0.35
+Settings.MIN_GAMEPAD_DEADZONE = 0.10
+Settings.MAX_GAMEPAD_DEADZONE = 0.80
+-- Small Low-channel rumble while shoot is held (plain boolean default true,
+-- intensity clamped 0.05..1.0 default 0.2).
+Settings.DEFAULT_GAMEPAD_RUMBLE_INTENSITY = 0.2
+Settings.MIN_GAMEPAD_RUMBLE_INTENSITY = 0.05
+Settings.MAX_GAMEPAD_RUMBLE_INTENSITY = 1.0
+-- Dialogue translation overlay: persisted locale ("off" or a locale present in
+-- the pack; default "en" when the pack has it, else "off") and subtitle delay
+-- in seconds (default 0.4, clamped 0.0..3.0).
+Settings.DEFAULT_LOCALE = "en"
+Settings.DEFAULT_SUBTITLE_DELAY = 0.4
+Settings.MIN_SUBTITLE_DELAY = 0.0
+Settings.MAX_SUBTITLE_DELAY = 3.0
+-- SavedVariables data-loss warnings (plain boolean default true) and size
+-- warning threshold in KB (default 256, clamped 32..4096).
+Settings.DEFAULT_SAVE_WARN_LIMIT_KB = 256
+Settings.MIN_SAVE_WARN_LIMIT_KB = 32
+Settings.MAX_SAVE_WARN_LIMIT_KB = 4096
+
+local function normalizeLocaleCode(value)
+	if type(value) ~= "string" then return nil end
+	local s = value:lower():match("^%s*(.-)%s*$")
+	if not s or s == "" then return nil end
+	if s == "off" then return "off" end
+	if #s < 2 or #s > 16 then return nil end
+	if not s:match("^[a-z0-9][a-z0-9_%-]*$") then return nil end
+	return s
+end
+Settings.NormalizeLocaleCode = normalizeLocaleCode
+
 -- Optional follow-up closed-window idle collect grace in seconds. Core
 -- release happens immediately on every close; default 0 schedules no extra
 -- timer (a positive value only adds one delayed forced GC pass).
@@ -307,6 +341,67 @@ function Settings.Ensure()
 		gcDelay = Settings.DEFAULT_GC_DELAY
 	end
 	play.gcDelay = gcDelay
+	-- Gamepad deadzone: finite number clamped to 0.10..0.80 (default 0.35).
+	local gamepadDeadzone = play.gamepadDeadzone
+	if type(gamepadDeadzone) ~= "number" or gamepadDeadzone ~= gamepadDeadzone
+		or gamepadDeadzone == math.huge or gamepadDeadzone == -math.huge then
+		gamepadDeadzone = Settings.DEFAULT_GAMEPAD_DEADZONE
+	elseif gamepadDeadzone < Settings.MIN_GAMEPAD_DEADZONE then
+		gamepadDeadzone = Settings.MIN_GAMEPAD_DEADZONE
+	elseif gamepadDeadzone > Settings.MAX_GAMEPAD_DEADZONE then
+		gamepadDeadzone = Settings.MAX_GAMEPAD_DEADZONE
+	end
+	play.gamepadDeadzone = gamepadDeadzone
+	-- Gamepad rumble intensity: finite number clamped to 0.05..1.0 (0.2 default).
+	local rumbleIntensity = play.gamepadRumbleIntensity
+	if type(rumbleIntensity) ~= "number" or rumbleIntensity ~= rumbleIntensity
+		or rumbleIntensity == math.huge or rumbleIntensity == -math.huge then
+		rumbleIntensity = Settings.DEFAULT_GAMEPAD_RUMBLE_INTENSITY
+	elseif rumbleIntensity < Settings.MIN_GAMEPAD_RUMBLE_INTENSITY then
+		rumbleIntensity = Settings.MIN_GAMEPAD_RUMBLE_INTENSITY
+	elseif rumbleIntensity > Settings.MAX_GAMEPAD_RUMBLE_INTENSITY then
+		rumbleIntensity = Settings.MAX_GAMEPAD_RUMBLE_INTENSITY
+	end
+	play.gamepadRumbleIntensity = rumbleIntensity
+	-- Subtitle delay: finite number clamped to 0.0..3.0 seconds (0.4 default).
+	local subtitleDelay = play.subtitleDelay
+	if type(subtitleDelay) ~= "number" or subtitleDelay ~= subtitleDelay
+		or subtitleDelay == math.huge or subtitleDelay == -math.huge then
+		subtitleDelay = Settings.DEFAULT_SUBTITLE_DELAY
+	elseif subtitleDelay < Settings.MIN_SUBTITLE_DELAY then
+		subtitleDelay = Settings.MIN_SUBTITLE_DELAY
+	elseif subtitleDelay > Settings.MAX_SUBTITLE_DELAY then
+		subtitleDelay = Settings.MAX_SUBTITLE_DELAY
+	end
+	play.subtitleDelay = subtitleDelay
+	-- Saved-data warning size threshold: finite number clamped 32..4096 KB.
+	local saveWarnLimitKB = play.saveWarnLimitKB
+	if type(saveWarnLimitKB) ~= "number" or saveWarnLimitKB ~= saveWarnLimitKB
+		or saveWarnLimitKB == math.huge or saveWarnLimitKB == -math.huge then
+		saveWarnLimitKB = Settings.DEFAULT_SAVE_WARN_LIMIT_KB
+	elseif saveWarnLimitKB < Settings.MIN_SAVE_WARN_LIMIT_KB then
+		saveWarnLimitKB = Settings.MIN_SAVE_WARN_LIMIT_KB
+	elseif saveWarnLimitKB > Settings.MAX_SAVE_WARN_LIMIT_KB then
+		saveWarnLimitKB = Settings.MAX_SAVE_WARN_LIMIT_KB
+	end
+	play.saveWarnLimitKB = math.floor(saveWarnLimitKB)
+	-- Dialogue subtitle locale: "off" or a normalized locale code. When the
+	-- data pack is already loaded, sanitize to the locales actually present
+	-- (default "en" if present, else "off"); before the pack loads keep a
+	-- valid code so GetLocale/ResolveLocale can resolve it once loaded.
+	local rawLocale = normalizeLocaleCode(play.locale)
+	local globalData = rawget(_G, "FlightpathTouhouData")
+	if type(globalData) == "table" then
+		local tr = type(globalData.translations) == "table" and globalData.translations or {}
+		if T.Subtitles and T.Subtitles.ResolveLocale then
+			rawLocale = T.Subtitles.ResolveLocale(tr, rawLocale)
+		else
+			rawLocale = "off"
+		end
+	else
+		rawLocale = rawLocale or Settings.DEFAULT_LOCALE
+	end
+	play.locale = rawLocale
 	-- Rebuild the key table from validated scalars only: drops functions,
 	-- unknown fields and non-string values from a corrupt SavedVariables edit.
 	local rawKeys = type(play.keys) == "table" and play.keys or nil
@@ -340,6 +435,14 @@ function Settings.SetBool(name, value)
 	if not ok then return false end
 	local play = Settings.Ensure()
 	play[name] = value and true or false
+	if name == "gamepadRumble" and not play[name]
+		and T.Gamepad and T.Gamepad.StopRumble then
+		pcall(T.Gamepad.StopRumble)
+	end
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
+	if name == "saveWarn" and T.SaveWarn and T.SaveWarn.RefreshMarker then
+		T.SaveWarn.RefreshMarker()
+	end
 	return play[name]
 end
 
@@ -366,6 +469,10 @@ function Settings.SetFlag(name, value)
 	if not validFlag(name) then return false end
 	local play = Settings.Ensure()
 	play[name] = value and true or false
+	if T.SaveWarn and T.SaveWarn.MarkDirty then
+		local reason = (name == "endingStage6" or name == "endingExtra") and "ending" or "settings"
+		T.SaveWarn.MarkDirty(reason)
+	end
 	return play[name]
 end
 
@@ -376,6 +483,7 @@ function Settings.SetPractice(value)
 	value = value and true or false
 	local play = Settings.Ensure()
 	play.practice = value
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 	return play.practice
 end
 function Settings.GetCampaign() return Settings.GetFlag("campaign") end
@@ -383,6 +491,7 @@ function Settings.SetCampaign(value)
 	value = value and true or false
 	local play = Settings.Ensure()
 	play.campaign = value
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 	return play.campaign
 end
 function Settings.GetRunMode()
@@ -394,6 +503,7 @@ function Settings.SetRunMode(mode)
 	if mode == "arcade" then
 		local play = Settings.Ensure()
 		play.campaign = false
+		if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 		return "arcade"
 	elseif mode == "campaign" then
 		Settings.SetCampaign(true)
@@ -426,6 +536,36 @@ function Settings.ToggleOpenOnLogin() return Settings.ToggleBool("openOnLogin") 
 function Settings.GetShareLeaderboard() return Settings.GetBool("shareLeaderboard") end
 function Settings.SetShareLeaderboard(value) return Settings.SetBool("shareLeaderboard", value) end
 function Settings.ToggleShareLeaderboard() return Settings.ToggleBool("shareLeaderboard") end
+function Settings.GetSaveWarn() return Settings.GetBool("saveWarn") end
+function Settings.SetSaveWarn(value) return Settings.SetBool("saveWarn", value) end
+function Settings.ToggleSaveWarn() return Settings.ToggleBool("saveWarn") end
+function Settings.GetSaveWarnLimitKB()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	local value = play and play.saveWarnLimitKB or nil
+	if type(value) ~= "number" or value ~= value
+		or value == math.huge or value == -math.huge then
+		return Settings.DEFAULT_SAVE_WARN_LIMIT_KB
+	end
+	if value < Settings.MIN_SAVE_WARN_LIMIT_KB then return Settings.MIN_SAVE_WARN_LIMIT_KB end
+	if value > Settings.MAX_SAVE_WARN_LIMIT_KB then return Settings.MAX_SAVE_WARN_LIMIT_KB end
+	return math.floor(value)
+end
+function Settings.SetSaveWarnLimitKB(value)
+	value = tonumber(value)
+	if not value or value ~= value
+		or value == math.huge or value == -math.huge then
+		return nil
+	end
+	if value < Settings.MIN_SAVE_WARN_LIMIT_KB then value = Settings.MIN_SAVE_WARN_LIMIT_KB
+	elseif value > Settings.MAX_SAVE_WARN_LIMIT_KB then value = Settings.MAX_SAVE_WARN_LIMIT_KB end
+	value = math.floor(value)
+	local play = Settings.Ensure()
+	play.saveWarnLimitKB = value
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
+	if T.SaveWarn and T.SaveWarn.OnLimitChanged then T.SaveWarn.OnLimitChanged() end
+	return value
+end
 function Settings.GetShowChatFullscreen() return Settings.GetBool("showChatFullscreen") end
 function Settings.SetShowChatFullscreen(value)
 	local v = Settings.SetBool("showChatFullscreen", value)
@@ -433,6 +573,168 @@ function Settings.SetShowChatFullscreen(value)
 	return v
 end
 function Settings.ToggleShowChatFullscreen() return Settings.SetShowChatFullscreen(not Settings.GetShowChatFullscreen()) end
+function Settings.GetGamepad() return Settings.GetBool("gamepad") end
+function Settings.SetGamepad(value) return Settings.SetBool("gamepad", value) end
+function Settings.ToggleGamepad() return Settings.SetBool("gamepad", not Settings.GetGamepad()) end
+function Settings.GetGamepadRumble() return Settings.GetBool("gamepadRumble") end
+function Settings.SetGamepadRumble(value)
+	local v = Settings.SetBool("gamepadRumble", value)
+	if not v and T.Gamepad and T.Gamepad.StopRumble then pcall(T.Gamepad.StopRumble) end
+	return v
+end
+function Settings.ToggleGamepadRumble() return Settings.SetGamepadRumble(not Settings.GetGamepadRumble()) end
+function Settings.GetGamepadRumbleIntensity()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	local value = play and play.gamepadRumbleIntensity or nil
+	if type(value) ~= "number" or value ~= value
+		or value == math.huge or value == -math.huge then
+		return Settings.DEFAULT_GAMEPAD_RUMBLE_INTENSITY
+	end
+	if value < Settings.MIN_GAMEPAD_RUMBLE_INTENSITY then return Settings.MIN_GAMEPAD_RUMBLE_INTENSITY end
+	if value > Settings.MAX_GAMEPAD_RUMBLE_INTENSITY then return Settings.MAX_GAMEPAD_RUMBLE_INTENSITY end
+	return value
+end
+function Settings.SetGamepadRumbleIntensity(value)
+	value = tonumber(value)
+	if not value or value ~= value
+		or value == math.huge or value == -math.huge then
+		return nil
+	end
+	if value < Settings.MIN_GAMEPAD_RUMBLE_INTENSITY then value = Settings.MIN_GAMEPAD_RUMBLE_INTENSITY
+	elseif value > Settings.MAX_GAMEPAD_RUMBLE_INTENSITY then value = Settings.MAX_GAMEPAD_RUMBLE_INTENSITY end
+	local play = Settings.Ensure()
+	play.gamepadRumbleIntensity = value
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
+	return value
+end
+
+function Settings.GetLocaleRaw()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	return play and play.locale or nil
+end
+function Settings.GetLocale()
+	-- Hot-path allocation-free resolution (called per dialogue frame).
+	local raw = Settings.GetLocaleRaw()
+	local globalData = rawget(_G, "FlightpathTouhouData")
+	if type(globalData) == "table" then
+		local tr = type(globalData.translations) == "table" and globalData.translations or nil
+		if not tr or next(tr) == nil then return "off" end
+		if raw == "off" then return "off" end
+		if type(raw) == "string" then
+			local loc = tr[raw]
+			if type(loc) == "table" then
+				if (type(loc.msg) == "table" and next(loc.msg) ~= nil)
+					or (type(loc["end"]) == "table" and next(loc["end"]) ~= nil) then
+					return raw
+				end
+			end
+		end
+		local en = tr.en
+		if type(en) == "table" and ((type(en.msg) == "table" and next(en.msg) ~= nil)
+			or (type(en["end"]) == "table" and next(en["end"]) ~= nil)) then
+			return "en"
+		end
+		return "off"
+	end
+	local code = normalizeLocaleCode(raw)
+	if code then return code end
+	return Settings.DEFAULT_LOCALE
+end
+function Settings.SetLocale(code)
+	local normalized = normalizeLocaleCode(code)
+	if not normalized then return false, nil end
+	local globalData = rawget(_G, "FlightpathTouhouData")
+	if type(globalData) == "table" and normalized ~= "off" then
+		local tr = type(globalData.translations) == "table" and globalData.translations or {}
+		local avail = (T.Subtitles and T.Subtitles.AvailableLocales(tr)) or {}
+		local found = false
+		for i = 1, #avail do
+			if avail[i] == normalized then found = true; break end
+		end
+		if not found then return false, "locale not available in pack: " .. normalized end
+	end
+	local play = Settings.Ensure()
+	play.locale = normalized
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
+	return true, normalized
+end
+function Settings.GetSubtitlesEnabled()
+	return Settings.GetLocale() ~= "off"
+end
+function Settings.SetSubtitlesEnabled(enabled)
+	if not enabled then return Settings.SetLocale("off") end
+	local globalData = rawget(_G, "FlightpathTouhouData")
+	if type(globalData) ~= "table" and T.Stage1 and T.Stage1.LoadPack then
+		local ok, d = pcall(T.Stage1.LoadPack)
+		if ok and type(d) == "table" then globalData = d end
+	end
+	if type(globalData) ~= "table" then return false, "no translations in pack" end
+	local tr = type(globalData.translations) == "table" and globalData.translations or {}
+	local avail = (T.Subtitles and T.Subtitles.AvailableLocales(tr)) or {}
+	local target = nil
+	for i = 1, #avail do
+		if avail[i] == "en" then target = "en"; break end
+	end
+	if not target and #avail > 0 then target = avail[1] end
+	if not target then return false, "no translations in pack" end
+	return Settings.SetLocale(target)
+end
+function Settings.ToggleSubtitles()
+	if Settings.GetLocale() ~= "off" then return Settings.SetLocale("off") end
+	return Settings.SetSubtitlesEnabled(true)
+end
+function Settings.GetSubtitleDelay()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	local value = play and play.subtitleDelay or nil
+	if type(value) ~= "number" or value ~= value
+		or value == math.huge or value == -math.huge then
+		return Settings.DEFAULT_SUBTITLE_DELAY
+	end
+	if value < Settings.MIN_SUBTITLE_DELAY then return Settings.MIN_SUBTITLE_DELAY end
+	if value > Settings.MAX_SUBTITLE_DELAY then return Settings.MAX_SUBTITLE_DELAY end
+	return value
+end
+function Settings.SetSubtitleDelay(value)
+	value = tonumber(value)
+	if not value or value ~= value
+		or value == math.huge or value == -math.huge then
+		return nil
+	end
+	if value < Settings.MIN_SUBTITLE_DELAY then value = Settings.MIN_SUBTITLE_DELAY
+	elseif value > Settings.MAX_SUBTITLE_DELAY then value = Settings.MAX_SUBTITLE_DELAY end
+	local play = Settings.Ensure()
+	play.subtitleDelay = value
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
+	return value
+end
+function Settings.GetGamepadDeadzone()
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local play = type(db) == "table" and type(db.play) == "table" and db.play or nil
+	local value = play and play.gamepadDeadzone or nil
+	if type(value) ~= "number" or value ~= value
+		or value == math.huge or value == -math.huge then
+		return Settings.DEFAULT_GAMEPAD_DEADZONE
+	end
+	if value < Settings.MIN_GAMEPAD_DEADZONE then return Settings.MIN_GAMEPAD_DEADZONE end
+	if value > Settings.MAX_GAMEPAD_DEADZONE then return Settings.MAX_GAMEPAD_DEADZONE end
+	return value
+end
+function Settings.SetGamepadDeadzone(value)
+	value = tonumber(value)
+	if not value or value ~= value
+		or value == math.huge or value == -math.huge then
+		return nil
+	end
+	if value < Settings.MIN_GAMEPAD_DEADZONE then value = Settings.MIN_GAMEPAD_DEADZONE
+	elseif value > Settings.MAX_GAMEPAD_DEADZONE then value = Settings.MAX_GAMEPAD_DEADZONE end
+	local play = Settings.Ensure()
+	play.gamepadDeadzone = value
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
+	return value
+end
 
 local function persistLowGfx(originals)
 	local play = Settings.Ensure()
@@ -443,6 +745,7 @@ local function persistLowGfx(originals)
 		if value ~= nil and validCVarValue(value) then copy[name] = value end
 	end
 	play.lowGfx = { active = true, originals = copy }
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("lowgfx") end
 end
 
 local function sameCVarValue(a, b)
@@ -632,7 +935,10 @@ function Settings.RestoreLowGraphics()
 	lowGfxActive = false
 	lowGfxOriginals = nil
 	lowGfxWrites = nil
-	if play and play.lowGfx ~= nil then play.lowGfx = nil end
+	if play and play.lowGfx ~= nil then
+		play.lowGfx = nil
+		if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("lowgfx") end
+	end
 	return restored
 end
 
@@ -652,6 +958,7 @@ function Settings.RestorePendingLowGraphics()
 	restoreOriginals(pending.originals)
 	lowGfxStats.restoreCount = lowGfxStats.restoreCount + 1
 	play.lowGfx = nil
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("lowgfx") end
 	lowGfxActive = false
 	lowGfxOriginals = nil
 	lowGfxWrites = nil
@@ -845,6 +1152,7 @@ function Settings.SetGCDelay(seconds)
 	end
 	local play = Settings.Ensure()
 	play.gcDelay = seconds
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 	return seconds
 end
 
@@ -858,6 +1166,7 @@ function Settings.SetMusicRoomIndex(index)
 	if index ~= math.floor(index) or index < 1 or index > Settings.MUSIC_ROOM_MAX then return false end
 	local play = Settings.Ensure()
 	play.musicRoom = index
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 	return index
 end
 
@@ -903,6 +1212,7 @@ function Settings.SetKey(action, keyName)
 	if not normalized then return false end
 	local play = Settings.Ensure()
 	play.keys[action] = normalized
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 	return true
 end
 
@@ -923,6 +1233,7 @@ function Settings.CycleKey(action, dir)
 	end
 	local nxt = ((idx - 1 + dir) % #choices) + 1
 	play.keys[action] = choices[nxt]
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 	return play.keys[action]
 end
 
@@ -932,6 +1243,7 @@ function Settings.ResetKeys()
 		local action = Settings.KEY_ACTIONS[i]
 		play.keys[action] = Settings.DEFAULTS[action]
 	end
+	if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("settings") end
 	return play.keys
 end
 
@@ -966,7 +1278,15 @@ function Settings.SummaryLines()
 	out[#out + 1] = "autoLowGfx: " .. (Settings.GetAutoLowGfx() and "on" or "off")
 	out[#out + 1] = "playFullscreen: " .. (Settings.GetPlayFullscreen() and "on" or "off")
 	out[#out + 1] = "shareLeaderboard: " .. (Settings.GetShareLeaderboard() and "on" or "off")
+	out[#out + 1] = "saveWarn: " .. (Settings.GetSaveWarn() and "on" or "off")
+	out[#out + 1] = string.format("saveWarnLimitKB: %d", Settings.GetSaveWarnLimitKB())
 	out[#out + 1] = "showChatFullscreen: " .. (Settings.GetShowChatFullscreen() and "on" or "off")
+	out[#out + 1] = "gamepad: " .. (Settings.GetGamepad() and "on" or "off")
+	out[#out + 1] = string.format("gamepadDeadzone: %g", Settings.GetGamepadDeadzone())
+	out[#out + 1] = "gamepadRumble: " .. (Settings.GetGamepadRumble() and "on" or "off")
+	out[#out + 1] = string.format("gamepadRumbleIntensity: %g", Settings.GetGamepadRumbleIntensity())
+	out[#out + 1] = "locale: " .. tostring(Settings.GetLocale())
+	out[#out + 1] = string.format("subtitleDelay: %g", Settings.GetSubtitleDelay())
 	for i = 1, #Settings.KEY_ACTIONS do
 		local action = Settings.KEY_ACTIONS[i]
 		out[#out + 1] = action .. ": " .. tostring(keys[action])

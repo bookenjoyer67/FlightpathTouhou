@@ -41,6 +41,19 @@ local function cleanName(value, fallback)
 	return s
 end
 
+local function markDirty(reason, eventType)
+	if T.SaveWarn and T.SaveWarn.MarkDirty then
+		T.SaveWarn.MarkDirty(reason, eventType)
+	end
+end
+
+local function warnCap(kind, detail)
+	if T.SaveWarn and T.SaveWarn.WarnCap then
+		return T.SaveWarn.WarnCap(kind, detail)
+	end
+	return false
+end
+
 local function dataDB()
 	local db = rawget(_G, "FlightpathTouhouDB")
 	if type(db) ~= "table" then
@@ -407,6 +420,7 @@ function Scores.SetPlayerName(name)
 	if not stored then return nil end
 	local state = Scores.Ensure()
 	state.playerName = stored
+	markDirty("score")
 	return stored
 end
 
@@ -431,6 +445,14 @@ function Scores.AddHighScore(shot, diff, score, stage, name)
 	if rankZero >= Scores.MAX_SLOTS then
 		return nil, nil
 	end
+	local fallOff = before[Scores.MAX_SLOTS]
+	if fallOff and not fallOff.isDefault then
+		warnCap("highscore", string.format(
+			"high score table %s - %s is full (top %d): new score %s will drop #%d %s (Stage %d, %s) from the list. Type /reload first to write the current scores to disk before it is overwritten.",
+			diff, shot, Scores.MAX_SLOTS, Scores.FormatScore(score),
+			Scores.MAX_SLOTS, tostring(fallOff.name or "?"), tonumber(fallOff.stage) or 1,
+			Scores.FormatScore(fallOff.score)))
+	end
 	local entry = {
 		score = score,
 		stage = stage,
@@ -452,6 +474,7 @@ function Scores.AddHighScore(shot, diff, score, stage, name)
 	elseif state.high[shot] then
 		state.high[shot][diff] = nil
 	end
+	markDirty("score", "highscore")
 	return rankZero + 1, { score = entry.score, stage = entry.stage, name = entry.name }
 end
 
@@ -473,6 +496,14 @@ function Scores.AddCampaignHighScore(shot, diff, score, name)
 		if before[i].score > score then rankZero = rankZero + 1 else break end
 	end
 	if rankZero >= Scores.MAX_SLOTS then return nil, nil end
+	local fallOff = before[Scores.MAX_SLOTS]
+	if fallOff and not fallOff.isDefault then
+		warnCap("highscore", string.format(
+			"campaign high score table %s - %s is full (top %d): new score %s will drop #%d %s (Stage %d, %s) from the list. Type /reload first to write the current scores to disk before it is overwritten.",
+			diff, shot, Scores.MAX_SLOTS, Scores.FormatScore(score),
+			Scores.MAX_SLOTS, tostring(fallOff.name or "?"), tonumber(fallOff.stage) or 1,
+			Scores.FormatScore(fallOff.score)))
+	end
 	local entry = {
 		score = score, stage = 6,
 		name = cleanName(name or state.playerName, state.playerName or Scores.DEFAULT_PLAYER_NAME),
@@ -493,6 +524,7 @@ function Scores.AddCampaignHighScore(shot, diff, score, name)
 	elseif state.campaign[shot] then
 		state.campaign[shot][diff] = nil
 	end
+	markDirty("score", "highscore")
 	return rankZero + 1, { score = entry.score, stage = entry.stage, name = entry.name }
 end
 
@@ -575,6 +607,7 @@ function Scores.RecordRun(info)
 			local key = tostring(stage)
 			if not state.pscr[shot][key] then state.pscr[shot][key] = {} end
 			state.pscr[shot][key][diff] = score
+			if T.SaveWarn and T.SaveWarn.MarkDirty then T.SaveWarn.MarkDirty("score", "highscore") end
 			result.pscrUpdated = true
 			result.pscrPrevious = current
 			result.pscrScore = score
@@ -611,6 +644,7 @@ function Scores.Clear()
 	state.campaign = {}
 	state.pscr = {}
 	db.play.scores = state
+	markDirty("score")
 	return true
 end
 Scores.Reset = Scores.Clear

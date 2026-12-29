@@ -34,6 +34,19 @@ local VALID_REASONS = {
 }
 Save.VALID_REASONS = VALID_REASONS
 
+local function markDirty(reason, eventType)
+	if T.SaveWarn and T.SaveWarn.MarkDirty then
+		T.SaveWarn.MarkDirty(reason, eventType)
+	end
+end
+
+local function warnCap(kind, detail)
+	if T.SaveWarn and T.SaveWarn.WarnCap then
+		return T.SaveWarn.WarnCap(kind, detail)
+	end
+	return false
+end
+
 local function isFiniteNumber(v)
 	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
@@ -432,13 +445,30 @@ function Save.SelectSlot(db, index, stageExists)
 	end
 	stashActive(db, meta, stageExists)
 	activateEntry(db, meta, target, stageExists)
+	markDirty("slot")
 	return slotInfo(db, meta, target, index), true
 end
 
 function Save.CreateSlot(db, name, stageExists)
 	local meta = Save.EnsureSlots(db, stageExists)
 	if not meta then return nil, "no slots" end
-	if #meta.slots >= Save.MAX_SLOTS then return nil, "all save slots are in use" end
+	if #meta.slots >= Save.MAX_SLOTS then
+		local names = {}
+		for i = 1, #meta.slots do
+			local e = meta.slots[i]
+			names[#names + 1] = tostring(e.name or ("Slot " .. tostring(e.id or i)))
+		end
+		local activeName = "?"
+		for i = 1, #meta.slots do
+			if meta.slots[i].id == meta.active then
+				activeName = tostring(meta.slots[i].name or "?"); break
+			end
+		end
+		warnCap("slots", string.format(
+			"save slots are full (%d/%d, active '%s'): no new slot can be created until a slot is deleted. Type /reload first to write the current save slots to disk before replacing or deleting a slot. Slots: %s.",
+			#meta.slots, Save.MAX_SLOTS, activeName, table.concat(names, ", ")))
+		return nil, "all save slots are in use"
+	end
 	stashActive(db, meta, stageExists)
 	local id = meta.nextId
 	-- Defensive: guarantee a unique id even if nextId was corrupt.
@@ -451,6 +481,7 @@ function Save.CreateSlot(db, name, stageExists)
 	meta.nextId = id + 1
 	db.play.save = nil
 	lastNormalized = nil
+	markDirty("slot", "slot")
 	return slotInfo(db, meta, entry, #meta.slots)
 end
 
@@ -464,6 +495,7 @@ function Save.RenameSlot(db, index, name, stageExists)
 	local clean = Save.NormalizeSlotName(name)
 	if clean == "" then clean = "Slot " .. tostring(entry.id) end
 	entry.name = clean
+	markDirty("slot")
 	return slotInfo(db, meta, entry, index)
 end
 
@@ -480,6 +512,7 @@ function Save.ClearSlot(db, index, stageExists)
 	else
 		entry.save = nil
 	end
+	markDirty("save")
 	return true
 end
 
@@ -503,6 +536,7 @@ function Save.DeleteSlot(db, index, stageExists)
 		if newIndex < 1 then newIndex = 1 end
 		activateEntry(db, meta, meta.slots[newIndex], stageExists)
 	end
+	markDirty("slot")
 	return removed
 end
 
@@ -524,6 +558,7 @@ function Save.Write(db, snapshot)
 	end
 	db.play.save = save
 	lastNormalized = save
+	markDirty("checkpoint", "checkpoint")
 	return save
 end
 
@@ -539,6 +574,7 @@ function Save.Clear(db)
 		end
 		lastNormalized = nil
 	end
+	markDirty("save")
 end
 
 return Save

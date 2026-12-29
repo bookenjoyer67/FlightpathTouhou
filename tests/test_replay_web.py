@@ -129,13 +129,13 @@ def test_keys_and_pack_discovery():
     with tempfile.TemporaryDirectory() as td:
         fake = Path(td) / "Pack"
         (fake / "tex").mkdir(parents=True)
-        (fake / "data.lua").write_text('FlightpathTouhouData = { packVersion = "0.8.4" }\n')
+        (fake / "data.lua").write_text('FlightpathTouhouData = { packVersion = "0.8.7" }\n')
         check(b.find_pack(str(fake)) == fake.resolve(), "find_pack --pack")
         # build() requires addon sources; call with explicit pack and temp output
         out = Path(td) / "webdata.js"
         payload = b.build(fake, out, quiet=True)
         text = out.read_text()
-        check("window.FPT_WEB = " in text and '"packVersion":"0.8.4"' in text, "bundle header/packVersion")
+        check("window.FPT_WEB = " in text and '"packVersion":"0.8.7"' in text, "bundle header/packVersion")
         check("dataLua" in payload and "sources" in payload and "assets" in payload, "bundle keys")
         check("flightpathtouhou/tex/icon.tga" in payload["assets"], "addon textures embedded")
         check(payload["assets"]["flightpathtouhou/tex/icon.tga"].startswith("data:image/png;base64,"), "PNG data URL")

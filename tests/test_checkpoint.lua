@@ -15,7 +15,7 @@ probe:close()
 local env = H.boot({ dataPack = true, apiCostMs = 0.00002 })
 local M, T, Play = env.M, env.T, env.T.Play
 local Sim, Combat, Save, Checkpoint = T.StageSim, T.Combat, T.Save, T.Checkpoint
-H.eq(T.VERSION, "1.2.1", "addon version")
+H.eq(T.VERSION, "1.5.4", "addon version")
 H.check(Checkpoint ~= nil and type(Checkpoint.Capture) == "function", "checkpoint module loaded")
 H.eq(Save.VERSION, 2, "save schema version 2")
 

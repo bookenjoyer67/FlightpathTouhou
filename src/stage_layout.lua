@@ -62,6 +62,72 @@ local function computeLayoutScale()
 	return floor(s * 1000 + 0.5) / 1000
 end
 
+if not SU.textAreaLayout then
+	SU.textAreaLayout = {
+		active = false, x = PF_X, y = PF_Y, w = PF_W, h = PF_H,
+		right = PF_X + PF_W, bottom = PF_Y + PF_H,
+		stripX = PF_X, stripW = PF_W, stripRight = PF_X + PF_W,
+		belowY = PF_Y, belowH = PF_H,
+	}
+end
+
+-- Shared playfield text area (view-space coordinates, origin top-left of the
+-- 640x480 view, y down). Windowed mode and wide fullscreen side-column
+-- layouts leave the whole 384x448 playfield uncovered (active=false, source
+-- coordinates unchanged). In the compact fullscreen overlay layout the
+-- character card overlays the left part of the playfield, so in-game text
+-- (dialogue box/lines, enemy spellcard and player bomb declaration banners +
+-- translations, declaration portraits) must be rebased into the uncovered
+-- right strip of the playfield (with a below-card fallback for the dialogue
+-- box on extremely narrow strips).
+local TEXT_AREA_GAP = 2
+local function computeTextArea(m)
+	local pfRight = PF_X + PF_W
+	local pfBottom = PF_Y + PF_H
+	local area = {
+		active = false,
+		x = PF_X, y = PF_Y, w = PF_W, h = PF_H,
+		right = pfRight, bottom = pfBottom,
+		playfieldX = PF_X, playfieldY = PF_Y, playfieldW = PF_W, playfieldH = PF_H,
+		playfieldRight = pfRight, playfieldBottom = pfBottom,
+		stripX = PF_X, stripW = PF_W, stripRight = pfRight,
+		belowY = PF_Y, belowH = PF_H,
+		gap = TEXT_AREA_GAP,
+	}
+	if m.fullscreen and m.view and m.char then
+		local vs = m.view.scale > 0 and m.view.scale or 1
+		local charLeft = (m.char.left - m.view.left) / vs
+		local charRight = (m.char.right - m.view.left) / vs
+		local charTop = (m.view.top - m.char.top) / vs
+		local charBottom = (m.view.top - m.char.bottom) / vs
+		local overlaps = charLeft < pfRight and charRight > PF_X
+			and charTop < pfBottom and charBottom > PF_Y
+		if overlaps then
+			area.active = true
+			area.char = {
+				x = charLeft, y = charTop,
+				right = charRight, bottom = charBottom,
+				w = charRight - charLeft, h = charBottom - charTop,
+			}
+			local stripX = math.ceil(charRight + TEXT_AREA_GAP)
+			if stripX < PF_X then stripX = PF_X end
+			if stripX > pfRight then stripX = pfRight end
+			area.stripX = stripX
+			area.stripW = pfRight - stripX
+			area.stripRight = pfRight
+			area.x = stripX
+			area.w = pfRight - stripX
+			area.right = pfRight
+			local belowY = math.ceil(charBottom + TEXT_AREA_GAP)
+			if belowY < PF_Y then belowY = PF_Y end
+			if belowY > pfBottom then belowY = pfBottom end
+			area.belowY = belowY
+			area.belowH = pfBottom - belowY
+		end
+	end
+	return area
+end
+
 -- Dialogue box/text layout in the fixed 640x480 view. Windowed mode and wide
 -- fullscreen layouts with side columns keep the source coordinates exactly
 -- (box view 80..368 x 384..432, text origin x=96, rows y=388/412). In the
@@ -72,7 +138,7 @@ end
 local DIALOGUE_BASE_X, DIALOGUE_BASE_Y = 80, 384
 local DIALOGUE_BASE_W, DIALOGUE_BASE_H = 288, 48
 local DIALOGUE_TEXT_INSET = 16
-local function computeDialogueLayout(m)
+local function computeDialogueLayout(m, area)
 	local d = {
 		x = DIALOGUE_BASE_X, y = DIALOGUE_BASE_Y,
 		w = DIALOGUE_BASE_W, h = DIALOGUE_BASE_H,
@@ -81,24 +147,20 @@ local function computeDialogueLayout(m)
 		maxTextW = DIALOGUE_BASE_W - DIALOGUE_TEXT_INSET * 2,
 		shifted = false,
 	}
-	if m.fullscreen and m.view and m.char then
-		local vs = m.view.scale > 0 and m.view.scale or 1
-		local charLeftView = (m.char.left - m.view.left) / vs
-		local charRightView = (m.char.right - m.view.left) / vs
-		local pfRight = PF_X + PF_W
-		if charRightView > d.x + 0.5 and charLeftView < pfRight then
-			local gap = 2
-			local newX = math.ceil(charRightView + gap)
+	area = area or computeTextArea(m)
+	if area.active then
+		local charRightView = area.char and area.char.right or PF_X
+		local pfRight = area.playfieldRight
+		if charRightView > d.x + 0.5 then
 			local minWidth = 96
-			if pfRight - newX >= minWidth then
-				d.x = newX
-				d.w = pfRight - newX
+			if area.stripW >= minWidth then
+				d.x = area.stripX
+				d.w = area.stripW
 				d.shifted = true
 			else
 				-- Extremely narrow fallback: place the box below the compact
 				-- card rather than under it, still inside the playfield.
-				local charBottomView = (m.view.top - m.char.bottom) / vs
-				local newY = math.ceil(charBottomView + gap)
+				local newY = area.belowY
 				if newY > d.y and newY + d.h <= PF_Y + PF_H then
 					d.y = newY
 					d.shifted = true
@@ -112,6 +174,66 @@ local function computeDialogueLayout(m)
 	d.maxTextW = d.w - DIALOGUE_TEXT_INSET * 2
 	if d.maxTextW < 16 then d.maxTextW = 16 end
 	return d
+end
+
+-- Shared compact-overlay text/banner placement helper. Given the source
+-- view-space bounds of a text group (e.g. spell/bomb bar+name union), fits it
+-- inside the uncovered playfield strip when active (scale down only when it
+-- cannot fit at source width/height, never clip), preserves the horizontal
+-- animation offset relative to refX, keeps source vertical motion, and
+-- clamps the whole group inside the strip. Windowed/wide layouts return an
+-- inactive identity transform (exact source coordinates).
+function SU.fitTextGroup(area, left, top, right, bottom, refX, out)
+	out = out or {}
+	local w, h = right - left, bottom - top
+	local srcCX, srcCY = (left + right) / 2, (top + bottom) / 2
+	out.srcCX, out.srcCY = srcCX, srcCY
+	if not area or not area.active then
+		out.active = false
+		out.scale = 1
+		out.cx, out.cy = srcCX, srcCY
+		out.left, out.top, out.right, out.bottom = left, top, right, bottom
+		out.clamped = false
+		return out
+	end
+	local k = 1
+	if w > area.w and w > 0 then k = area.w / w end
+	if h > area.h and h > 0 then
+		local kh = area.h / h
+		if kh < k then k = kh end
+	end
+	local minCX = area.x + (w * k) / 2
+	local maxCX = area.right - (w * k) / 2
+	if maxCX < minCX then
+		minCX = (area.x + area.right) / 2
+		maxCX = minCX
+	end
+	local minCY = area.y + (h * k) / 2
+	local maxCY = area.bottom - (h * k) / 2
+	if maxCY < minCY then
+		minCY = (area.y + area.bottom) / 2
+		maxCY = minCY
+	end
+	local targetCX
+	if refX then
+		targetCX = area.x + area.w / 2 + k * (srcCX - refX)
+	else
+		targetCX = area.x + area.w / 2
+	end
+	if targetCX < minCX then targetCX = minCX
+	elseif targetCX > maxCX then targetCX = maxCX end
+	local targetCY = srcCY
+	if targetCY < minCY then targetCY = minCY
+	elseif targetCY > maxCY then targetCY = maxCY end
+	out.active = true
+	out.scale = k
+	out.cx, out.cy = targetCX, targetCY
+	out.left = targetCX - (w * k) / 2
+	out.top = targetCY - (h * k) / 2
+	out.right = targetCX + (w * k) / 2
+	out.bottom = targetCY + (h * k) / 2
+	out.clamped = true
+	return out
 end
 
 -- Compute the current frame/playfield/HUD/overlay/chrome rectangles in
@@ -185,7 +307,8 @@ function SU.layoutMetrics()
 			overlay = overlayRect, header = headerRect, footer = footerRect,
 			bars = { left = 0, right = 0, bottom = 0, top = 0 },
 		}
-		result.dialogue = computeDialogueLayout(result)
+		result.textArea = computeTextArea(result)
+		result.dialogue = computeDialogueLayout(result, result.textArea)
 		return result
 	end
 	-- Fullscreen: NO full-width header/footer bars. The 384x448 playfield
@@ -327,7 +450,8 @@ function SU.layoutMetrics()
 		footer = zeroRect(),
 		bars = { left = 0, right = 0, bottom = 0, top = 0 },
 	}
-	result.dialogue = computeDialogueLayout(result)
+	result.textArea = computeTextArea(result)
+	result.dialogue = computeDialogueLayout(result, result.textArea)
 	return result
 end
 
@@ -814,6 +938,20 @@ SU.applyLayout = function()
 	L.charOverlay = m.charOverlay
 	L.sideColumns = m.sideColumns == true
 	L.hudTwoColumn = m.hudTwoColumn == true
+	local ta = m.textArea or { active = false, x = PF_X, y = PF_Y, w = PF_W, h = PF_H,
+		right = PF_X + PF_W, bottom = PF_Y + PF_H, stripX = PF_X, stripW = PF_W,
+		stripRight = PF_X + PF_W, belowY = PF_Y, belowH = PF_H }
+	SU.textAreaLayout = {
+		active = ta.active == true,
+		x = ta.x, y = ta.y, w = ta.w, h = ta.h,
+		right = ta.right, bottom = ta.bottom,
+		stripX = ta.stripX, stripW = ta.stripW, stripRight = ta.stripRight,
+		belowY = ta.belowY, belowH = ta.belowH,
+		char = ta.char and {
+			x = ta.char.x, y = ta.char.y, right = ta.char.right,
+			bottom = ta.char.bottom, w = ta.char.w, h = ta.char.h,
+		} or nil,
+	}
 	local win = L.window
 	local headerBar, footerBar, hudCol, charCol, chromeFrame = L.header, L.footer, L.hud, L.char, L.chrome
 	if m.fullscreen then
@@ -1090,6 +1228,7 @@ function Play.RefreshLayoutScale()
 	if not E.frame then return E.layoutScale end
 	local scale = SU.applyLayout()
 	if SU.syncChatToast then SU.syncChatToast() end
+	if SU.applyEndingLayout then SU.applyEndingLayout() end
 	return scale
 end
 
@@ -1246,6 +1385,26 @@ function Play._GetLayoutState()
 		textX = dl.textX, textY1 = dl.textY1, textY2 = dl.textY2,
 		maxTextW = dl.maxTextW, shifted = dl.shifted == true,
 	}
+	local ta = m.textArea or { active = false, x = PF_X, y = PF_Y, w = PF_W, h = PF_H,
+		right = PF_X + PF_W, bottom = PF_Y + PF_H, stripX = PF_X, stripW = PF_W,
+		stripRight = PF_X + PF_W, belowY = PF_Y, belowH = PF_H }
+	local taLeft = dv.left + ta.x * vs
+	local taTop = dv.top - ta.y * vs
+	local taW, taH = ta.w * vs, ta.h * vs
+	local textAreaState = {
+		active = ta.active == true,
+		left = taLeft, bottom = taTop - taH, right = taLeft + taW, top = taTop,
+		width = taW, height = taH, scale = vs,
+		x = ta.x, y = ta.y, w = ta.w, h = ta.h,
+		rightView = ta.right, bottomView = ta.bottom,
+		logicalX = ta.x, logicalY = ta.y, logicalW = ta.w, logicalH = ta.h,
+		stripX = ta.stripX, stripW = ta.stripW, stripRight = ta.stripRight,
+		belowY = ta.belowY, belowH = ta.belowH,
+		char = ta.char and {
+			x = ta.char.x, y = ta.char.y, w = ta.char.w, h = ta.char.h,
+			right = ta.char.right, bottom = ta.char.bottom,
+		} or nil,
+	}
 	return {
 		fullscreen = m.fullscreen,
 		uiW = m.uiW, uiH = m.uiH,
@@ -1273,6 +1432,7 @@ function Play._GetLayoutState()
 		hud = SU.copyLayoutRect(m.hud),
 		char = SU.copyLayoutRect(m.char),
 		dialogue = dialogueState,
+		textArea = textAreaState,
 		chrome = m.chrome and SU.copyLayoutRect(m.chrome) or nil,
 		charPortrait = SU.layout.charPortrait and {
 			top = SU.layout.charPortrait.top,
