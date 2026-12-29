@@ -286,18 +286,42 @@ end
 function Frame:IsMouseOver() return true end
 -- Minimal EditBox surface used by the replay rename field (real WoW frames
 -- also expose these; non-EditBox frames simply ignore them in the mock).
-function Frame:SetFont() end
+function Frame:SetFont(font) self.font = font end
 function Frame:SetAutoFocus(v) self.autoFocus = v and true or false end
 function Frame:SetMaxLetters(n) self.maxLetters = n end
 function Frame:SetText(t) self.text = tostring(t or "") end
 function Frame:GetText() return self.text or "" end
-function Frame:SetTextInsets() end
+function Frame:SetTextInsets(l, r, t, b)
+	self.textInsets = { l, r, t, b }
+end
 function Frame:SetCursorPosition(pos) self.cursorPos = pos end
-function Frame:HighlightText() self.highlighted = true end
+function Frame:HighlightText(start, stop)
+	if start == 0 and stop == 0 then
+		self.highlighted = false
+	else
+		self.highlighted = true
+	end
+end
 function Frame:ClearFocus() self.focused = false end
 function Frame:SetFocus() self.focused = true end
 function Frame:SetMultiLine(v) self.multiLine = v and true or false end
 function Frame:SetDrawsBackground(v) self.drawsBackground = v and true or false end
+function Frame:EnableMouseWheel(v) self.mouseWheelEnabled = v and true or false end
+function Frame:SetScrollChild(child) self.scrollChild = child end
+function Frame:GetScrollChild() return self.scrollChild end
+function Frame:SetVerticalScroll(v) self.verticalScroll = tonumber(v) or 0 end
+function Frame:GetVerticalScroll() return self.verticalScroll or 0 end
+function Frame:GetVerticalScrollRange()
+	local child = self.scrollChild
+	if not child then return 0 end
+	local range = (child:GetHeight() or 0) - (self:GetHeight() or 0)
+	if range < 0 then range = 0 end
+	return range
+end
+function Frame:MouseWheel(delta)
+	local fn = self.scripts and self.scripts.OnMouseWheel
+	if fn then return fn(self, delta) end
+end
 
 function CreateFrame(kind, name, parent)
 	creation = creation + 1

@@ -16,7 +16,7 @@ local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Flight = env.M, env.T, env.T.Play, env.T.Flight
 local Sim, Combat, Ecl = T.StageSim, T.Combat, T.Ecl
 local Save, Settings = T.Save, T.Settings
-H.eq(T.VERSION, "1.1.0", "addon version")
+H.eq(T.VERSION, "1.1.1", "addon version")
 H.check(Save ~= nil and Settings ~= nil, "save and settings modules loaded")
 
 -- ---------------------------------------------------------- pure validation

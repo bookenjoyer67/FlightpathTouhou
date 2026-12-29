@@ -1,6 +1,8 @@
--- 1.1.0: portable replay export/import (FPTR1 single-line compact payload +
--- checksum, CLI /fpttouhou replay export [N] / import <line>, replay panel
--- Export button + selectable EditBox, malformed/tampered/size-cap rejection).
+-- 1.1.0/1.1.1: portable replay export/import (FPTR1 single-line compact
+-- payload + checksum, CLI /fpttouhou replay export [N] / import <line>, replay
+-- panel Export button, dedicated multiline scrollable copy dialog above the
+-- panel with focus/highlight + Ctrl+C hint + Close/Escape, malformed/tampered/
+-- size-cap rejection).
 local dir = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]+$") or "."
 local H = dofile(dir .. "/harness.lua")
 
@@ -13,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00001 })
 local M, T, Play, Replay = env.M, env.T, env.T.Play, env.T.Replay
-H.eq(T.VERSION, "1.1.0", "addon version")
+H.eq(T.VERSION, "1.1.1", "addon version")
 H.check(Replay ~= nil, "replay module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 H.eq(Replay.EXPORT_PREFIX, "FPTR1:", "export prefix")
@@ -236,6 +238,173 @@ H.eq(rb.exportInput:GetText(), "", "panel refresh clears stale export body")
 env.command("/fpttouhou replay clear")
 H.eq(Play._GetReplayButtons().export.enabled, false, "Export disabled after Clear All")
 H.eq(Play._GetReplayButtons().exportInput:GetText(), "", "export box cleared")
+
+-- ---------------------------------------------------------- dedicated copy dialog
+Replay.Clear(db)
+Replay.Add(db, rec, stageExists)
+Replay.Add(db, camp, stageExists)
+H.check(Play.OpenReplays(), "reopen replay panel for dialog checks")
+Play.RefreshReplays()
+local rb2 = Play._GetReplayButtons()
+local dlg = rb2.exportDialog
+local dlgInput = rb2.exportInput
+local modal = rb2.exportModal
+H.check(dlg ~= nil and rb2.exportPanel == dlg and modal ~= nil, "dedicated export dialog widgets exist")
+H.check(not Play.IsReplayExportOpen(), "export dialog closed initially")
+H.check(not dlg:IsShown() and not modal:IsShown(), "dialog + modal hidden initially")
+H.eq(dlgInput.multiLine, true, "export EditBox is multiline")
+H.eq(dlgInput.autoFocus, false, "export EditBox autofocus off")
+H.eq(dlgInput.maxLetters, Replay.MAX_EXPORT_LENGTH, "dialog EditBox length cap")
+H.eq(dlgInput.font, "GameFontNormal", "dialog EditBox font set")
+H.check(dlgInput.textInsets ~= nil, "dialog EditBox text insets set")
+H.check(rb2.exportHint ~= nil and rb2.exportHint:GetText():find("Ctrl+C", 1, true) ~= nil, "hint mentions Ctrl+C")
+H.check(rb2.exportHint:GetText():find("Escape", 1, true) ~= nil, "hint mentions Escape")
+H.contains(rb2.exportClose.label:GetText(), "Close", "close button label")
+H.check(rb2.exportScroll ~= nil and rb2.exportScroll.kind == "ScrollFrame", "multiline EditBox in scroll frame")
+H.check(dlg.parent == Play._GetOverlayBackdrop().parent, "dialog parented to card overlay")
+H.check(dlg:GetFrameLevel() > rb2.panel:GetFrameLevel(), "dialog above replay panel")
+H.check(dlg:GetFrameLevel() > dlg.parent:GetFrameLevel(), "dialog above overlay")
+H.eq(dlg.bg.color[4], 1, "dialog background opaque")
+H.eq(dlg.submenuW, 600, "dialog width layout")
+H.eq(dlg.submenuH, 420, "dialog height layout")
+local sublayout = Play._GetSubmenuLayout().export
+H.check(sublayout ~= nil and sublayout.w == 600 and sublayout.h == 420, "export layout entry")
+H.check(Play._GetSubmenuPanels().export == dlg, "export panel exposed in submenu panels")
+
+-- No chat print may occur after the EditBox gains focus/highlight (focus last).
+local printSawFocused = false
+local origPrint = T.Print
+T.Print = function(...)
+	if dlgInput.focused then printSawFocused = true end
+	return origPrint(...)
+end
+M.messages = {}
+rb2.export:Click()
+T.Print = origPrint
+H.check(not printSawFocused, "no T.Print after export edit box gains focus")
+H.check(Play.IsReplayExportOpen(), "Export button opens copy dialog")
+H.check(dlg:IsShown() and modal:IsShown(), "dialog + modal shown")
+H.check(same(Replay.DecodeExport(dlgInput:GetText(), stageExists), camp), "dialog holds newest replay export line")
+H.eq(dlgInput.focused, true, "dialog EditBox focused on open")
+H.eq(dlgInput.highlighted, true, "dialog EditBox text highlighted on open")
+H.eq(Play._GetReplayExportState().focusPending, true, "deferred focus pending on open")
+H.check(rb2.exportInfo:GetText():find("Replay 1", 1, true) ~= nil, "dialog info shows replay index")
+-- Simulate chat closing/stealing focus after the handler; next frame restores focus+selection.
+dlgInput:ClearFocus()
+dlgInput:HighlightText(0, 0)
+env.step(1 / 60)
+H.eq(dlgInput.focused, true, "next-frame OnUpdate restores focus")
+H.eq(dlgInput.highlighted, true, "next-frame OnUpdate restores highlight")
+H.eq(Play._GetReplayExportState().focusPending, false, "deferred focus cleared after update")
+-- Modal blocks clicks outside the dialog panel.
+local orect = M.GetScreenRect(Play._GetOverlayBackdrop().parent)
+local modalTarget = M.MouseTargetAt(orect.left + 4, orect.top - 4)
+H.eq(modalTarget, modal, "modal blocker catches clicks behind dialog")
+-- Close button clickable via real mouse hit testing at its center.
+local closeRect = M.GetScreenRect(rb2.exportClose)
+M.ClickAt((closeRect.left + closeRect.right) / 2, (closeRect.bottom + closeRect.top) / 2)
+H.check(not Play.IsReplayExportOpen(), "Close button click closes dialog")
+H.check(not dlg:IsShown() and not modal:IsShown(), "dialog + modal hidden after Close")
+H.eq(dlgInput.focused, false, "Close clears EditBox focus")
+H.eq(dlgInput:GetText(), "", "Close clears export text")
+H.check(Play.IsReplaysOpen(), "closing dialog leaves Replays panel open")
+H.eq(Play._GetReplayExportState().open, false, "dialog state closed")
+-- Escape closes and clears focus too.
+rb2.export:Click()
+H.check(Play.IsReplayExportOpen(), "reopen dialog")
+env.keyDown(dlg, "ESCAPE")
+H.check(not Play.IsReplayExportOpen(), "Escape closes dialog")
+H.eq(dlgInput.focused, false, "Escape clears focus")
+H.check(not dlg:IsShown() and not modal:IsShown(), "Escape hides dialog+modal")
+-- EditBox OnEscapePressed also closes (real-input path while focused).
+rb2.export:Click()
+H.check(Play.IsReplayExportOpen(), "reopen dialog for OnEscapePressed")
+dlgInput.scripts.OnEscapePressed(dlgInput)
+H.check(not Play.IsReplayExportOpen(), "EditBox OnEscapePressed closes dialog")
+H.eq(dlgInput.focused, false, "OnEscapePressed clears focus")
+-- Escape through the play frame's OnKeyDown also works when dialog is open.
+rb2.export:Click()
+env.keyDown(Play._GetFrame(), "ESCAPE")
+H.check(not Play.IsReplayExportOpen(), "frame ESC closes export dialog")
+-- Refresh/selection changes close dialog and clear stale text.
+rb2.export:Click()
+H.check(Play.IsReplayExportOpen(), "reopen before refresh")
+Play.RefreshReplays()
+H.check(not Play.IsReplayExportOpen(), "panel refresh closes dialog")
+H.eq(dlgInput:GetText(), "", "panel refresh clears export text")
+
+-- Multiline scroll support for long lines.
+local longLine = "FPTR1:" .. string.rep("A", 4000)
+H.check(Play.OpenReplayExportDialog(longLine), "open dialog with long line")
+H.eq(dlgInput:GetText(), longLine, "full long line lives in EditBox")
+local st0 = Play._GetReplayExportState()
+H.check(st0.scrollRange > 0, "long line produces scrollable range")
+H.check(st0.lines > 1, "long line wraps to multiple lines")
+dlgInput:MouseWheel(-3)
+local st1 = Play._GetReplayExportState()
+H.check(st1.scrollOffset > 0, "mouse wheel down scrolls EditBox content")
+rb2.exportScroll:MouseWheel(10)
+H.eq(Play._GetReplayExportState().scrollOffset, 0, "mouse wheel up returns to top")
+Play.CloseReplayExportDialog()
+H.check(not Play.IsReplayExportOpen(), "long-line dialog closes")
+
+-- CLI export opens dialog + replay panel even when panel was closed.
+Play.CloseReplays()
+H.check(not Play.IsReplaysOpen() and not Play.IsReplayExportOpen(), "panel and dialog closed before CLI export")
+M.messages = {}
+env.command("/fpttouhou replay export 2")
+H.check(Play.IsReplaysOpen(), "CLI export opens replay panel behind dialog")
+H.check(Play.IsReplayExportOpen(), "CLI export opens copy dialog when panel closed")
+H.check(same(Replay.DecodeExport(dlgInput:GetText(), stageExists), rec), "CLI export dialog holds replay 2 line")
+H.eq(dlgInput.focused, true, "CLI export dialog focused")
+H.eq(dlgInput.highlighted, true, "CLI export dialog highlighted")
+local cliPrinted
+for i = #M.messages, 1, -1 do
+	if tostring(M.messages[i]):find("FPTR1:", 1, true) then cliPrinted = tostring(M.messages[i]); break end
+end
+H.check(cliPrinted ~= nil, "CLI export still prints line as fallback")
+H.eq(cliPrinted:match("(FPTR1:%S+)"), dlgInput:GetText(), "CLI chat fallback matches dialog line")
+env.step(1 / 60)
+H.eq(dlgInput.focused, true, "CLI next-frame focus survives chat closing")
+Play.CloseReplayExportDialog()
+H.check(not Play.IsReplayExportOpen() and Play.IsReplaysOpen(), "closing CLI dialog leaves replay panel")
+Play.CloseReplays()
+H.check(not Play.IsReplaysOpen(), "replay panel closed")
+H.check(Play._GetMainCardWidgets().title:IsShown(), "main card restored after closing dialog+panel")
+
+-- Layout in windowed + fullscreen stays inside the overlay/view and screen.
+H.check(Play.OpenReplayExportDialog(longLine), "open dialog for layout checks")
+local function rectInside(a, b)
+	return a.left >= b.left - 1e-6 and a.right <= b.right + 1e-6
+		and a.bottom >= b.bottom - 1e-6 and a.top <= b.top + 1e-6
+end
+local dgRect = M.GetScreenRect(dlg)
+local ovRect = M.GetScreenRect(Play._GetOverlayBackdrop().parent)
+local frRect = M.GetScreenRect(Play._GetFrame())
+H.near(dgRect.width, 600 * ovRect.scale, 1e-3, "windowed dialog logical width scaled")
+H.near(dgRect.height, 420 * ovRect.scale, 1e-3, "windowed dialog logical height scaled")
+H.check(rectInside(dgRect, ovRect), "windowed dialog inside overlay")
+H.check(rectInside(dgRect, frRect), "windowed dialog inside frame")
+env.command("/fpttouhou fullscreen on")
+H.check(Play.IsFullscreen(), "fullscreen enabled")
+local dgFs = M.GetScreenRect(dlg)
+local stFs = Play._GetLayoutState()
+H.check(rectInside(dgFs, stFs.overlay), "fullscreen dialog inside overlay")
+H.check(rectInside(dgFs, stFs.frame), "fullscreen dialog inside screen")
+H.check(dgFs.width >= 300, "fullscreen dialog readable width")
+H.check(Play.IsReplayExportOpen(), "dialog stays open across fullscreen toggle")
+env.command("/fpttouhou fullscreen off")
+H.check(not Play.IsFullscreen(), "fullscreen disabled")
+Play.CloseReplayExportDialog()
+Play.CloseReplays()
+
+-- CLI export also works from a fully closed play window.
+Play.Close()
+H.check(not Play.IsShown(), "play window closed before CLI export")
+env.command("/fpttouhou replay export 1")
+H.check(Play.IsShown() and Play.IsReplayExportOpen(), "CLI export opens play window + dialog")
+H.eq(dlgInput.focused, true, "closed-window CLI export dialog focused")
+Play.Close()
 
 H.assertSerializable(db, "final DB plain")
 H.finish("replay_export")

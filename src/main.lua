@@ -770,13 +770,20 @@ local function stage1Command(message)
 			local rec = idx and T.Replay.Get(db, idx)
 			if not rec then
 				T.Print("No replay #" .. tostring(idx or 1) .. ".")
+			elseif T.Play and T.Play.ExportReplay then
+				-- Shared path with the Replays panel Export button: opens the
+				-- replay panel (if needed) and the copy dialog, prints the
+				-- line to chat as a secondary fallback, and applies focus last.
+				local line, err = T.Play.ExportReplay(idx)
+				if not line then
+					T.Print("Could not export replay " .. idx .. ": " .. tostring(err or "invalid replay") .. ".")
+				end
 			else
 				local line, err = T.Replay.EncodeExport(rec, replayStageExists)
 				if not line then
 					T.Print("Could not export replay " .. idx .. ": " .. tostring(err or "invalid replay") .. ".")
 				else
-					if T.Play and T.Play.SetReplayExportText then T.Play.SetReplayExportText(line) end
-					T.Print("Replay " .. idx .. " export (" .. #line .. " chars, copy the FPTR1 line):")
+					T.Print("Replay " .. idx .. " export (" .. #line .. " chars):")
 					T.Print(line)
 				end
 			end

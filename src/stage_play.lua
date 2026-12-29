@@ -360,6 +360,15 @@ local replayUI = {
 	record = nil, committed = false, lastResult = nil, index = 1,
 	verify = nil, lastVerification = nil,
 }
+-- Replay export copy dialog state (dedicated multiline scrollable EditBox
+-- popup above the replay panel; kept in a table for the 200-local limit).
+SU.exportUI = {
+	frame = nil, panel = nil, scroll = nil, bg = nil, scrollBg = nil,
+	input = nil, title = nil, info = nil, hint = nil, buttons = {},
+	index = nil, line = nil, charCount = 0, lines = 1,
+	contentHeight = 0, editW = 560, editH = 232, viewW = 560, viewH = 232,
+	pendingFocus = false,
+}
 -- Manual save-slot panel state (kept in one table for the 200-local limit).
 SU.slotUI = {
 	panel = nil, buttons = {}, index = 1,
@@ -2793,6 +2802,14 @@ SU.refreshSettingsLabels = false
 SU.buildSettingsWidgets = false
 SU.refreshReplayPanel = false
 SU.buildReplayWidgets = false
+SU.buildReplayExportWidgets = false
+SU.openReplayExportDialog = false
+SU.closeReplayExportDialog = false
+SU.hideReplayExportDialog = false
+SU.setReplayExportText = false
+SU.focusReplayExportInput = false
+SU.scheduleReplayExportFocus = false
+SU.scrollReplayExport = false
 
 SU.refreshSlotPanel = false
 SU.buildSlotWidgets = false
@@ -2995,6 +3012,7 @@ local function finishReplay(reason)
 	held = {}
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3176,6 +3194,7 @@ function Play.Continue()
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3584,6 +3603,7 @@ SU.advanceCampaignStage = function()
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3652,6 +3672,7 @@ function Play.Restart()
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3734,6 +3755,7 @@ function Play.StartReplay(record, opts)
 	overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3789,6 +3811,7 @@ function Play.Resume()
 		overlay:Hide()
 		if settingsUI.panel then settingsUI.panel:Hide() end
 		if replayUI.panel then replayUI.panel:Hide() end
+		if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 		if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3824,6 +3847,7 @@ function Play.Open()
 		Play.StopCapture()
 		if settingsUI.panel then settingsUI.panel:Hide() end
 		if replayUI.panel then replayUI.panel:Hide() end
+		if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 		if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 		if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 		if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3858,6 +3882,7 @@ SU.switchStageVisible = function(id, pendingPoolJobs)
 	hideDialogue()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -4110,6 +4135,7 @@ function Play.Close(saveReason)
 	hideDialogue()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -4157,6 +4183,10 @@ end
 ------------------------------------------------------------------------ input
 function Play.OnKeyDown(key)
 	if key == "ESCAPE" and not capturing then
+		if Play.IsReplayExportOpen and Play.IsReplayExportOpen() then
+			Play.CloseReplayExportDialog()
+			return
+		end
 		if Play.IsLeaderboardOpen and Play.IsLeaderboardOpen() then
 			Play.CloseLeaderboard()
 			return
@@ -7488,6 +7518,11 @@ Play.OpenReplays = false
 Play.CloseReplays = false
 Play.RefreshReplays = false
 Play.ToggleReplays = false
+Play.IsReplayExportOpen = false
+Play.OpenReplayExportDialog = false
+Play.CloseReplayExportDialog = false
+Play.ExportReplay = false
+Play.SetReplayExportText = false
 Play.IsLeaderboardOpen = false
 Play.OpenLeaderboard = false
 Play.CloseLeaderboard = false
@@ -7649,12 +7684,41 @@ function Play._GetReplayButtons()
 		play = replayUI.buttons.play,
 		export = replayUI.buttons.export,
 		exportInput = replayUI.exportInput,
+		exportDialog = SU.exportUI.frame,
+		exportPanel = SU.exportUI.panel,
+		exportModal = SU.exportUI.modal,
+		exportScroll = SU.exportUI.scroll,
+		exportHint = SU.exportUI.hint,
+		exportInfo = SU.exportUI.info,
+		exportClose = SU.exportUI.buttons.close,
 		clear = replayUI.buttons.clear,
 		delete = replayUI.buttons.delete,
 		rename = replayUI.buttons.rename,
 		prev = replayUI.buttons.prev,
 		next = replayUI.buttons.next,
 		back = replayUI.buttons.back,
+	}
+end
+function Play._GetReplayExportButtons()
+	local ui = SU.exportUI
+	return {
+		frame = ui.frame, dialog = ui.frame, panel = ui.panel, modal = ui.modal,
+		scroll = ui.scroll, input = ui.input, editBox = ui.input,
+		title = ui.title, info = ui.info, hint = ui.hint,
+		close = ui.buttons.close, back = ui.buttons.close,
+	}
+end
+function Play._GetReplayExportState()
+	local ui = SU.exportUI
+	return {
+		open = Play.IsReplayExportOpen(),
+		index = ui.index,
+		line = ui.line,
+		charCount = ui.charCount or 0,
+		lines = ui.lines or 1,
+		scrollOffset = (ui.scroll and ui.scroll.GetVerticalScroll and ui.scroll:GetVerticalScroll()) or 0,
+		scrollRange = (ui.scroll and ui.scroll.GetVerticalScrollRange and ui.scroll:GetVerticalScrollRange()) or 0,
+		focusPending = ui.pendingFocus == true,
 	}
 end
 function Play._GetReplayResult()
@@ -7721,6 +7785,7 @@ function Play._GetSubmenuPanels()
 		music = SU.musicUI.panel,
 		ending = SU.endingUI.panel,
 		board = SU.boardUI.panel,
+		export = SU.exportUI.panel,
 	}
 end
 function Play._GetLeaderboardButtons()

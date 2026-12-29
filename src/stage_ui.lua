@@ -527,6 +527,7 @@ SU.SUBMENU_LAYOUT = {
 	music = { w = 620, h = 456 },
 	ending = { w = 620, h = 468 },
 	board = { w = 620, h = 478 },
+	export = { w = 600, h = 420 },
 }
 
 function SU.mainCardWidgets()
@@ -562,6 +563,7 @@ function SU.anySubmenuOpen()
 		or (SU.musicUI.panel ~= nil and SU.musicUI.panel:IsShown())
 		or (SU.endingUI.panel ~= nil and SU.endingUI.panel:IsShown())
 		or (SU.boardUI.panel ~= nil and SU.boardUI.panel:IsShown())
+		or (SU.exportUI ~= nil and SU.exportUI.panel ~= nil and SU.exportUI.panel:IsShown())
 end
 
 function SU.setMainCardState(key, widget, shown)
@@ -1201,6 +1203,7 @@ end
 -- deterministic playback.
 function SU.refreshReplayPanel()
 	if not replayUI.panel then return end
+	if SU.hideReplayExportDialog then SU.hideReplayExportDialog() end
 	if T.Replay and T.Replay.Ensure then T.Replay.Ensure(rawget(_G, "FlightpathTouhouDB")) end
 	local db = rawget(_G, "FlightpathTouhouDB")
 	local list = (T.Replay and T.Replay.List and T.Replay.List(db)) or {}
@@ -1234,6 +1237,9 @@ function SU.refreshReplayPanel()
 	if replayUI.exportInput and replayUI.exportInput.SetText then
 		replayUI.exportInput:SetText("")
 		if replayUI.exportInput.ClearFocus then replayUI.exportInput:ClearFocus() end
+		if replayUI.exportInput.HighlightText then
+			pcall(replayUI.exportInput.HighlightText, replayUI.exportInput, 0, 0)
+		end
 	end
 	local b = replayUI.buttons
 	if b.play then b.play:SetEnabled(count > 0) end
@@ -1245,28 +1251,175 @@ function SU.refreshReplayPanel()
 	if b.next then b.next:SetEnabled(count > 1) end
 end
 
--- Put one exported portable FPTR1 replay line into the replay panel's
--- selectable EditBox (focused + highlighted for Ctrl+C) when the panel
--- exists; CLI exports may call this too.
-function SU.setReplayExportText(line)
-	local input = replayUI.exportInput
+-- Dedicated replay export copy dialog: an opaque modal popup raised above the
+-- Replays panel hosting a multiline, scrollable EditBox with the full FPTR1
+-- line so Ctrl+A / Ctrl+C copies the whole export. Focus + highlight are
+-- applied last on open and re-applied on the next frame (chat/slash-command
+-- focus closes after the command handler returns), and the dialog never
+-- enables keyboard capture or installs OnKeyDown handlers that would swallow
+-- Ctrl+A/C. Escape or Close clears focus and hides the dialog.
+SU.EXPORT_LAYOUT = { w = 600, h = 420, editW = 560, editH = 232, rowH = 15, charsPerLine = 78 }
+
+local function focusReplayExportInput(highlight)
+	local ui = SU.exportUI
+	local input = ui and ui.input
 	if not input then return false end
-	if input.SetText then input:SetText(line or "") end
-	if input.SetCursorPosition then input:SetCursorPosition(0) end
-	if replayUI.panel and replayUI.panel:IsShown() then
+	if replayUI.nameInput and replayUI.nameInput.ClearFocus then replayUI.nameInput:ClearFocus() end
+	if input.SetFocus then input:SetFocus() end
+	if highlight and input.HighlightText then input:HighlightText() end
+	return true
+end
+SU.focusReplayExportInput = focusReplayExportInput
+
+local function updateReplayExportHeight()
+	local ui = SU.exportUI
+	local input = ui and ui.input
+	if not input then return end
+	local L = SU.EXPORT_LAYOUT
+	local len = #(ui.line or "")
+	local lines = 1
+	if len > 0 then lines = math.ceil(len / L.charsPerLine) end
+	if lines < 1 then lines = 1 end
+	local contentH = lines * L.rowH + 16
+	if contentH < L.editH then contentH = L.editH end
+	ui.lines = lines
+	ui.contentHeight = contentH
+	if input.SetSize then input:SetSize(L.editW, contentH) end
+	if ui.scroll and ui.scroll.SetVerticalScroll then ui.scroll:SetVerticalScroll(0) end
+	ui.scrollOffset = 0
+end
+
+function SU.scrollReplayExport(delta)
+	local ui = SU.exportUI
+	local sf = ui and ui.scroll
+	if not sf then return false end
+	local cur = (sf.GetVerticalScroll and sf:GetVerticalScroll()) or 0
+	local range = (sf.GetVerticalScrollRange and sf:GetVerticalScrollRange()) or 0
+	local nv = cur - (tonumber(delta) or 0) * 48
+	if nv < 0 then nv = 0 end
+	if range > 0 and nv > range then nv = range end
+	if sf.SetVerticalScroll then sf:SetVerticalScroll(nv) end
+	ui.scrollOffset = nv
+	return true
+end
+
+function SU.scheduleReplayExportFocus()
+	local ui = SU.exportUI
+	local f = ui and ui.panel
+	if not f or not f.SetScript then return end
+	ui.pendingFocus = true
+	f:SetScript("OnUpdate", function(self)
+		if not ui.pendingFocus then return end
+		if not self:IsShown() then return end
+		ui.pendingFocus = false
+		if self.SetScript then self:SetScript("OnUpdate", nil) end
+		local input = ui.input
+		if not input then return end
 		if input.SetFocus then input:SetFocus() end
 		if input.HighlightText then input:HighlightText() end
+	end)
+end
+
+function SU.hideReplayExportDialog()
+	local ui = SU.exportUI
+	if not ui then return false end
+	ui.pendingFocus = false
+	if ui.panel and ui.panel.SetScript then pcall(ui.panel.SetScript, ui.panel, "OnUpdate", nil) end
+	if ui.input then
+		if ui.input.ClearFocus then ui.input:ClearFocus() end
+		if ui.input.HighlightText then pcall(ui.input.HighlightText, ui.input, 0, 0) end
+		if ui.input.SetText then ui.input:SetText("") end
+	end
+	if ui.panel then ui.panel:Hide() end
+	if ui.modal then ui.modal:Hide() end
+	ui.line = nil
+	ui.charCount = 0
+	ui.lines = 1
+	ui.contentHeight = 0
+	ui.index = nil
+	ui.scrollOffset = 0
+	if ui.scroll and ui.scroll.SetVerticalScroll then ui.scroll:SetVerticalScroll(0) end
+	return true
+end
+
+function SU.closeReplayExportDialog(noSync)
+	SU.hideReplayExportDialog()
+	if not noSync then
+		if SU.syncMainCardVisibility then SU.syncMainCardVisibility() end
+		if SU.refreshFooterSafe then SU.refreshFooterSafe() end
 	end
 	return true
 end
 
-function Play.SetReplayExportText(line)
-	return SU.setReplayExportText(line)
+function SU.openReplayExportDialog(line, meta)
+	if not (E.buildUI and E.buildUI()) then return false end
+	if E.phase == "hidden" then
+		if not Play.Open() then return false end
+	end
+	if E.phase == "playing" then Play.Pause("paused") end
+	local ui = SU.exportUI
+	if not ui or not ui.panel then return false end
+	meta = meta or {}
+	line = tostring(line or "")
+	if settingsUI.panel then settingsUI.panel:Hide() end
+	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
+	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
+	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
+	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
+	SU.musicUI.playing, SU.musicUI.currentPath = false, nil
+	if meta.index ~= nil then
+		replayUI.index = tonumber(meta.index) or replayUI.index
+	end
+	SU.refreshReplayPanel()
+	if replayUI.panel then replayUI.panel:Show() end
+	ui.index = tonumber(meta.index) or replayUI.index or 1
+	ui.line = line
+	ui.charCount = #line
+	if ui.title then setText(ui.title, "EXPORT REPLAY") end
+	if ui.info then
+		setText(ui.info, "Replay " .. tostring(ui.index) .. "  -  " .. tostring(#line) ..
+			" chars  -  full portable FPTR1 line\nImport with /fpttouhou replay import <line>")
+	end
+	if ui.hint then
+		setText(ui.hint, "Press Ctrl+C to copy, Escape to close  -  Mouse wheel scrolls")
+	end
+	if ui.input then
+		if ui.input.SetText then ui.input:SetText(line) end
+		if ui.input.SetCursorPosition then ui.input:SetCursorPosition(0) end
+	end
+	updateReplayExportHeight()
+	if ui.modal then ui.modal:Show() end
+	ui.panel:Show()
+	SU.syncMainCardVisibility()
+	SU.refreshFooterSafe()
+	-- Focus and highlight strictly last, then re-apply on the next frame once
+	-- any closing chat edit box / slash command has fully released focus.
+	focusReplayExportInput(true)
+	SU.scheduleReplayExportFocus()
+	return true
 end
-function Play.ExportReplay(index)
+
+function SU.setReplayExportText(line, meta)
+	return SU.openReplayExportDialog(line, meta)
+end
+
+function Play.SetReplayExportText(line, meta)
+	return SU.setReplayExportText(line, meta)
+end
+function Play.OpenReplayExportDialog(line, meta)
+	return SU.openReplayExportDialog(line, meta)
+end
+function Play.CloseReplayExportDialog()
+	return SU.closeReplayExportDialog()
+end
+function Play.IsReplayExportOpen()
+	return SU.exportUI ~= nil and SU.exportUI.panel ~= nil and SU.exportUI.panel:IsShown()
+end
+function Play.ExportReplay(index, opts)
 	if not (T.Replay and T.Replay.EncodeExport) then return nil, "replay module unavailable" end
 	local db = rawget(_G, "FlightpathTouhouDB")
-	local rec = T.Replay.Get(db, index or 1)
+	local idx = tonumber(index) or 1
+	local rec = T.Replay.Get(db, idx)
 	if not rec then return nil, "no replay" end
 	local function stageExists(id)
 		if Play.HasStage then return Play.HasStage(id) end
@@ -1274,7 +1427,12 @@ function Play.ExportReplay(index)
 	end
 	local line, err = T.Replay.EncodeExport(rec, stageExists)
 	if not line then return nil, err or "invalid replay" end
-	SU.setReplayExportText(line)
+	opts = opts or {}
+	if opts.print ~= false then
+		T.Print("Replay " .. tostring(idx) .. " export (" .. #line .. " chars):")
+		T.Print(line)
+	end
+	SU.openReplayExportDialog(line, { index = idx })
 	return line
 end
 
@@ -1356,8 +1514,9 @@ function SU.buildReplayWidgets(parent)
 		end
 	end)
 	playBtn:SetPoint("CENTER", replayUI.panel, "CENTER", -70, -120)
-	-- Export selected replay as one portable FPTR1 line into a selectable
-	-- EditBox (Ctrl+C) and chat (same as /fpttouhou replay export [N]).
+	-- Export selected replay as one portable FPTR1 line into the dedicated
+	-- copy dialog (multiline scrollable EditBox, focused + highlighted for
+	-- Ctrl+C) and chat (same as /fpttouhou replay export [N]).
 	local exportBtn = makeButton(replayUI.panel, "Export", 110, 30, "secondary", function()
 		local db = rawget(_G, "FlightpathTouhouDB")
 		local idx = replayUI.index
@@ -1366,26 +1525,9 @@ function SU.buildReplayWidgets(parent)
 		local line, err = Play.ExportReplay(idx)
 		if not line then
 			T.Print("Could not export replay " .. tostring(idx or 1) .. ": " .. tostring(err or "invalid replay") .. ".")
-			return
 		end
-		T.Print("Replay " .. tostring(idx or 1) .. " export (" .. #line .. " chars):")
-		T.Print(line)
 	end)
 	exportBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 85, -120)
-	local exportInput = CreateFrame("EditBox", nil, replayUI.panel)
-	exportInput:SetSize(540, 30)
-	exportInput:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -22)
-	if exportInput.SetAutoFocus then exportInput:SetAutoFocus(false) end
-	if exportInput.SetMaxLetters and T.Replay then exportInput:SetMaxLetters(T.Replay.MAX_EXPORT_LENGTH or 16384) end
-	if exportInput.SetFont then pcall(exportInput.SetFont, exportInput, "GameFontNormal") end
-	if exportInput.SetTextInsets then pcall(exportInput.SetTextInsets, exportInput, 6, 4, 6, 4) end
-	if exportInput.EnableMouse then exportInput:EnableMouse(true) end
-	if exportInput.SetDrawsBackground then exportInput:SetDrawsBackground(true) end
-	if exportInput.SetText then exportInput:SetText("") end
-	if exportInput.SetScript then
-		exportInput:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
-	end
-	replayUI.exportInput = exportInput
 	local clearBtn = makeButton(replayUI.panel, "Clear All", 130, 24, "secondary", function()
 		T.Replay.Clear(rawget(_G, "FlightpathTouhouDB"))
 		replayUI.index = 0
@@ -1404,6 +1546,103 @@ function SU.buildReplayWidgets(parent)
 		prev = prev, next = nextBtn, back = backBtn,
 	}
 	replayUI.panel:Hide()
+end
+
+-- Dedicated replay export copy dialog widgets. Built once on the card overlay
+-- above the Replays panel: full-overlay modal blocker + opaque 600x420 dialog
+-- with a multiline scrollable EditBox, hint label and Close button.
+function SU.buildReplayExportWidgets(parent)
+	local ui = SU.exportUI
+	if not ui then
+		ui = { buttons = {} }
+		SU.exportUI = ui
+	end
+	local L = SU.EXPORT_LAYOUT
+	ui.editW, ui.editH = L.editW, L.editH
+	local modal = CreateFrame("Frame", nil, parent)
+	ui.modal = modal
+	modal:SetSize(VIEW_W, VIEW_H)
+	modal:SetPoint("CENTER", parent, "CENTER", 0, 0)
+	if modal.SetFrameLevel then modal:SetFrameLevel(parent:GetFrameLevel() + 5) end
+	modal:EnableMouse(true)
+	local dim = modal:CreateTexture(nil, "BACKGROUND")
+	ui.dim = dim
+	dim:SetAllPoints(modal)
+	dim:SetColorTexture(0, 0, 0, 0.62)
+	local panel = CreateFrame("Frame", nil, parent)
+	ui.panel = panel
+	ui.frame = panel
+	panel:SetSize(L.w, L.h)
+	panel:SetPoint("CENTER", parent, "CENTER", 0, 0)
+	panel:EnableMouse(true)
+	if panel.SetFrameLevel then panel:SetFrameLevel(parent:GetFrameLevel() + 7) end
+	local bg = panel:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(panel)
+	bg:SetColorTexture(0.015, 0.018, 0.030, 1.0)
+	panel.bg = bg
+	panel.submenuW, panel.submenuH = L.w, L.h
+	ui.bg = bg
+	ui.title = label(panel, "GameFontNormalLarge", "CENTER", 0, 184, "EXPORT REPLAY", COLORS.gold, 560)
+	ui.info = label(panel, "GameFontNormalSmall", "CENTER", 0, 146, "", COLORS.text, 550)
+	if ui.info.SetHeight then ui.info:SetHeight(32) end
+	ui.info:SetJustifyH("CENTER")
+	local sbg = panel:CreateTexture(nil, "BACKGROUND")
+	ui.scrollBg = sbg
+	sbg:SetColorTexture(0.03, 0.034, 0.052, 1)
+	sbg:SetSize(L.editW, L.editH)
+	sbg:SetPoint("CENTER", panel, "CENTER", 0, -6)
+	local sf = CreateFrame("ScrollFrame", nil, panel)
+	ui.scroll = sf
+	sf:SetSize(L.editW, L.editH)
+	sf:SetPoint("CENTER", panel, "CENTER", 0, -6)
+	sf:EnableMouse(true)
+	if sf.EnableMouseWheel then pcall(sf.EnableMouseWheel, sf, true) end
+	if sf.SetClipsChildren then sf:SetClipsChildren(true) end
+	if sf.SetScript then
+		sf:SetScript("OnMouseWheel", function(_, delta) return SU.scrollReplayExport(delta) end)
+	end
+	local input = CreateFrame("EditBox", nil, sf)
+	ui.input = input
+	input:SetSize(L.editW, L.editH)
+	input:SetPoint("TOPLEFT", sf, "TOPLEFT", 0, 0)
+	if input.SetMultiLine then input:SetMultiLine(true) end
+	if input.SetAutoFocus then input:SetAutoFocus(false) end
+	if input.SetMaxLetters and T.Replay then input:SetMaxLetters(T.Replay.MAX_EXPORT_LENGTH or 16384) end
+	if input.SetFont then pcall(input.SetFont, input, "GameFontNormal") end
+	if input.SetTextInsets then pcall(input.SetTextInsets, input, 8, 8, 8, 8) end
+	if input.EnableMouse then input:EnableMouse(true) end
+	if input.SetDrawsBackground then input:SetDrawsBackground(true) end
+	if input.EnableMouseWheel then pcall(input.EnableMouseWheel, input, true) end
+	if input.SetText then input:SetText("") end
+	if input.SetScript then
+		input:SetScript("OnMouseWheel", function(_, delta) return SU.scrollReplayExport(delta) end)
+		input:SetScript("OnEscapePressed", function(self)
+			if self.ClearFocus then self:ClearFocus() end
+			SU.closeReplayExportDialog()
+		end)
+	end
+	if sf.SetScrollChild then sf:SetScrollChild(input) end
+	replayUI.exportInput = input
+	ui.hint = label(panel, "GameFontNormalSmall", "CENTER", 0, -138,
+		"Press Ctrl+C to copy, Escape to close  -  Mouse wheel scrolls", COLORS.gold, 560)
+	local closeBtn = makeButton(panel, "Close", 130, 28, "primary", function()
+		SU.closeReplayExportDialog()
+	end)
+	closeBtn:SetPoint("CENTER", panel, "CENTER", 0, -178)
+	ui.buttons.close = closeBtn
+	if panel.SetScript then
+		panel:SetScript("OnKeyDown", function(_, key)
+			if key == "ESCAPE" then SU.closeReplayExportDialog() end
+		end)
+		panel:SetScript("OnHide", function()
+			local u = SU.exportUI
+			u.pendingFocus = false
+			if u.input and u.input.ClearFocus then u.input:ClearFocus() end
+			if u.modal then u.modal:Hide() end
+		end)
+	end
+	panel:Hide()
+	modal:Hide()
 end
 -- Music room: browse and play the 14 stage/boss themes derived from the
 -- data pack. Labels are marked approximated in the panel.
@@ -2384,6 +2623,7 @@ local function buildUI()
 	buildOverlayWidgets(E.overlay)
 	SU.buildSettingsWidgets(E.overlay)
 	SU.buildReplayWidgets(E.overlay)
+	SU.buildReplayExportWidgets(E.overlay)
 	SU.buildSlotWidgets(E.overlay)
 	SU.buildMusicWidgets(E.overlay)
 	SU.buildEndingWidgets(E.overlay)
@@ -2612,6 +2852,7 @@ function Play.OpenMusicRoom(index)
 	end
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
@@ -2685,6 +2926,7 @@ function Play.OpenEnding(kind)
 	end
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
@@ -2967,6 +3209,7 @@ function Play.OpenSettings()
 	if E.phase == "playing" then Play.Pause("paused") end
 	if not settingsUI.panel then return false end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3003,6 +3246,7 @@ function Play.OpenReplays()
 	if E.phase == "playing" then Play.Pause("paused") end
 	if not replayUI.panel then return false end
 	if settingsUI.panel then settingsUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -3017,6 +3261,7 @@ function Play.OpenReplays()
 end
 
 function Play.CloseReplays()
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if replayUI.panel then replayUI.panel:Hide() end
 	SU.syncMainCardVisibility()
 	SU.refreshFooterSafe()
@@ -3066,6 +3311,7 @@ function Play.OpenLeaderboard(board, opts)
 	if ui.stage == 7 then ui.diff = 4 elseif ui.diff == 4 then ui.diff = 1 end
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end

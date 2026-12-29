@@ -298,6 +298,7 @@ function Play.ResumeSavedRun()
 	E.overlay:Hide()
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.slotUI.panel then SU.slotUI.panel:Hide() end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
@@ -500,6 +501,7 @@ function Play.OpenSaveSlots()
 	end
 	if settingsUI.panel then settingsUI.panel:Hide() end
 	if replayUI.panel then replayUI.panel:Hide() end
+	if SU.closeReplayExportDialog then SU.closeReplayExportDialog(true) end
 	if SU.musicUI.panel then SU.musicUI.panel:Hide() end
 	if SU.endingUI.panel then SU.endingUI.panel:Hide() end
 	if SU.boardUI.panel then SU.boardUI.panel:Hide() end
