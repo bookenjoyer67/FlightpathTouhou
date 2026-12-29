@@ -174,7 +174,17 @@ local function stageChoiceText()
 	return string.format("Stage %d of %d  -  %s", sid, #list, shortName), idx, list
 end
 
+-- Selectors are locked while a run is actively playing or paused so the
+-- menu/panel selection and visuals can never diverge from the live sim.
+-- Pausing/playing keeps the active run's character/shot/difficulty frozen;
+-- menu/clear/game-over selections apply to the next run.
+function SU.selectorLocked()
+	local ph = E.phase
+	return E.sim ~= nil and (ph == "playing" or ph == "paused")
+end
+
 local function cycleStage(dir)
+	if SU.selectorLocked() then return end
 	local list = SU.selectableStages()
 	if #list <= 1 then return end
 	local cur = Play.GetStage and Play.GetStage() or E.activeStageId
@@ -323,10 +333,11 @@ local function refreshSetupChoice()
 	setText(E.diffSelectLabel, diffLabel)
 	local sid = (E.stageData and E.stageData.id) or E.activeStageId
 	local extra = sid >= 7
-	if E.diffPrevBtn then E.diffPrevBtn:SetEnabled(not extra) end
-	if E.diffNextBtn then E.diffNextBtn:SetEnabled(not extra) end
-	if E.shotPrevBtn then E.shotPrevBtn:SetEnabled(true) end
-	if E.shotNextBtn then E.shotNextBtn:SetEnabled(true) end
+	local locked = SU.selectorLocked()
+	if E.diffPrevBtn then E.diffPrevBtn:SetEnabled(not locked and not extra) end
+	if E.diffNextBtn then E.diffNextBtn:SetEnabled(not locked and not extra) end
+	if E.shotPrevBtn then E.shotPrevBtn:SetEnabled(not locked) end
+	if E.shotNextBtn then E.shotNextBtn:SetEnabled(not locked) end
 	if SU.practiceBtn then
 		local allowed = SU.practiceAllowedFor(sid)
 		if allowed then
@@ -352,7 +363,7 @@ local function refreshStageChoice()
 	local text, _, list = stageChoiceText()
 	local L = SU.OVERLAY_LAYOUT
 	setText(E.stageSelectLabel, SU.fitText(text, L and L.stageLabelWidth or 420, "GameFontNormal"))
-	local enabled = #list > 1
+	local enabled = #list > 1 and not SU.selectorLocked()
 	if E.stagePrevBtn then E.stagePrevBtn:SetEnabled(enabled) end
 	if E.stageNextBtn then E.stageNextBtn:SetEnabled(enabled) end
 	refreshSetupChoice()
@@ -389,6 +400,7 @@ local function refreshSetupLabels()
 end
 
 local function cycleShot(dir)
+	if SU.selectorLocked() then return end
 	local idx = E.activeCharacter * 2 + E.activeShotType
 	idx = ((idx + dir) % 4 + 4) % 4
 	E.activeCharacter, E.activeShotType = floor(idx / 2), idx % 2
@@ -398,6 +410,7 @@ local function cycleShot(dir)
 end
 
 local function cycleDifficulty(dir)
+	if SU.selectorLocked() then return end
 	if ((E.stageData and E.stageData.id) or E.activeStageId) >= 7 then return end
 	E.activeDifficulty = ((E.activeDifficulty + dir) % 4 + 4) % 4
 	persistSelection("difficulty", E.activeDifficulty)
@@ -711,6 +724,7 @@ SU.SETTING_TOGGLES = {
 	{ key = "showFps", label = "FPS counter", flag = true },
 	{ key = "autoLowGfx", label = "Auto-low graphics", flag = true },
 	{ key = "playFullscreen", label = "Fullscreen", flag = true },
+	{ key = "showChatFullscreen", label = "Show chat in fullscreen" },
 	{ key = "shareLeaderboard", label = "Share leaderboard" },
 }
 
@@ -813,6 +827,250 @@ function SU.fpsTick(elapsed)
 	end
 end
 
+-- Fullscreen chat toast (1.1.0): in fullscreen the addon's DIALOG frame
+-- covers normal WoW chat. Listen to public chat events while the play window
+-- is open, refresh one compact fading text line (speaker + text, colored by
+-- channel), auto-hide after ~10 s, and show only in fullscreen when the
+-- persisted Show chat in fullscreen toggle is on. Never mouse-enabled or
+-- focused, and never touched by Play.Render.
+SU.CHAT_TOAST_DURATION = 10
+SU.CHAT_TOAST_FADE = 1
+SU.CHAT_TOAST_MAX_CHARS = 240
+SU.CHAT_TOAST_MAX_LINES = 2
+SU.CHAT_EVENT_STYLES = {
+	CHAT_MSG_SAY = { color = { 0.96, 0.96, 0.96 } },
+	CHAT_MSG_YELL = { color = { 0.96, 0.36, 0.30 } },
+	CHAT_MSG_EMOTE = { color = { 0.86, 0.72, 0.96 } },
+	CHAT_MSG_PARTY = { color = { 0.55, 0.78, 1.00 } },
+	CHAT_MSG_PARTY_LEADER = { color = { 0.55, 0.78, 1.00 } },
+	CHAT_MSG_RAID = { color = { 1.00, 0.56, 0.20 } },
+	CHAT_MSG_RAID_LEADER = { color = { 1.00, 0.56, 0.20 } },
+	CHAT_MSG_RAID_WARNING = { color = { 1.00, 0.56, 0.20 } },
+	CHAT_MSG_GUILD = { color = { 0.38, 0.95, 0.48 } },
+	CHAT_MSG_OFFICER = { color = { 0.48, 0.88, 0.56 } },
+	CHAT_MSG_WHISPER = { color = { 1.00, 0.58, 0.95 } },
+	CHAT_MSG_WHISPER_INFORM = { color = { 1.00, 0.58, 0.95 } },
+	CHAT_MSG_CHANNEL = { color = { 0.92, 0.78, 0.46 } },
+	CHAT_MSG_SYSTEM = { color = { 0.96, 0.86, 0.46 } },
+	CHAT_MSG_MONSTER_SAY = { color = { 0.85, 0.66, 1.00 } },
+	CHAT_MSG_MONSTER_YELL = { color = { 0.85, 0.66, 1.00 } },
+	CHAT_MSG_MONSTER_EMOTE = { color = { 0.85, 0.66, 1.00 } },
+	CHAT_MSG_MONSTER_WHISPER = { color = { 0.85, 0.66, 1.00 } },
+	CHAT_MSG_BATTLEGROUND = { color = { 0.55, 0.78, 1.00 } },
+	CHAT_MSG_INSTANCE_CHAT = { color = { 0.55, 0.78, 1.00 } },
+}
+SU.CHAT_EVENTS = {
+	"CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_EMOTE",
+	"CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER",
+	"CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_RAID_WARNING",
+	"CHAT_MSG_GUILD", "CHAT_MSG_OFFICER",
+	"CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM",
+	"CHAT_MSG_CHANNEL", "CHAT_MSG_SYSTEM",
+	"CHAT_MSG_MONSTER_SAY", "CHAT_MSG_MONSTER_YELL",
+	"CHAT_MSG_MONSTER_EMOTE", "CHAT_MSG_MONSTER_WHISPER",
+	"CHAT_MSG_BATTLEGROUND", "CHAT_MSG_INSTANCE_CHAT",
+}
+SU.chatToast = {
+	frame = nil, bg = nil, text = nil,
+	active = false, timer = 0, alpha = 1,
+	duration = SU.CHAT_TOAST_DURATION, fade = SU.CHAT_TOAST_FADE,
+	event = nil, line = "", color = nil,
+}
+
+function SU.chatSanitize(raw)
+	local s = tostring(raw or "")
+	s = s:gsub("[%c]", " ")
+	s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+	return s
+end
+
+function SU.buildChatToast(win, base)
+	local t = SU.chatToast
+	if t.frame then return t.frame end
+	local f = CreateFrame("Frame", nil, win)
+	f:SetSize(420, 36)
+	f:SetFrameLevel(base + 13)
+	f:EnableMouse(false)
+	f:EnableKeyboard(false)
+	f:Hide()
+	local bg = f:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(f)
+	bg:SetColorTexture(0.01, 0.012, 0.02, 0.78)
+	local fs = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	fs:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -5)
+	fs:SetSize(404, 26)
+	if fs.SetJustifyH then fs:SetJustifyH("LEFT") end
+	if fs.SetJustifyV then fs:SetJustifyV("MIDDLE") end
+	if fs.SetWordWrap then pcall(fs.SetWordWrap, fs, true) end
+	if fs.SetMaxLines then pcall(fs.SetMaxLines, fs, SU.CHAT_TOAST_MAX_LINES) end
+	fs:SetText("")
+	t.frame, t.bg, t.text = f, bg, fs
+	f:SetScript("OnUpdate", function(_, elapsed) SU.chatToastTick(elapsed) end)
+	return f
+end
+
+function SU.applyChatToastLayout(m)
+	local t = SU.chatToast
+	if not t or not t.frame then return end
+	if not (m and m.fullscreen) then
+		if t.frame:IsShown() then t.frame:Hide() end
+		return
+	end
+	local pf = m.playfield
+	local win = SU.layout and SU.layout.window
+	if not win or not pf then return end
+	local w = floor(pf.width * 0.86)
+	if w > 640 then w = 640 end
+	if w < 160 then w = 160 end
+	if w > pf.width - 16 then w = pf.width - 16 end
+	if w < 80 then w = 80 end
+	local h = 36
+	local inset = 12
+	local x = pf.left + (pf.width - w) / 2
+	local topY = pf.bottom + inset + h
+	t.frame:ClearAllPoints()
+	t.frame:SetPoint("TOPLEFT", win, "TOPLEFT", x, -(m.uiH - topY))
+	t.frame:SetSize(w, h)
+	if t.text then
+		t.text:ClearAllPoints()
+		t.text:SetPoint("TOPLEFT", t.frame, "TOPLEFT", 8, -5)
+		t.text:SetSize(w - 16, h - 10)
+	end
+end
+
+function SU.syncChatToast()
+	local t = SU.chatToast
+	if not t or not t.frame then return end
+	local allowed = t.active == true and (t.timer or 0) > 0
+		and SU.layout and SU.layout.fullscreen == true
+		and E.frame ~= nil and E.frame:IsShown() and E.phase ~= "hidden"
+		and T.Settings and T.Settings.GetShowChatFullscreen and T.Settings.GetShowChatFullscreen()
+	if allowed then
+		if t.frame.SetAlpha then t.frame:SetAlpha(t.alpha or 1) end
+		if not t.frame:IsShown() then t.frame:Show() end
+	else
+		if t.frame:IsShown() then t.frame:Hide() end
+	end
+end
+
+function SU.resetChatToast()
+	local t = SU.chatToast
+	if not t then return end
+	t.active = false
+	t.timer = 0
+	t.alpha = 1
+	t.event = nil
+	t.line = ""
+	t.color = nil
+	t.lastText = nil
+	if t.frame then
+		if t.frame.SetAlpha then t.frame:SetAlpha(1) end
+		if t.frame:IsShown() then t.frame:Hide() end
+	end
+	if t.text and t.text.SetText and t.text.GetText and t.text:GetText() ~= "" then
+		t.text:SetText("")
+	end
+end
+
+function SU.chatToastTick(elapsed)
+	local t = SU.chatToast
+	if not t or not t.frame or not t.active then return end
+	if not t.frame:IsShown() then return end
+	elapsed = tonumber(elapsed) or 0
+	if elapsed < 0 then elapsed = 0 end
+	if elapsed > 60 then elapsed = 60 end
+	t.timer = (t.timer or 0) - elapsed
+	if t.timer <= 0 then
+		t.timer = 0
+		t.active = false
+		t.alpha = 0
+		if t.frame.SetAlpha then t.frame:SetAlpha(0) end
+		if t.frame:IsShown() then t.frame:Hide() end
+		return
+	end
+	local alpha = 1
+	if t.timer < SU.CHAT_TOAST_FADE then alpha = t.timer / SU.CHAT_TOAST_FADE end
+	if alpha < 0 then alpha = 0 elseif alpha > 1 then alpha = 1 end
+	if t.alpha ~= alpha then
+		t.alpha = alpha
+		if t.frame.SetAlpha then t.frame:SetAlpha(alpha) end
+	end
+end
+
+function SU.onChatEvent(event, ...)
+	if not (E.frame and E.frame:IsShown() and E.phase ~= "hidden") then return end
+	if not (SU.layout and SU.layout.fullscreen == true) then return end
+	if not (T.Settings and T.Settings.GetShowChatFullscreen and T.Settings.GetShowChatFullscreen()) then return end
+	local style = SU.CHAT_EVENT_STYLES[event]
+	if not style then return end
+	local t = SU.chatToast
+	if not t or not t.frame then return end
+	local textRaw, speakerRaw, _, channelRaw = ...
+	local text = SU.chatSanitize(textRaw)
+	if text == "" then return end
+	local speaker = SU.chatSanitize(speakerRaw)
+	if speaker == "" then
+		if event == "CHAT_MSG_SYSTEM" then speaker = "System"
+		elseif tostring(event):find("MONSTER", 1, true) then speaker = "Monster"
+		else speaker = "Unknown" end
+	end
+	local channel = ""
+	if event == "CHAT_MSG_CHANNEL" then channel = SU.chatSanitize(channelRaw) end
+	local line
+	if event == "CHAT_MSG_SYSTEM" then
+		line = speaker .. ": " .. text
+	elseif channel ~= "" then
+		line = "[" .. channel .. "] " .. speaker .. ": " .. text
+	else
+		line = speaker .. ": " .. text
+	end
+	if #line > SU.CHAT_TOAST_MAX_CHARS then
+		line = line:sub(1, SU.CHAT_TOAST_MAX_CHARS - 3) .. "..."
+	end
+	local c = style.color or { 1, 1, 1 }
+	t.event = event
+	t.line = line
+	t.color = c
+	t.timer = SU.CHAT_TOAST_DURATION
+	t.active = true
+	t.alpha = 1
+	if t.text then
+		if t.text.SetTextColor then t.text:SetTextColor(c[1], c[2], c[3], 1) end
+		if t.lastText ~= line then
+			t.lastText = line
+			if t.text.SetText then t.text:SetText(line) end
+		end
+	end
+	if t.frame.SetAlpha then t.frame:SetAlpha(1) end
+	SU.syncChatToast()
+end
+
+function Play.SyncChatToast()
+	SU.syncChatToast()
+	return true
+end
+
+function Play._GetChatToast()
+	local t = SU.chatToast
+	if not t then return nil end
+	return {
+		frame = t.frame, textWidget = t.text, bg = t.bg,
+		shown = t.frame ~= nil and t.frame:IsShown() or false,
+		active = t.active == true,
+		timer = t.timer or 0,
+		duration = t.duration,
+		fade = t.fade,
+		event = t.event,
+		line = t.line or "",
+		color = t.color,
+		alpha = t.alpha or 1,
+		mouseEnabled = t.frame ~= nil and t.frame.mouseEnabled == true or false,
+		keyboardEnabled = t.frame ~= nil and t.frame.keyboardEnabled == true or false,
+		focused = t.frame ~= nil and t.frame.focused == true or false,
+	}
+end
+Play._GetChatToastState = Play._GetChatToast
+
 function SU.refreshKeyHints()
 	if not hud or not hud.hint1 then return end
 	local move, shoot, bomb, focus, pause, keys = SU.keyHelpParts()
@@ -850,6 +1108,7 @@ function SU.applyToggleSetting(name)
 	SU.refreshSettingsLabels()
 	SU.refreshFooterSafe()
 	SU.syncFps()
+	if SU.syncChatToast then SU.syncChatToast() end
 	if T.Settings and T.Settings.SyncLowGraphics then
 		T.Settings.SyncLowGraphics(E.frame ~= nil and E.frame:IsShown() and E.phase ~= "hidden")
 	end
@@ -884,20 +1143,20 @@ function SU.buildSettingsWidgets(parent)
 	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
 	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 208, "SETTINGS", COLORS.gold)
 
-	-- Nine setting toggles (24 px high, 24 px pitch) and eight key rows
-	-- (20 px high, 21 px pitch) plus Reset Keys/Back fit the 520x480 panel
-	-- without overlaps or clipping (top title 197..219, toggles 188..-28,
-	-- keys -28..-195, buttons -201..-227 inside +/-240).
-	local y = 176
+	-- Ten setting toggles (22 px high, 22 px pitch) and eight key rows
+	-- (20 px high, 20 px pitch) plus Reset Keys/Back fit the 520x480 panel
+	-- without overlaps or clipping (title 201..223, toggles 193..-27,
+	-- keys -28..-188, buttons -199..-225 inside +/-240).
+	local y = 182
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
-		local btn = makeButton(settingsUI.panel, initLabel, 260, 24, "secondary", function()
+		local btn = makeButton(settingsUI.panel, initLabel, 260, 22, "secondary", function()
 			SU.applyToggleSetting(def.key)
 		end)
 		btn:SetPoint("CENTER", settingsUI.panel, "CENTER", 0, y)
 		settingsUI.buttons[def.key] = btn
-		y = y - 24
+		y = y - 22
 	end
 
 	local keyOrder = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
@@ -922,7 +1181,7 @@ function SU.buildSettingsWidgets(parent)
 		end)
 		nextBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, y)
 		settingsUI.keyRows[action] = { prev = prev, next = nextBtn, value = value, title = title }
-		y = y - 21
+		y = y - 20
 	end
 
 	settingsUI.resetBtn = makeButton(settingsUI.panel, "Reset Keys", 140, 26, "secondary", function()
@@ -930,11 +1189,11 @@ function SU.buildSettingsWidgets(parent)
 		SU.refreshSettingsLabels()
 		SU.refreshFooterSafe()
 	end)
-	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -214)
+	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -212)
 	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 26, "primary", function()
 		Play.CloseSettings()
 	end)
-	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -214)
+	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -212)
 	settingsUI.panel:Hide()
 end
 
@@ -963,7 +1222,7 @@ function SU.refreshReplayPanel()
 			T.Replay.Describe(rec) .. contLine ..
 			"\nInput runs: " .. #rec.runs .. "   Dialogue advances: " .. #rec.advances ..
 			"\nSeed " .. tostring(rec.seed) .. "   Saved " .. T.FormatTimestamp(rec.savedAt) ..
-			"\nRename above or /fpttouhou replay rename N <name>")
+			"\nRename / Export or /fpttouhou replay export N")
 		setText(replayUI.countLabel, "Replay " .. replayUI.index .. " of " .. count)
 	else
 		setText(replayUI.desc, "No replays recorded yet.\nFinish or close a stage run to record one.")
@@ -972,13 +1231,51 @@ function SU.refreshReplayPanel()
 	if replayUI.nameInput and replayUI.nameInput.SetText then
 		replayUI.nameInput:SetText(rec and slotName or "")
 	end
+	if replayUI.exportInput and replayUI.exportInput.SetText then
+		replayUI.exportInput:SetText("")
+		if replayUI.exportInput.ClearFocus then replayUI.exportInput:ClearFocus() end
+	end
 	local b = replayUI.buttons
 	if b.play then b.play:SetEnabled(count > 0) end
+	if b.export then b.export:SetEnabled(count > 0) end
 	if b.clear then b.clear:SetEnabled(count > 0) end
 	if b.delete then b.delete:SetEnabled(count > 0) end
 	if b.rename then b.rename:SetEnabled(count > 0) end
 	if b.prev then b.prev:SetEnabled(count > 1) end
 	if b.next then b.next:SetEnabled(count > 1) end
+end
+
+-- Put one exported portable FPTR1 replay line into the replay panel's
+-- selectable EditBox (focused + highlighted for Ctrl+C) when the panel
+-- exists; CLI exports may call this too.
+function SU.setReplayExportText(line)
+	local input = replayUI.exportInput
+	if not input then return false end
+	if input.SetText then input:SetText(line or "") end
+	if input.SetCursorPosition then input:SetCursorPosition(0) end
+	if replayUI.panel and replayUI.panel:IsShown() then
+		if input.SetFocus then input:SetFocus() end
+		if input.HighlightText then input:HighlightText() end
+	end
+	return true
+end
+
+function Play.SetReplayExportText(line)
+	return SU.setReplayExportText(line)
+end
+function Play.ExportReplay(index)
+	if not (T.Replay and T.Replay.EncodeExport) then return nil, "replay module unavailable" end
+	local db = rawget(_G, "FlightpathTouhouDB")
+	local rec = T.Replay.Get(db, index or 1)
+	if not rec then return nil, "no replay" end
+	local function stageExists(id)
+		if Play.HasStage then return Play.HasStage(id) end
+		return id >= 1 and id <= 7
+	end
+	local line, err = T.Replay.EncodeExport(rec, stageExists)
+	if not line then return nil, err or "invalid replay" end
+	SU.setReplayExportText(line)
+	return line
 end
 
 function SU.buildReplayWidgets(parent)
@@ -1050,7 +1347,7 @@ function SU.buildReplayWidgets(parent)
 		input:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
 	end
 
-	local playBtn = makeButton(replayUI.panel, "Play Replay", 170, 30, "primary", function()
+	local playBtn = makeButton(replayUI.panel, "Play Replay", 150, 30, "primary", function()
 		local db = rawget(_G, "FlightpathTouhouDB")
 		local rec = T.Replay and T.Replay.Get(db, replayUI.index)
 		if not rec then return end
@@ -1058,7 +1355,37 @@ function SU.buildReplayWidgets(parent)
 			T.Print("Could not start replay.")
 		end
 	end)
-	playBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -120)
+	playBtn:SetPoint("CENTER", replayUI.panel, "CENTER", -70, -120)
+	-- Export selected replay as one portable FPTR1 line into a selectable
+	-- EditBox (Ctrl+C) and chat (same as /fpttouhou replay export [N]).
+	local exportBtn = makeButton(replayUI.panel, "Export", 110, 30, "secondary", function()
+		local db = rawget(_G, "FlightpathTouhouDB")
+		local idx = replayUI.index
+		local rec = T.Replay and T.Replay.Get(db, idx)
+		if not rec then return end
+		local line, err = Play.ExportReplay(idx)
+		if not line then
+			T.Print("Could not export replay " .. tostring(idx or 1) .. ": " .. tostring(err or "invalid replay") .. ".")
+			return
+		end
+		T.Print("Replay " .. tostring(idx or 1) .. " export (" .. #line .. " chars):")
+		T.Print(line)
+	end)
+	exportBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 85, -120)
+	local exportInput = CreateFrame("EditBox", nil, replayUI.panel)
+	exportInput:SetSize(540, 30)
+	exportInput:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -22)
+	if exportInput.SetAutoFocus then exportInput:SetAutoFocus(false) end
+	if exportInput.SetMaxLetters and T.Replay then exportInput:SetMaxLetters(T.Replay.MAX_EXPORT_LENGTH or 16384) end
+	if exportInput.SetFont then pcall(exportInput.SetFont, exportInput, "GameFontNormal") end
+	if exportInput.SetTextInsets then pcall(exportInput.SetTextInsets, exportInput, 6, 4, 6, 4) end
+	if exportInput.EnableMouse then exportInput:EnableMouse(true) end
+	if exportInput.SetDrawsBackground then exportInput:SetDrawsBackground(true) end
+	if exportInput.SetText then exportInput:SetText("") end
+	if exportInput.SetScript then
+		exportInput:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+	end
+	replayUI.exportInput = exportInput
 	local clearBtn = makeButton(replayUI.panel, "Clear All", 130, 24, "secondary", function()
 		T.Replay.Clear(rawget(_G, "FlightpathTouhouDB"))
 		replayUI.index = 0
@@ -1073,7 +1400,7 @@ function SU.buildReplayWidgets(parent)
 	end)
 	backBtn:SetPoint("CENTER", replayUI.panel, "CENTER", 0, -208)
 	replayUI.buttons = {
-		play = playBtn, clear = clearBtn, delete = deleteBtn, rename = renameBtn,
+		play = playBtn, export = exportBtn, clear = clearBtn, delete = deleteBtn, rename = renameBtn,
 		prev = prev, next = nextBtn, back = backBtn,
 	}
 	replayUI.panel:Hide()
@@ -2152,6 +2479,7 @@ local function buildUI()
 	SU.fps.ticker = CreateFrame("Frame")
 	SU.fps.ticker:SetScript("OnUpdate", function(_, elapsed) SU.fpsTick(elapsed) end)
 	SU.fps.ticker:Hide()
+	SU.buildChatToast(win, base)
 
 	-- Texture pools are created lazily per layer/sheet by getPool().
 	E.pools = {}
@@ -2160,14 +2488,19 @@ local function buildUI()
 	E.frame:SetScript("OnUpdate", function(_, elapsed) Play.OnUpdate(elapsed) end)
 	E.frame:SetScript("OnKeyDown", function(_, key) Play.OnKeyDown(key) end)
 	E.frame:SetScript("OnKeyUp", function(_, key) Play.OnKeyUp(key) end)
-	E.frame:SetScript("OnEvent", function(_, event)
+	E.frame:SetScript("OnEvent", function(_, event, ...)
 		if event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then
 			Play.RefreshLayoutScale()
+		elseif SU.CHAT_EVENT_STYLES[event] then
+			SU.onChatEvent(event, ...)
 		end
 	end)
 	if E.frame.RegisterEvent then
 		pcall(E.frame.RegisterEvent, E.frame, "UI_SCALE_CHANGED")
 		pcall(E.frame.RegisterEvent, E.frame, "DISPLAY_SIZE_CHANGED")
+		for i = 1, #SU.CHAT_EVENTS do
+			pcall(E.frame.RegisterEvent, E.frame, SU.CHAT_EVENTS[i])
+		end
 	end
 	E.frame:SetScript("OnShow", function()
 		if T.Settings and T.Settings.LowGraphicsWindowShown then
@@ -2175,11 +2508,13 @@ local function buildUI()
 		elseif T.Settings and T.Settings.SyncLowGraphics then
 			T.Settings.SyncLowGraphics(true)
 		end
+		if SU.syncChatToast then SU.syncChatToast() end
 	end)
 	E.frame:SetScript("OnHide", function()
 		Play.StopCapture()
 		stopMusicNow()
 		if E.phase ~= "hidden" then E.phase = "hidden" end
+		if SU.resetChatToast then SU.resetChatToast() end
 		-- Debounce transient hide/show pairs (stage/menu/fullscreen
 		-- transitions); only a sustained hide restores graphics CVars.
 		if T.Settings and T.Settings.LowGraphicsWindowHidden then
@@ -2598,6 +2933,7 @@ function Play.RefreshSettings()
 	Play.RefreshLayoutScale()
 	SU.refreshSettingsLabels()
 	SU.syncFps()
+	if SU.syncChatToast then SU.syncChatToast() end
 	if T.Settings and T.Settings.SyncLowGraphics then
 		T.Settings.SyncLowGraphics(E.frame ~= nil and E.frame:IsShown() and E.phase ~= "hidden")
 	end

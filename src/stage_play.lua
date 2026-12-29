@@ -3664,6 +3664,7 @@ function Play.Restart()
 		SU.stageSwitchEnd("start", activeStageId, sw)
 		return
 	end
+	refreshStageLabels()
 	refreshFooter()
 	Play.Render()
 	SU.stageSwitchEnd("start", activeStageId, sw)
@@ -3744,6 +3745,7 @@ function Play.StartReplay(record, opts)
 		refreshFooter()
 		return true
 	end
+	refreshStageLabels()
 	refreshFooter()
 	Play.Render()
 	return true
@@ -4023,8 +4025,12 @@ function Play.GetShotType() return activeShotType end
 function Play.GetDifficulty() return activeDifficulty end
 function Play.GetShotName() return shotName() end
 function Play.GetDifficultyName() return difficultyName() end
+function Play.AreSelectorsLocked()
+	return SU.selectorLocked and SU.selectorLocked() or false
+end
 
 function Play.SetCharacter(character)
+	if SU.selectorLocked and SU.selectorLocked() then return false end
 	character = tonumber(character)
 	if character ~= 0 and character ~= 1 then return false end
 	activeCharacter = character
@@ -4034,6 +4040,7 @@ function Play.SetCharacter(character)
 end
 
 function Play.SetShotType(shotType)
+	if SU.selectorLocked and SU.selectorLocked() then return false end
 	shotType = tonumber(shotType)
 	if shotType ~= 0 and shotType ~= 1 then return false end
 	activeShotType = shotType
@@ -4043,6 +4050,7 @@ function Play.SetShotType(shotType)
 end
 
 function Play.SetShotName(name)
+	if SU.selectorLocked and SU.selectorLocked() then return false end
 	name = tostring(name or ""):lower()
 	local map = { reimua = { 0, 0 }, reimub = { 0, 1 }, marisaa = { 1, 0 }, marisab = { 1, 1 } }
 	local m = map[name]
@@ -4055,6 +4063,7 @@ function Play.SetShotName(name)
 end
 
 function Play.SetDifficulty(value)
+	if SU.selectorLocked and SU.selectorLocked() then return false end
 	if type(value) == "string" then
 		local map = { easy = 0, normal = 1, hard = 2, lunatic = 3 }
 		value = map[tostring(value):lower()]
@@ -7638,6 +7647,8 @@ function Play._GetReplayButtons()
 		desc = replayUI.desc,
 		count = replayUI.countLabel,
 		play = replayUI.buttons.play,
+		export = replayUI.buttons.export,
+		exportInput = replayUI.exportInput,
 		clear = replayUI.buttons.clear,
 		delete = replayUI.buttons.delete,
 		rename = replayUI.buttons.rename,
@@ -7668,6 +7679,8 @@ function Play._GetSettingsButtons()
 		autoLowGfx = settingsUI.buttons.autoLowGfx,
 		playFullscreen = settingsUI.buttons.playFullscreen,
 		fullscreen = settingsUI.buttons.playFullscreen,
+		showChatFullscreen = settingsUI.buttons.showChatFullscreen,
+		chatinfullscreen = settingsUI.buttons.showChatFullscreen,
 		shareLeaderboard = settingsUI.buttons.shareLeaderboard,
 		shareboard = settingsUI.buttons.shareLeaderboard,
 		back = settingsUI.backBtn, resetKeys = settingsUI.resetBtn,

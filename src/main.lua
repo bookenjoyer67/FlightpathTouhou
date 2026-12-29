@@ -697,6 +697,10 @@ local function stage1Command(message)
 		sub = (sub or ""):lower()
 		rest = rest or ""
 		local db = rawget(_G, "FlightpathTouhouDB")
+		local function replayStageExists(id)
+			if T.Play and T.Play.HasStage then return T.Play.HasStage(id) end
+			return id >= 1 and id <= 7
+		end
 		local function replayIndex(default)
 			local n = tonumber(rest:match("^%s*(%S+)"))
 			if n == nil then return default end
@@ -761,6 +765,40 @@ local function stage1Command(message)
 				if T.Play and T.Play.RefreshReplays then T.Play.RefreshReplays() end
 				T.Print("Replay " .. idx .. " deleted (" .. T.Replay.Describe(removed) .. ").")
 			end
+		elseif sub == "export" then
+			local idx = replayIndex(1)
+			local rec = idx and T.Replay.Get(db, idx)
+			if not rec then
+				T.Print("No replay #" .. tostring(idx or 1) .. ".")
+			else
+				local line, err = T.Replay.EncodeExport(rec, replayStageExists)
+				if not line then
+					T.Print("Could not export replay " .. idx .. ": " .. tostring(err or "invalid replay") .. ".")
+				else
+					if T.Play and T.Play.SetReplayExportText then T.Play.SetReplayExportText(line) end
+					T.Print("Replay " .. idx .. " export (" .. #line .. " chars, copy the FPTR1 line):")
+					T.Print(line)
+				end
+			end
+		elseif sub == "import" or sub == "importreplay" then
+			local payload = rest:match("^%s*(.-)%s*$") or ""
+			if payload == "" then
+				T.Print("usage: /fpttouhou replay import FPTR1:<checksum>:<savedAt>:<payload>")
+				return
+			end
+			local rec, err = T.Replay.DecodeExport(payload, replayStageExists)
+			if not rec then
+				T.Print("Replay import failed: " .. tostring(err or "invalid export data") .. ".")
+				return
+			end
+			local added = T.Replay.Add(db, rec, replayStageExists)
+			if not added then
+				T.Print("Replay import failed: replay did not validate.")
+				return
+			end
+			if T.Play and T.Play.RefreshReplays then T.Play.RefreshReplays() end
+			if T.Play and T.Play.RefreshMenu then T.Play.RefreshMenu() end
+			T.Print("Replay imported: " .. T.Replay.Describe(added))
 		elseif sub == "play" then
 			if not T.Play then T.Print("Play window module is not loaded.") return end
 			local idx = replayIndex(1)
@@ -783,7 +821,7 @@ local function stage1Command(message)
 			if T.Play and T.Play.RefreshReplays then T.Play.RefreshReplays() end
 			T.Print("Saved replays cleared.")
 		else
-			T.Print("usage: /fpttouhou replay [list|play [N]|info [N]|rename N [name]|delete N|stop|clear]  (also /fpttouhou replays for the panel)")
+			T.Print("usage: /fpttouhou replay [list|play [N]|info [N]|export [N]|import <FPTR1:...>|rename N [name]|delete N|stop|clear]  (also /fpttouhou replays for the panel)")
 		end
 	elseif cmd == "musicroom" then
 		if not T.Play or not T.Play.OpenMusicRoom then T.Print("Play window module is not loaded.") return end
@@ -946,6 +984,20 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou lowgfx [on|off|toggle|status|probe]")
 		end
+	elseif cmd == "chatfullscreen" or cmd == "chatinfullscreen" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local sub = (arg or ""):lower()
+		if sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.ToggleShowChatFullscreen()
+			else value = T.Settings.SetShowChatFullscreen(sub == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("chatfullscreen: " .. (value and "on" or "off"))
+		elseif sub == "" or sub == "status" then
+			T.Print("chatfullscreen: " .. (T.Settings.GetShowChatFullscreen() and "on" or "off"))
+		else
+			T.Print("usage: /fpttouhou chatfullscreen [on|off|toggle|status]")
+		end
 	elseif cmd == "fullscreen" or cmd == "fs" then
 		if not T.Settings then T.Print("Settings module is not loaded.") return end
 		local sub = (arg or ""):lower()
@@ -1029,7 +1081,7 @@ local function stage1Command(message)
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen, leaderboard sharing and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen, fullscreen chat toast, leaderboard sharing and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1280,6 +1332,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
 		T.Print("/fpttouhou fullscreen [on|off|toggle|status] - fullscreen play window filling UIParent with aspect-preserving letterbox bars (also in the Settings panel)")
+		T.Print("/fpttouhou chatfullscreen [on|off|toggle|status] - compact fading chat toast while fullscreen (default on)")
 		T.Print("/fpttouhou lowgfx [on|off|toggle|probe] - temporarily lower WoW graphics while the play window is open (also in the Settings panel); probe prints candidate CVar state")
 		T.Print("/fpttouhou board [guild|server|campaign|status|watch [row]|fetch [row]|cancel] - open the in-game leaderboard panel (Guild/Server tabs incl. Campaign board), watch/fetch/cancel an entry's replay to verify its score, or print status; no backend, cached peers only")
 		T.Print("/fpttouhou shareboard [on|off|toggle|status] - opt in/out of broadcasting your best scores and answering leaderboard requests (also in Settings)")
@@ -1290,7 +1343,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou resume - resume the active save slot's saved run from its saved point")
 		T.Print("/fpttouhou scores [shot] [difficulty|clear] - show high scores + practice bests, or clear them")
 		T.Print("/fpttouhou name [name] - show or set the high-score player name (max 8 chars)")
-		T.Print("/fpttouhou replay [list|play [N]|info [N]|rename N [name]|delete N|stop|clear] - inspect, name, delete or play recorded replays (also /fpttouhou replays for the panel)")
+		T.Print("/fpttouhou replay [list|play [N]|info [N]|export [N]|import <FPTR1:...>|rename N [name]|delete N|stop|clear] - inspect, export/import, name, delete or play recorded replays (also /fpttouhou replays for the panel)")
 		T.Print("/fpttouhou perf [reset] - print or reset deterministic render performance counters")
 		T.Print("/fpttouhou mem - print retained memory/Lua KB/frame/region/pool counters (closed window also forces GC)")
 		T.Print("/fpttouhou gc [status|now|<seconds>] - closed-window release counters (release is immediate on close; <seconds> sets optional follow-up collect grace, default 0s)")

@@ -23,7 +23,7 @@ end
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play = env.M, env.T, env.T.Play
-H.eq(T.VERSION, "1.0.1", "addon version")
+H.eq(T.VERSION, "1.1.0", "addon version")
 H.eq(Play.DEFAULT_GC_DELAY, 0, "close release immediate by default")
 H.eq(T.Settings.DEFAULT_GC_DELAY, 0, "settings default delay 0")
 

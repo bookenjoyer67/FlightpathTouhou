@@ -912,6 +912,7 @@ SU.applyLayout = function()
 		SU.applyCharLayout(m)
 		SU.applyDialogueLayout(m)
 		SU.applyChromeLayout(m)
+		if SU.applyChatToastLayout then SU.applyChatToastLayout(m) end
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Show() end
 	else
@@ -986,6 +987,7 @@ SU.applyLayout = function()
 		SU.applyCharLayout(m)
 		SU.applyDialogueLayout(m)
 		SU.applyChromeLayout(m)
+		if SU.applyChatToastLayout then SU.applyChatToastLayout(m) end
 		SU.syncHudDecor()
 		if L.frameBg then L.frameBg:Hide() end
 	end
@@ -1086,7 +1088,9 @@ end
 
 function Play.RefreshLayoutScale()
 	if not E.frame then return E.layoutScale end
-	return SU.applyLayout()
+	local scale = SU.applyLayout()
+	if SU.syncChatToast then SU.syncChatToast() end
+	return scale
 end
 
 function Play.IsFullscreen()

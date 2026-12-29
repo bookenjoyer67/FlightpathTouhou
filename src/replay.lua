@@ -27,6 +27,13 @@ Replay.MAX_SCORE = 1e12
 Replay.MAX_NAME = 24
 Replay.MAX_COMPACT_NAME = 64
 
+-- Portable text export/import (1.1.0): a single FPTR1 line wrapping the
+-- existing compact replay payload with a 32-bit FNV-1a checksum and the
+-- local savedAt timestamp. Rejects oversized text before decoding.
+Replay.EXPORT_PREFIX = "FPTR1:"
+Replay.MAX_EXPORT_LENGTH = 16384
+Replay.MAX_EXPORT_PAYLOAD = 12288
+
 local INPUT_ORDER = { "left", "right", "up", "down", "focus", "shoot", "bomb" }
 local INPUT_BITS = { left = 1, right = 2, up = 4, down = 8, focus = 16, shoot = 32, bomb = 64 }
 Replay.INPUT_BITS = INPUT_BITS
@@ -845,6 +852,98 @@ function Replay.DecodeCompact(text, stageExists)
 		return decodeV2Bytes(bytes, stageExists)
 	end
 	return nil, "unsupported compact version"
+end
+
+-- 32-bit FNV-1a hex checksum (same algorithm as the leaderboard replay
+-- transport, implemented locally with exact Lua 5.1 arithmetic so exports
+-- do not depend on the leaderboard module being loaded).
+local function bxor8(a, b)
+	local r, bit = 0, 1
+	for _ = 1, 8 do
+		local aa, bb = a % 2, b % 2
+		if aa ~= bb then r = r + bit end
+		a = (a - aa) / 2
+		b = (b - bb) / 2
+		bit = bit * 2
+	end
+	return r
+end
+
+function Replay.ExportChecksum(text)
+	if type(text) ~= "string" then return nil end
+	local h = 2166136261
+	for i = 1, #text do
+		local byte = string.byte(text, i)
+		local lo8 = h % 256
+		h = h - lo8 + bxor8(lo8, byte)
+		local lo = h % 65536
+		local hi = floor(h / 65536)
+		local p = lo * 16777619
+		local q = hi * 16777619 + floor(p / 65536)
+		h = (q % 65536) * 65536 + (p % 65536)
+	end
+	return string.format("%08x", h)
+end
+
+local function trimSpace(s)
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- Encode a validated replay into one portable text line:
+-- FPTR1:<8-hex-fnv1a>:<savedAt>:<compact-v2-base64url>
+-- Uses the existing compact encoder; restore-snapshot replays are rejected
+-- (the compact format cannot carry checkpoints). Returns line or nil, err.
+function Replay.EncodeExport(record, stageExists)
+	if type(record) ~= "table" then return nil, "invalid replay" end
+	local rec, err = Replay.Validate(record, stageExists)
+	if not rec then return nil, err or "invalid replay" end
+	local enc, cerr = Replay.EncodeCompact(rec, stageExists)
+	if not enc then return nil, cerr or "invalid replay" end
+	if #enc > Replay.MAX_EXPORT_PAYLOAD then
+		return nil, "export data too long"
+	end
+	local savedAt = floor(tonumber(rec.savedAt) or 0)
+	if savedAt < 0 then savedAt = 0 end
+	local base = tostring(savedAt) .. ":" .. enc
+	local checksum = Replay.ExportChecksum(base)
+	local line = Replay.EXPORT_PREFIX .. checksum .. ":" .. base
+	if #line > Replay.MAX_EXPORT_LENGTH then
+		return nil, "export data too long"
+	end
+	return line
+end
+
+-- Decode and validate one FPTR1 export line back into a fresh validated
+-- replay record (preserving savedAt). Returns record or nil, err.
+function Replay.DecodeExport(text, stageExists)
+	if type(text) ~= "string" then return nil, "invalid export data" end
+	if #text == 0 then return nil, "empty export data" end
+	if #text > Replay.MAX_EXPORT_LENGTH then return nil, "export data too long" end
+	local line = trimSpace(text)
+	local prefix = Replay.EXPORT_PREFIX
+	if line:sub(1, #prefix) ~= prefix then
+		return nil, "missing FPTR1 prefix"
+	end
+	local rest = line:sub(#prefix + 1)
+	local checksum, savedText, enc = rest:match("^([0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]):(%d+):([A-Za-z0-9_%-]+)$")
+	if not checksum or not savedText or not enc then
+		return nil, "malformed export line"
+	end
+	if #enc > Replay.MAX_EXPORT_PAYLOAD then
+		return nil, "export data too long"
+	end
+	local savedAt = tonumber(savedText)
+	if not savedAt or not isFinite(savedAt) or savedAt < 0 or savedAt > 1e15 then
+		return nil, "invalid export timestamp"
+	end
+	local base = savedText .. ":" .. enc
+	if Replay.ExportChecksum(base) ~= checksum then
+		return nil, "export checksum mismatch"
+	end
+	local rec, err = Replay.DecodeCompact(enc, stageExists)
+	if not rec then return nil, err or "invalid replay" end
+	rec.savedAt = floor(savedAt)
+	return rec
 end
 
 -- Playback cursor: feed the same tick values that were recorded before Step.

@@ -25,7 +25,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "1.0.1", "addon version")
+H.eq(T.VERSION, "1.1.0", "addon version")
 local frame = Play._GetFrame()
 local win = Play._GetContentFrame()
 local backdrop = Play._GetLayoutBackdrop()
@@ -1139,31 +1139,44 @@ UIParent:SetSize(1600, 900)
 M.SendEvent("DISPLAY_SIZE_CHANGED")
 Play.Render()
 
+-- While a run is playing/paused the selector controls are locked so the
+-- active run's selection and panel visuals cannot diverge (menu selection
+-- still works; see test_selector_lock for full coverage).
+local subBefore = Play._GetHud().sub:GetText()
+local cardBefore = Play._GetCharUI().shot:GetText()
+H.check(not buttons.shotNext.enabled and not buttons.shotPrev.enabled, "shot selectors disabled while playing")
+H.check(not buttons.diffNext.enabled and not buttons.diffPrev.enabled, "difficulty selectors disabled while playing")
+buttons.shotNext:Click()
+H.check(not Play.SetShotName("ReimuB"), "SetShotName refused while playing")
+H.eq(Play.GetShotName(), "ReimuA", "shot remains ReimuA while playing")
+H.eq(Play._GetHud().sub:GetText(), subBefore, "HUD shot tag unchanged while playing")
+H.eq(Play._GetCharUI().shot:GetText(), cardBefore, "character card shot unchanged while playing")
 -- All four shot types populate and update the left character card (portrait
--- sheet, big name, shot, description, difficulty, bomb) while playing.
+-- sheet, big name, shot, description, difficulty, bomb) while playing; each
+-- is selected from the menu before starting its run.
 local shotOrder = { "ReimuA", "ReimuB", "MarisaA", "MarisaB" }
 for i = 1, #shotOrder do
 	local name = shotOrder[i]
+	Play.Close()
 	H.check(Play.SetShotName(name), "set shot " .. name)
+	H.check(Play.Open(), "open menu for " .. name)
+	Play._GetButtons().resume:Click()
+	H.eq(Play._GetPhase(), "playing", "playing for shot " .. name)
 	Play.Render()
 	local st = Play._GetLayoutState()
 	assertCharPanel(st, "shot " .. name, true, name)
 	H.check(Play._GetHud().sub:GetText():find(name, 1, true) ~= nil, "HUD sub updates for " .. name)
+	if i == #shotOrder then
+		-- Leave the original ReimuA run playing for the narrow-shape checks.
+		Play.Close()
+		H.check(Play.SetShotName("ReimuA"), "restore ReimuA selection")
+		H.check(Play.Open(), "reopen ReimuA run")
+		Play._GetButtons().resume:Click()
+		H.eq(Play._GetPhase(), "playing", "ReimuA playing for remaining checks")
+		sim, combat = Play._GetSim(), Play._GetCombat()
+		combat.godMode = true
+	end
 end
--- Selector button cycles the shot and the character card follows.
-Play.SetShotName("ReimuA")
-Play.Render()
-local subBefore = Play._GetHud().sub:GetText()
-buttons.shotNext:Click()
-Play.Render()
-H.eq(Play.GetShotName(), "ReimuB", "shot selector cycles to ReimuB")
-H.check(Play._GetHud().sub:GetText() ~= subBefore, "HUD shot tag follows selector")
-assertCharPanel(Play._GetLayoutState(), "shot selector ReimuB", true, "ReimuB")
-Play.SetCharacter(1)
-Play.SetShotType(1)
-Play.Render()
-assertCharPanel(Play._GetLayoutState(), "character API MarisaB", true, "MarisaB")
-Play.SetShotName("ReimuA")
 Play.Render()
 
 -- Narrow fallback while playing: compact character card and stats overlay the

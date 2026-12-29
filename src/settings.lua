@@ -36,7 +36,7 @@ Settings.KEY_TITLES = {
 	shoot = "Shoot", bomb = "Bomb", focus = "Focus", pause = "Pause",
 }
 
-local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx", "shareLeaderboard" }
+local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx", "shareLeaderboard", "showChatFullscreen" }
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
@@ -426,6 +426,13 @@ function Settings.ToggleOpenOnLogin() return Settings.ToggleBool("openOnLogin") 
 function Settings.GetShareLeaderboard() return Settings.GetBool("shareLeaderboard") end
 function Settings.SetShareLeaderboard(value) return Settings.SetBool("shareLeaderboard", value) end
 function Settings.ToggleShareLeaderboard() return Settings.ToggleBool("shareLeaderboard") end
+function Settings.GetShowChatFullscreen() return Settings.GetBool("showChatFullscreen") end
+function Settings.SetShowChatFullscreen(value)
+	local v = Settings.SetBool("showChatFullscreen", value)
+	if T.Play and T.Play.SyncChatToast then pcall(T.Play.SyncChatToast) end
+	return v
+end
+function Settings.ToggleShowChatFullscreen() return Settings.SetShowChatFullscreen(not Settings.GetShowChatFullscreen()) end
 
 local function persistLowGfx(originals)
 	local play = Settings.Ensure()
@@ -959,6 +966,7 @@ function Settings.SummaryLines()
 	out[#out + 1] = "autoLowGfx: " .. (Settings.GetAutoLowGfx() and "on" or "off")
 	out[#out + 1] = "playFullscreen: " .. (Settings.GetPlayFullscreen() and "on" or "off")
 	out[#out + 1] = "shareLeaderboard: " .. (Settings.GetShareLeaderboard() and "on" or "off")
+	out[#out + 1] = "showChatFullscreen: " .. (Settings.GetShowChatFullscreen() and "on" or "off")
 	for i = 1, #Settings.KEY_ACTIONS do
 		local action = Settings.KEY_ACTIONS[i]
 		out[#out + 1] = action .. ": " .. tostring(keys[action])
