@@ -18,7 +18,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings, SW = env.M, env.T, env.T.Play, env.T.Settings, env.T.SaveWarn
-H.eq(T.VERSION, "1.5.4", "addon version")
+H.eq(T.VERSION, "1.6.0", "addon version")
 H.check(SW ~= nil, "SaveWarn module loaded")
 local db = rawget(_G, "FlightpathTouhouDB")
 local Save, Scores, Replay, LB = T.Save, T.Scores, T.Replay, T.Leaderboard

@@ -9,7 +9,7 @@ local H = dofile(dir .. "/harness.lua")
 
 local env = H.boot({ apiCostMs = 0 })
 local T, Replay = env.T, env.T.Replay
-H.eq(T.VERSION, "1.5.4", "addon version")
+H.eq(T.VERSION, "1.6.0", "addon version")
 local function stageExists(id) return id >= 1 and id <= 7 end
 
 local function same(a, b)

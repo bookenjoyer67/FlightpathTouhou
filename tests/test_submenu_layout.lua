@@ -15,7 +15,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local T, Play = env.T, env.T.Play
-H.eq(T.VERSION, "1.5.4", "addon version")
+H.eq(T.VERSION, "1.6.0", "addon version")
 H.check(Play.IsShown() and Play._GetPhase() == "menu", "menu auto-shows at login")
 
 local MAIN_KEYS = {
@@ -126,11 +126,13 @@ H.check(sb.gamepadRumble ~= nil, "settings has Rumble toggle row")
 H.eq(sb.gamepadRumble.label:GetText(), "Rumble: On", "Rumble toggle label default On")
 H.check(sb.saveWarn ~= nil, "settings has Save warnings toggle row")
 H.eq(sb.saveWarn.label:GetText(), "Save warnings: On", "Save warnings toggle label default On")
+H.check(sb.frameLock ~= nil, "settings has Frame lock 60 Hz toggle row")
+H.eq(sb.frameLock.label:GetText(), "Frame lock 60 Hz: Off", "Frame lock toggle label default Off")
 assertMainHidden("settings")
 H.check(not Play.IsReplaysOpen() and not Play.IsMusicRoomOpen() and not Play.IsEndingOpen(),
 	"opening settings closes other submenus")
 checkPanel("settings", panels.settings,
-	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.openOnLogin, sb.showFps, sb.autoLowGfx, sb.playFullscreen, sb.showChatFullscreen, sb.gamepad, sb.gamepadRumble, sb.subtitles, sb.saveWarn, sb.shareLeaderboard, sb.resetKeys, sb.back },
+	{ sb.music, sb.sfx, sb.autoOpen, sb.autoClose, sb.openOnLogin, sb.showFps, sb.autoLowGfx, sb.playFullscreen, sb.frameLock, sb.showChatFullscreen, sb.gamepad, sb.gamepadRumble, sb.subtitles, sb.saveWarn, sb.shareLeaderboard, sb.resetKeys, sb.back },
 	{
 		function() return centeredRect(sb.keyPrev("up"), 16) end,
 		function() return centeredRect(sb.keyNext("pause"), 16) end,

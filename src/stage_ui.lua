@@ -726,6 +726,7 @@ SU.SETTING_TOGGLES = {
 	{ key = "showFps", label = "FPS counter", flag = true },
 	{ key = "autoLowGfx", label = "Auto-low graphics", flag = true },
 	{ key = "playFullscreen", label = "Fullscreen", flag = true },
+	{ key = "frameLock", label = "Frame lock 60 Hz", flag = true },
 	{ key = "showChatFullscreen", label = "Show chat in fullscreen" },
 	{ key = "gamepad", label = "Gamepad" },
 	{ key = "gamepadRumble", label = "Rumble" },
@@ -1160,15 +1161,15 @@ function SU.buildSettingsWidgets(parent)
 	SU.configureSubmenuPanel(settingsUI.panel, sbg, SU.SUBMENU_LAYOUT.settings.w, SU.SUBMENU_LAYOUT.settings.h, parent)
 	settingsUI.title = label(settingsUI.panel, "GameFontNormalLarge", "CENTER", 0, 208, "SETTINGS", COLORS.gold)
 
-	-- Fourteen setting toggles (16 px high, 17 px pitch) and eight key rows
+	-- Fifteen setting toggles (15 px high, 17 px pitch) and eight key rows
 	-- (16 px high, 17 px pitch) plus Reset Keys/Back fit the 520x480 panel
-	-- without overlaps or clipping (title 197..219, toggles 184..-53,
-	-- keys -59..-194, buttons -200..-224 inside +/-240).
-	local y = 176
+	-- without overlaps or clipping (title 197..219, toggles 191.5..-61.5,
+	-- keys -64..-199, buttons -208..-232 inside +/-240).
+	local y = 184
 	for i = 1, #SU.SETTING_TOGGLES do
 		local def = SU.SETTING_TOGGLES[i]
 		local initLabel = def.label .. ": " .. (SU.settingToggleValue(def) and "On" or "Off")
-		local btn = makeButton(settingsUI.panel, initLabel, 260, 16, "secondary", function()
+		local btn = makeButton(settingsUI.panel, initLabel, 260, 15, "secondary", function()
 			SU.applyToggleSetting(def.key)
 		end)
 		btn:SetPoint("CENTER", settingsUI.panel, "CENTER", 0, y)
@@ -1177,7 +1178,7 @@ function SU.buildSettingsWidgets(parent)
 	end
 
 	local keyOrder = { "up", "down", "left", "right", "shoot", "bomb", "focus", "pause" }
-	y = -67
+	y = -72
 	for i = 1, #keyOrder do
 		local action = keyOrder[i]
 		local title = (T.Settings and T.Settings.KEY_TITLES and T.Settings.KEY_TITLES[action]) or action
@@ -1206,11 +1207,11 @@ function SU.buildSettingsWidgets(parent)
 		SU.refreshSettingsLabels()
 		SU.refreshFooterSafe()
 	end)
-	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -212)
+	settingsUI.resetBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", 82, -220)
 	settingsUI.backBtn = makeButton(settingsUI.panel, "Back", 130, 24, "primary", function()
 		Play.CloseSettings()
 	end)
-	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -212)
+	settingsUI.backBtn:SetPoint("CENTER", settingsUI.panel, "CENTER", -82, -220)
 	settingsUI.panel:Hide()
 end
 

@@ -14,7 +14,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "1.5.4", "addon version")
+H.eq(T.VERSION, "1.6.0", "addon version")
 
 local PF_X, PF_Y, PF_W, PF_H = 32, 16, 384, 448
 local function center(r)

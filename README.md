@@ -1,6 +1,6 @@
-> **Current status: 1.5.4** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
+> **Current status: 1.6.0** — a faithful Lua 5.1 port of *Touhou 6: the Embodiment of Scarlet Devil* (Japanese 1.02h) running as a WoW Forever 1.60 addon (Interface 16001), including during taxi flights.
 >
-> Play Stages 1–7 (and Extra) with all four shot types, Easy–Lunatic difficulties, practice mode, checkpoint saves, named save slots, deterministic replays, in-game Guild/Server leaderboards with replay-backed score verification, music room, real endings, fullscreen mode, an optional FPS counter and auto-low graphics.
+> Play Stages 1–7 (and Extra) with all four shot types, Easy–Lunatic difficulties, practice mode, checkpoint saves, named save slots, deterministic replays, in-game Guild/Server leaderboards with replay-backed score verification, music room, real endings, fullscreen mode, a visual 60 Hz frame-lock option, an optional FPS counter and auto-low graphics.
 >
 > See [CHANGELOG.md](CHANGELOG.md) for every version's changes and measured numbers.
 
@@ -51,7 +51,7 @@ The addon zip contains `tools/extract_data.py`, `tools/install_data.py` and `too
 Or copy from source:
 
 - Copy the `FlightpathTouhou` folder into `World of Warcraft/_forever_/Interface/AddOns/`.
-- Or unzip `dist/FlightpathTouhou-1.5.4.zip` there.
+- Or unzip `dist/FlightpathTouhou-1.6.0.zip` there.
 
 During development you can also skip the zip step entirely by copying/symlinking the repo folder itself into `AddOns/`.
 
@@ -141,11 +141,12 @@ The standalone window works anywhere; it does not require being on a flight.
 - **Leaderboards:** Guild and Server tabs in the Board panel. No external server: clients exchange best scores over WoW addon messages (GUILD messages, or a custom chat channel named `FlightpathTouhou`). Entries can carry a compact deterministic replay so a viewer can watch it and see **verified** (replayed score matches) or **score mismatch**. Only players using the addon in your guild/channel, or cached entries from earlier, appear; all scores are client-reported, so a modified addon can fake its own entries — verification only proves the replay reproduces the score, not who earned it. `/fpttouhou shareboard [on|off]` controls sharing.
 - **Fullscreen mode:** `/fpttouhou fullscreen [on|off|toggle]` (alias `/fpttouhou fs`) or the Settings toggle. The 384×448 playfield fills the screen height, centered with a character/info column and a stats column beside it.
 - **FPS counter:** `/fpttouhou fps on` (Settings toggle). It measures the Touhou window's own rendered frame rate, not WoW's client FPS.
+- **Frame lock 60 Hz:** `/fpttouhou framelock [on|off|toggle|status]` (alias `/fpttouhou fl`) or the **Frame lock 60 Hz** Settings row. Off (default) redraws the playfield on every WoW client frame. On redraws only on frames where the fixed 60 Hz simulation actually ticked, so each visual frame matches a new tick and the render rate stays at 60 Hz on high-refresh displays (a slower display still renders at its own frame rate). Simulation timing, inputs, replays and saves are unchanged in both modes; menus, pause cards, panels and dialogue waiting keep rendering normally.
 - **Auto-low graphics:** `/fpttouhou lowgfx on` (Settings toggle) temporarily lowers the WoW graphics-quality preset and the safe visual CVars for both normal and raid profiles while the play window is open, restoring your exact original settings when you close it, turn the option off, log out or `/reload`. `/fpttouhou lowgfx probe` prints what it sees and changes if you need to diagnose.
 - **Native gamepad support:** uses WoW: Forever's own `C_GamePad` API (Settings **Gamepad** toggle, `/fpttouhou gamepad ...`), plus a small Low-channel rumble while shooting on any keyboard/mouse/gamepad run. Gamepad input is digital-only and maps to the same simulation bits as the keyboard/mouse, so deterministic replays stay bit-exact. See **Gamepad** below.
 - **Localized dialogue, ending, spell card and bomb subtitles:** if your own archive includes a thcrap language patch, the data pack can carry normalized dialogue/ending translations, `spells.js` enemy spell card names and the four th06 bomb names from `stringdefs.js`, shown as an overlay over the Japanese text after a uniform delay (Settings **Subtitles** toggle, `/fpttouhou subtitle ...`, `/fpttouhou locale ...`). See **Subtitles** and **Endings** below.
 - **Layered in-game text:** in the compact fullscreen overlay layout the character card no longer covers playfield text — the dialogue box/Japanese lines, enemy spell card / player bomb declaration bars+names and their portraits are rebased into the uncovered playfield strip (scaled down only if needed) on dedicated layers above portraits. Windowed and wide fullscreen layouts keep their original coordinates.
-- **Settings in game:** music/SFX, auto-open/auto-close on taxi, open on login, fullscreen, FPS counter, auto-low graphics, gamepad + rumble, subtitles, save warnings, leaderboard sharing, key remapping (`/fpttouhou key ...`).
+- **Settings in game:** music/SFX, auto-open/auto-close on taxi, open on login, fullscreen, frame lock 60 Hz, FPS counter, auto-low graphics, gamepad + rumble, subtitles, save warnings, leaderboard sharing, key remapping (`/fpttouhou key ...`).
 - **SavedVariables data-loss warnings:** WoW writes `FlightpathTouhouDB` to disk only on `/reload`, logout or exit. The addon tracks dirty play data, shows `Unsaved - /reload` in the footer status while dirty (only while the play window is shown), prints one throttled chat reminder per notable event/10 minutes, warns before a cap would overwrite the oldest replay/save slot/high-score/leaderboard entry (naming what will be dropped and suggesting `/reload` first), and estimates the saved size against a configurable limit (`play.saveWarnLimitKB`, default 256 KB, clamped 32–4096; warns at the limit and every +50% beyond it). `/fpttouhou savewarn status` reports dirty state, estimated size, last-flush note and caps counts; toggle with `/fpttouhou savewarn on|off|toggle|limit <KB>` or the **Save warnings: On/Off** row in the Settings panel.
 
 ## Controls
@@ -208,6 +209,7 @@ The real Japanese dialogue stays the original game text (the existing text atlas
 | `/fpttouhou play`, `/fptplay` | Open or toggle the play window |
 | `/fpttouhou fullscreen on\|off\|toggle` | Fullscreen play window (alias `fs`) |
 | `/fpttouhou fps on\|off\|toggle` | Touhou-window FPS counter |
+| `/fpttouhou framelock on\|off\|toggle\|status` | Lock visual rendering to the 60 Hz simulation tick (alias `fl`; default off = every client frame) |
 | `/fpttouhou gamepad on\|off\|toggle\|status` | Native gamepad input on/off; `status` prints the C_GamePad/device/buttons/actions/sticks/rumble debug dump |
 | `/fpttouhou gamepad deadzone <0.10-0.80>` | Left-stick deadzone (default 0.35, clamped) |
 | `/fpttouhou gamepad rumble [on\|off\|toggle\|status\|intensity <0.05-1.0>]` | Small Low-channel rumble while shooting (default on, 0.20) |

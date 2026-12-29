@@ -4623,8 +4623,17 @@ function Play.OnUpdate(elapsed)
 	else
 		SU.stopRumble()
 	end
-	Play.Render()
-	refreshFooter()
+	-- Frame-lock (play.frameLock, default off): when locked during gameplay,
+	-- only redraw after a frame that actually ran >= 1 fixed 60 Hz sim tick
+	-- (one render per tick; multi-tick catch-up frames render once with the
+	-- final tick state; 0-tick client frames skip Play.Render and the footer
+	-- refresh entirely while all per-frame input/rumble/save/GC work above
+	-- still runs every WoW frame). Dialogue-wait and non-playing phases keep
+	-- rendering every frame as before.
+	if not (T.Settings and T.Settings.GetFrameLock and T.Settings.GetFrameLock()) or steps >= 1 then
+		Play.Render()
+		refreshFooter()
+	end
 end
 
 ------------------------------------------------------------------------ presentation runtime (ANM/STD/effects/SFX)
@@ -8122,6 +8131,8 @@ function Play._GetSettingsButtons()
 		autoLowGfx = settingsUI.buttons.autoLowGfx,
 		playFullscreen = settingsUI.buttons.playFullscreen,
 		fullscreen = settingsUI.buttons.playFullscreen,
+		frameLock = settingsUI.buttons.frameLock,
+		framelock = settingsUI.buttons.frameLock,
 		showChatFullscreen = settingsUI.buttons.showChatFullscreen,
 		chatinfullscreen = settingsUI.buttons.showChatFullscreen,
 		gamepad = settingsUI.buttons.gamepad,

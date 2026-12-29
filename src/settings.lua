@@ -40,7 +40,7 @@ local TOGGLE_NAMES = { "autoOpen", "autoClose", "openOnLogin", "music", "sfx", "
 Settings.TOGGLE_NAMES = TOGGLE_NAMES
 
 -- Persisted progression/mode flags (plain booleans, default false).
-local FLAG_NAMES = { "extraUnlocked", "practice", "campaign", "endingStage6", "endingExtra", "showFps", "autoLowGfx", "playFullscreen" }
+local FLAG_NAMES = { "extraUnlocked", "practice", "campaign", "endingStage6", "endingExtra", "showFps", "autoLowGfx", "playFullscreen", "frameLock" }
 Settings.FLAG_NAMES = FLAG_NAMES
 
 -- Base System graphics quality presets (leftmost slider value is 1 on this
@@ -530,6 +530,9 @@ function Settings.ToggleAutoLowGfx() return Settings.SetAutoLowGfx(not Settings.
 function Settings.GetPlayFullscreen() return Settings.GetFlag("playFullscreen") end
 function Settings.SetPlayFullscreen(value) return Settings.SetFlag("playFullscreen", value) end
 function Settings.TogglePlayFullscreen() return Settings.SetPlayFullscreen(not Settings.GetPlayFullscreen()) end
+function Settings.GetFrameLock() return Settings.GetFlag("frameLock") end
+function Settings.SetFrameLock(value) return Settings.SetFlag("frameLock", value) end
+function Settings.ToggleFrameLock() return Settings.SetFrameLock(not Settings.GetFrameLock()) end
 function Settings.GetOpenOnLogin() return Settings.GetBool("openOnLogin") end
 function Settings.SetOpenOnLogin(value) return Settings.SetBool("openOnLogin", value) end
 function Settings.ToggleOpenOnLogin() return Settings.ToggleBool("openOnLogin") end
@@ -1277,6 +1280,7 @@ function Settings.SummaryLines()
 	end
 	out[#out + 1] = "autoLowGfx: " .. (Settings.GetAutoLowGfx() and "on" or "off")
 	out[#out + 1] = "playFullscreen: " .. (Settings.GetPlayFullscreen() and "on" or "off")
+	out[#out + 1] = "frameLock: " .. (Settings.GetFrameLock() and "on" or "off")
 	out[#out + 1] = "shareLeaderboard: " .. (Settings.GetShareLeaderboard() and "on" or "off")
 	out[#out + 1] = "saveWarn: " .. (Settings.GetSaveWarn() and "on" or "off")
 	out[#out + 1] = string.format("saveWarnLimitKB: %d", Settings.GetSaveWarnLimitKB())

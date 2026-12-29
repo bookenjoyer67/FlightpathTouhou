@@ -14,7 +14,7 @@ probe:close()
 
 local env = H.boot({ dataPack = true, apiCostMs = 0.00005 })
 local M, T, Play, Settings = env.M, env.T, env.T.Play, env.T.Settings
-H.eq(T.VERSION, "1.5.4", "addon version")
+H.eq(T.VERSION, "1.6.0", "addon version")
 local db = rawget(_G, "FlightpathTouhouDB")
 local CG = C_GamePad
 local origSetVibration = CG.SetVibration

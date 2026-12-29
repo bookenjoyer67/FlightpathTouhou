@@ -1314,10 +1314,27 @@ local function stage1Command(message)
 		else
 			T.Print("usage: /fpttouhou savewarn [on|off|toggle|status|limit <32-4096>]")
 		end
+	elseif cmd == "framelock" or cmd == "fl" then
+		if not T.Settings then T.Print("Settings module is not loaded.") return end
+		local sub = (rawArg:match("^%s*(%S*)") or ""):lower()
+		if sub == "on" or sub == "off" or sub == "toggle" then
+			local value
+			if sub == "toggle" then value = T.Settings.ToggleFrameLock()
+			else value = T.Settings.SetFrameLock(sub == "on") end
+			if T.Play and T.Play.RefreshSettings then T.Play.RefreshSettings() end
+			T.Print("frame lock: " .. (value and "on" or "off"))
+		elseif sub == "" or sub == "status" then
+			local on = T.Settings.GetFrameLock()
+			T.Print("frame lock: " .. (on and "on" or "off") ..
+				(on and " (render once per 60 Hz simulation tick; slower displays render at their own frame rate)"
+				or " (render every WoW client frame; display frame rate)"))
+		else
+			T.Print("usage: /fpttouhou framelock [on|off|toggle|status]")
+		end
 	elseif cmd == "settings" then
 		if not T.Play then T.Print("Play window module is not loaded.") return end
 		if T.Play.OpenSettings() then
-			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, auto-low graphics, fullscreen, fullscreen chat toast, gamepad, subtitles, save warnings, leaderboard sharing and key remapping).")
+			T.Print("Settings panel opened (music, SFX, auto-open/close, open on login, FPS counter, frame lock, auto-low graphics, fullscreen, fullscreen chat toast, gamepad, subtitles, save warnings, leaderboard sharing and key remapping).")
 		else
 			T.Print("Could not open the settings panel.")
 		end
@@ -1567,6 +1584,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou ending [list|stage6|extra|play <end00..end11|staff00>|next|prev|close] - real ending list/playback (endings from your own game copy)")
 		T.Print("/fpttouhou sfx on|off - toggle sound effects (also in the Settings panel)")
 		T.Print("/fpttouhou fps [on|off|toggle] - toggle the in-game FPS counter (also in the Settings panel)")
+		T.Print("/fpttouhou framelock [on|off|toggle|status] - lock visual rendering to the 60 Hz simulation tick (default off = render every client frame; also in Settings)")
 		T.Print("/fpttouhou gamepad [on|off|toggle|status] - native WoW gamepad controls (default on); status dumps C_GamePad/device/button names/sticks")
 		T.Print("/fpttouhou gamepad deadzone <0.10-0.80> - left-stick deadzone (default 0.35)")
 		T.Print("/fpttouhou gamepad rumble [on|off|toggle|status|intensity <0.05-1.0>] - small Low-channel rumble while shooting (default on, 0.20)")
@@ -1579,7 +1597,7 @@ local function stage1Command(message)
 		T.Print("/fpttouhou board [guild|server|campaign|status|watch [row]|fetch [row]|cancel] - open the in-game leaderboard panel (Guild/Server tabs incl. Campaign board), watch/fetch/cancel an entry's replay to verify its score, or print status; no backend, cached peers only")
 		T.Print("/fpttouhou shareboard [on|off|toggle|status] - opt in/out of broadcasting your best scores and answering leaderboard requests (also in Settings)")
 		T.Print("/fpttouhou savewarn [on|off|toggle|status|limit <32-4096>] - SavedVariables data-loss warnings (default on, 256 KB limit; status shows dirty flag, size estimate and counts)")
-		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + auto-low graphics + fullscreen + gamepad + subtitles + save warnings + leaderboard sharing + key remap)")
+		T.Print("/fpttouhou settings - open the Settings panel (toggles + FPS counter + frame lock + auto-low graphics + fullscreen + gamepad + subtitles + save warnings + leaderboard sharing + key remap)")
 		T.Print("/fpttouhou key [action] [key] - show or remap up/down/left/right/shoot/bomb/focus/pause")
 		T.Print("/fpttouhou save [clear] - show or clear the active save slot's mid-stage checkpoint run")
 		T.Print("/fpttouhou slots [list|new [name]|select N|rename N [name]|delete N|clear [N]|panel] - manage named run-save slots (also /fpttouhou slots panel)")
